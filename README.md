@@ -21,6 +21,34 @@ TUI / 其他聊天客户端 ── TCP NDJSON ── chat-server
                                      DSH agent（bash / 文件 / goal / 子 agent / skills）
 ```
 
+## 设计原则：只做界面，不做能力
+
+dsh-imi 的定位与 dsh-tui、DSH Web 完全一致：**它们都是操作 DSH 核心的界面，只是 dsh-imi 的界面长在 IM 里**。能力来自 DSH 宿主，不来自界面。
+
+| 层面 | 谁负责 | dsh-imi 做什么 |
+|---|---|---|
+| bash / 文件 / job / goal 工具 / 子 agent / skills | DSH 官方 host 包 | 零实现；只保证 profile / preset 挂载 |
+| 模型 / effort / 压缩 / goal / plan / permission / 会话 | DSH 服务 + 命令 | 薄路由 + 状态展示 |
+| 审批 / ask_user / plan review | DSH waterfall | 转成聊天消息并回填答案，否则 fail-closed |
+| 聊天协议 / 群 / `@` / 引用 | 本仓库 chat-server（或真实 IM） | 界面适配 |
+
+因此：
+
+- **不重写** DSH 的 agent、工具、会话、权限实现；
+- **不添加** 人格、记忆、额外工具、Web 管理台、插件市场、第二套配置中心；
+- **不复制** dsh-tui 的界面/settings；需要 TUI 用 dsh-tui，需要浏览器用 DSH Web；
+- 换聊天平台只写一个 `ChannelAdapter`，核心不随平台变。
+
+量和边界（源码实测，2026-11）：
+
+| 代码 | 行数 | 说明 |
+|---|---:|---|
+| DSH 宿主能力实现 | ~23k TS | 已存在，桥接层不重写 |
+| dsh-tui 全量 | ~252k TS | 其中 ~121k 是 UI/终端/设置，~1–1.5 万是 agent 客户端胶水 |
+| dsh-imi 桥 | ~1.2k | 协议 + 客户端 + 绑定 + 命令 + 审批/问答 + adapter |
+
+目标不是“做一个比 dsh-tui 更大的东西”，而是**用最少的代码给 DSH 增加一个 IM 控制面**：最简单、最自由、可操作性最大。
+
 ## 特性
 
 - **聊天侧**：多账号、群组、消息历史、`@用户名` 解析、引用回复、未读、断线提示。
@@ -122,6 +150,8 @@ npm run probe -- 127.0.0.1:7474 alice pass1234 '@dshbot /help'
 
 - 群是唯一绑定粒度；没有私聊、线程、图片/文件/富文本。
 - 审批/问答按群串行；超时按取消/跳过。
+- 尚未提供 `/preset`：bot profile 没有挂 agent presets；需要时挂载它们或补一个薄命令。
+  （这是控制面缺口，不是工具缺口。）
 - TUI 聊天服务是开发用壳；真实远程需要把聊天服务部署到家里可达的位置（公网 VPS），
   bot 只发起出站连接，无需反代或端口映射。
 - 未做端到端验证：后台 `job`、`subagent`、`skill`（工具表已确认存在）。

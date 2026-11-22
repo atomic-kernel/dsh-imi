@@ -1,5 +1,9 @@
 # 架构
 
+> 设计原则：dsh-imi 只做界面。bash/文件/job/goal/子 agent/skills 由 DSH 官方 host 包实现；
+> 模型/effort/压缩/goal/plan/permission/会话由宿主服务与命令实现。桥接层只负责消息注入、
+> 命令路由、会话绑定、审批/问答回填和输出分段，不重写任何 agent 能力。
+
 `dsh-imi` 由两块互相独立的部分组成：一个**聊天服务**（它不知道 DSH 的存在），和一个
 **DSH Host 插件**（它不知道具体聊天平台的协议，只依赖渠道适配器）。
 
