@@ -1,0 +1,24 @@
+{
+  "name": "dsh-im-tui",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "DeepSeek Harness host plugin that bridges the TUI office chat server into DSH agents",
+  "exports": {
+    ".": "./src/index.mjs",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "files": [
+    "src",
+    "cordis.patch.yml",
+    "README.md"
+  ]
+}

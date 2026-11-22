@@ -1,0 +1,12 @@
+# Bundle layer for dsh-im-tui: mount the bridge plugin.
+- insert:
+    - id: dsh-im-tui
+      name: 'dsh-im-tui'
+      config:
+        server: 127.0.0.1:7474
+        username: dshbot
+        passwordEnv: CHAT_BOT_PASSWORD
+        cwd: /path/to/workspace
+        permissionPreset: workspace-write
+        requireMention: true
+        autoJoinGroups: true

@@ -1,0 +1,4 @@
+.dsh-test/
+data/
+node_modules/
+*.log

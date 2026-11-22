@@ -1,0 +1,17 @@
+{
+  "name": "dsh-imi",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Instant Messaging Interface for DeepSeek Harness: a zero-dependency chat server/TUI and a DSH host bridge",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "server": "node apps/chat-server/src/main.mjs",
+    "tui": "node apps/chat-tui/src/main.mjs",
+    "seed": "node scripts/seed-demo.mjs",
+    "probe": "node scripts/probe-chat.mjs",
+    "test": "node --test test/*.test.mjs"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "name": "dsh-profile-bot",
+  "private": true,
+  "dsh": {
+    "profile": {
+      "bundles": ["@deepseek-ai/dsh-base", "dsh-im-tui"]
+    }
+  }
+}
