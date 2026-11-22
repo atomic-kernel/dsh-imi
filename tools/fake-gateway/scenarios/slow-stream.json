@@ -1,0 +1,20 @@
+{
+  "name": "slow-stream",
+  "description": "正文分片并以 100ms 间隔缓慢输出；用于 OutputFifo/interval 聚合与 tps/ttft 验收。",
+  "rules": [
+    {
+      "respond": {
+        "kind": "stream",
+        "parts": [
+          {
+            "type": "text",
+            "text": "这是一段用于测试输出间隔聚合的较长文本，分片之间有明显间隔。",
+            "chunkSize": 2,
+            "chunkDelayMs": 100
+          }
+        ],
+        "usage": { "inputTokens": 100, "outputTokens": 28 }
+      }
+    }
+  ]
+}

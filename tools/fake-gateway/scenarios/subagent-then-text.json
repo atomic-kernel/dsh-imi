@@ -1,0 +1,33 @@
+{
+  "name": "subagent-then-text",
+  "description": "主 agent 调用 subagent；子 agent 首次请求与主 agent 后续请求都落到正文规则。",
+  "rules": [
+    {
+      "match": { "hasToolResult": false },
+      "times": 1,
+      "respond": {
+        "kind": "stream",
+        "parts": [
+          {
+            "type": "toolCall",
+            "name": "subagent",
+            "input": {
+              "description": "demo subagent",
+              "prompt": "只回复 ok。"
+            }
+          }
+        ],
+        "usage": { "inputTokens": 150, "outputTokens": 18 }
+      }
+    },
+    {
+      "respond": {
+        "kind": "stream",
+        "parts": [
+          { "type": "text", "text": "子 agent 已结算。" }
+        ],
+        "usage": { "inputTokens": 220, "outputTokens": 8 }
+      }
+    }
+  ]
+}

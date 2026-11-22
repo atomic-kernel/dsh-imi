@@ -1,0 +1,24 @@
+{
+  "name": "empty-then-success",
+  "description": "第一次返回空流（EMPTY_RESPONSE，默认可重试），第二次返回正文。",
+  "rules": [
+    {
+      "times": 1,
+      "respond": {
+        "kind": "stream",
+        "parts": [],
+        "usage": { "inputTokens": 50, "outputTokens": 0 },
+        "finish": "end_turn"
+      }
+    },
+    {
+      "respond": {
+        "kind": "stream",
+        "parts": [
+          { "type": "text", "text": "重试后成功。" }
+        ],
+        "usage": { "inputTokens": 80, "outputTokens": 6 }
+      }
+    }
+  ]
+}

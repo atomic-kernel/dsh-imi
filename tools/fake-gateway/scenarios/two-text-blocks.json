@@ -1,0 +1,16 @@
+{
+  "name": "two-text-blocks",
+  "description": "同一个 step 内两个 text block；dsh-imi 应按行连接为一个正文块。",
+  "rules": [
+    {
+      "respond": {
+        "kind": "stream",
+        "parts": [
+          { "type": "text", "text": "第一段。" },
+          { "type": "text", "text": "第二段。" }
+        ],
+        "usage": { "inputTokens": 80, "outputTokens": 8 }
+      }
+    }
+  ]
+}

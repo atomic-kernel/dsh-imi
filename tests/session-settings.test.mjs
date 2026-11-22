@@ -1,0 +1,202 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
+
+import { createSessionController } from '../src/session/index.mjs'
+import { createDisplayPrefs } from '../src/window/display-prefs.mjs'
+import { PrefsStore } from '../src/window/prefs.mjs'
+import { makeAgent, makeCtx, makeHandle, makeOutput, tempDir } from './session-helpers.mjs'
+
+async function makeEnv(t, options = {}) {
+  const dir = tempDir(t)
+  const startCwd = join(dir, 'work')
+  mkdirSync(startCwd, { recursive: true })
+  const agentFixture = options.agent ?? makeAgent({ id: 'active', cwd: startCwd })
+  const agent = agentFixture.agent ?? agentFixture
+  const handle = makeHandle(agent)
+  const output = makeOutput()
+  const ctx = makeCtx(options.ctx ?? {})
+  ctx.agents = {
+    create: async () => handle,
+    resume: async () => handle,
+  }
+  const controller = createSessionController({
+    ctx,
+    config: options.config ?? {},
+    output,
+    dirs: { prefsDir: join(dir, 'prefs'), startCwd },
+    now: () => 1000,
+  })
+  await controller.init()
+  return { dir, ctx, agent, handle, output, controller, prefsDir: join(dir, 'prefs') }
+}
+
+test('display-prefs defaults, setter updates and frozen snapshot', () => {
+  const display = createDisplayPrefs({ toolArgMaxChars: 77 })
+  const first = display.snapshot()
+  assert.equal(first.showTools.pattern.source, '.*')
+  assert.equal(first.showTools.maxArgLines, 1)
+  assert.equal(first.showToolsResult.maxResultLines, 20)
+  assert.deepEqual({ ...first.showThinking }, { enabled: true, maxLines: 20 })
+  assert.equal(first.showCompact, false)
+  assert.equal(first.showSubagentResult, true)
+  assert.equal(first.toolArgMaxChars, 77)
+  assert.equal(Object.isFrozen(first), true)
+
+  display.setShowTools(/bash/, 3)
+  display.setShowToolsResult(/error/, 5)
+  display.setShowThinking(false, -1)
+  display.setShowCompact(true)
+  display.setShowSubagentResult(false)
+  const next = display.snapshot()
+  assert.equal(next.showTools.pattern.source, 'bash')
+  assert.equal(next.showTools.maxArgLines, 3)
+  assert.equal(next.showToolsResult.pattern.source, 'error')
+  assert.equal(next.showToolsResult.maxResultLines, 5)
+  assert.deepEqual({ ...next.showThinking }, { enabled: false, maxLines: -1 })
+  assert.equal(next.showCompact, true)
+  assert.equal(next.showSubagentResult, false)
+  assert.equal(next.toolArgMaxChars, 77)
+})
+
+test('/model idle applies route, drops unsupported effort, writes model only', async (t) => {
+  const env = await makeEnv(t)
+  await env.controller.ensureSession()
+  env.ctx.llm.resolveModelInfo = async () => ({ reasoning: { efforts: [] } })
+  env.ctx.llm.resolveCallConfig = async (config) => {
+    if (config.reasoningEffort === 'high') {
+      throw Object.assign(new Error('unsupported'), { code: 'UNSUPPORTED_REASONING_EFFORT' })
+    }
+    return config
+  }
+  const result = await env.controller.setModel('new-p', 'new-m')
+  assert.deepEqual(result, { code: 'ok', provider: 'new-p', model: 'new-m' })
+  assert.deepEqual(env.agent.ops.selects, [{ provider: 'new-p', model: 'new-m' }])
+  const store = new PrefsStore(env.prefsDir)
+  assert.deepEqual((await store.readAll()).model, { provider: 'new-p', model: 'new-m' })
+  assert.deepEqual((await store.readAll()).effort, undefined)
+})
+
+test('/model rejects running and invalid routes without writing prefs', async (t) => {
+  const env = await makeEnv(t)
+  await env.controller.ensureSession()
+  env.agent.status = 'running'
+  assert.deepEqual(await env.controller.setModel('p', 'm'), { code: 'running' })
+  env.agent.status = 'idle'
+  env.ctx.llm.resolveModelInfo = async () => { throw new Error('no adapter') }
+  assert.deepEqual(await env.controller.setModel('bad', 'route'), {
+    code: 'invalid', reason: 'no adapter',
+  })
+  assert.deepEqual(await new PrefsStore(env.prefsDir).readAll(), {
+    model: undefined, effort: undefined, permission: undefined,
+  })
+})
+
+test('/reasoning validates, applies to active session, writes effort pref', async (t) => {
+  const env = await makeEnv(t)
+  await env.controller.ensureSession()
+  env.ctx.llm.resolveCallConfig = async () => ({})
+  assert.deepEqual(await env.controller.setReasoning('low'), { code: 'ok', effort: 'low' })
+  assert.deepEqual(env.agent.ops.selects.at(-1), {
+    provider: 'p', model: 'm', reasoningEffort: 'low',
+  })
+  assert.equal((await new PrefsStore(env.prefsDir).readAll()).effort, 'low')
+
+  env.ctx.llm.resolveCallConfig = async () => { throw new Error('bad effort') }
+  assert.deepEqual(await env.controller.setReasoning('nope'), {
+    code: 'invalid', value: 'nope',
+  })
+  assert.equal((await new PrefsStore(env.prefsDir).readAll()).effort, 'low')
+})
+
+test('/reasoning works while running (next step) and rejects missing route', async (t) => {
+  const env = await makeEnv(t)
+  await env.controller.ensureSession()
+  env.agent.status = 'running'
+  env.ctx.llm.resolveCallConfig = async () => ({})
+  assert.deepEqual(await env.controller.setReasoning('medium'), { code: 'ok', effort: 'medium' })
+  assert.equal(env.agent.ops.selects.at(-1).reasoningEffort, 'medium')
+
+  // 无会话且无默认 route：/reasoning 返回 invalid。
+  const other = await makeEnv(t, {
+    ctx: { agentDefaultModel: { currentSelection: () => undefined } },
+    config: {},
+  })
+  assert.deepEqual(await other.controller.setReasoning('high'), { code: 'invalid', value: 'high' })
+})
+
+test('/permission validates and applies immediately, writes pref', async (t) => {
+  const env = await makeEnv(t)
+  await env.controller.ensureSession()
+  const setCalls = []
+  env.ctx.permissionPresets.set = (session, name) => setCalls.push([session, name])
+  assert.deepEqual(await env.controller.setPermission('danger-full-access'), {
+    code: 'ok', name: 'danger-full-access',
+  })
+  assert.equal(setCalls.length, 1)
+  assert.equal((await new PrefsStore(env.prefsDir).readAll()).permission, 'danger-full-access')
+
+  env.ctx.permissionPresets.resolve = () => { throw new Error('unknown preset') }
+  assert.deepEqual(await env.controller.setPermission('nope'), {
+    code: 'invalid', value: 'nope',
+  })
+  assert.equal((await new PrefsStore(env.prefsDir).readAll()).permission, 'danger-full-access')
+})
+
+test('settings errors during pref write do not change successful result', async (t) => {
+  const env = await makeEnv(t)
+  await env.controller.ensureSession()
+  env.ctx.llm.resolveModelInfo = async () => ({})
+  env.ctx.llm.resolveCallConfig = async () => ({})
+  // 让 prefs 目录变成文件，触发写失败；命令仍成功。
+  const { rmSync, writeFileSync } = await import('node:fs')
+  rmSync(env.prefsDir, { recursive: true, force: true })
+  writeFileSync(env.prefsDir, 'not a dir')
+  assert.deepEqual(await env.controller.setReasoning('low'), { code: 'ok', effort: 'low' })
+})
+
+test('/model rechecks running after effort metadata await and applies nothing', async (t) => {
+  const env = await makeEnv(t)
+  await env.controller.ensureSession()
+  env.ctx.llm.resolveModelInfo = async () => ({})
+  env.ctx.llm.resolveCallConfig = async () => {
+    env.agent.status = 'running'
+    return {}
+  }
+  assert.deepEqual(await env.controller.setModel('next-p', 'next-m'), { code: 'running' })
+  assert.equal(env.agent.ops.selects.length, 0)
+  assert.deepEqual(await new PrefsStore(env.prefsDir).readAll(), {
+    model: undefined, effort: undefined, permission: undefined,
+  })
+})
+
+test('/model without a session validates and writes model pref only', async (t) => {
+  const env = await makeEnv(t)
+  env.ctx.llm.resolveModelInfo = async () => ({})
+  assert.deepEqual(await env.controller.setModel('no-session-p', 'no-session-m'), {
+    code: 'ok', provider: 'no-session-p', model: 'no-session-m',
+  })
+  assert.deepEqual(await new PrefsStore(env.prefsDir).readAll(), {
+    model: { provider: 'no-session-p', model: 'no-session-m' },
+    effort: undefined,
+    permission: undefined,
+  })
+})
+
+test('/model keeps supported current effort and does not rewrite effort.json', async (t) => {
+  const env = await makeEnv(t)
+  await env.controller.ensureSession()
+  const effortFile = join(env.prefsDir, 'effort.json')
+  const { writeFileSync, readFileSync } = await import('node:fs')
+  writeFileSync(effortFile, JSON.stringify({ reasoningEffort: 'medium' }))
+  env.ctx.llm.resolveModelInfo = async () => ({})
+  env.ctx.llm.resolveCallConfig = async () => ({})
+  assert.deepEqual(await env.controller.setModel('supported-p', 'supported-m'), {
+    code: 'ok', provider: 'supported-p', model: 'supported-m',
+  })
+  assert.deepEqual(env.agent.ops.selects.at(-1), {
+    provider: 'supported-p', model: 'supported-m', reasoningEffort: 'high',
+  })
+  assert.equal(readFileSync(effortFile, 'utf8'), JSON.stringify({ reasoningEffort: 'medium' }))
+})

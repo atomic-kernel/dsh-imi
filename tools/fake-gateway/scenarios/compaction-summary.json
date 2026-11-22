@@ -1,0 +1,26 @@
+{
+  "name": "compaction-summary",
+  "description": "聊天请求返回普通正文；compaction 请求返回固定摘要文本。",
+  "rules": [
+    {
+      "match": { "purpose": "compaction" },
+      "times": 1,
+      "respond": {
+        "kind": "stream",
+        "parts": [
+          { "type": "text", "text": "这是 fake-gateway 生成的压缩摘要。" }
+        ],
+        "usage": { "inputTokens": 500, "outputTokens": 20 }
+      }
+    },
+    {
+      "respond": {
+        "kind": "stream",
+        "parts": [
+          { "type": "text", "text": "普通聊天回复。" }
+        ],
+        "usage": { "inputTokens": 100, "outputTokens": 6 }
+      }
+    }
+  ]
+}

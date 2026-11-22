@@ -1,0 +1,27 @@
+{
+  "name": "approval-bash",
+  "description": "返回一个需要审批的 bash 调用（写工作区外路径）；审批后下一步返回正文。需 workspace-write/ask 类权限设置。",
+  "rules": [
+    {
+      "match": { "hasToolResult": false },
+      "times": 1,
+      "respond": {
+        "kind": "stream",
+        "parts": [
+          { "type": "text", "text": "我准备写一个工作区外的文件。" },
+          { "type": "toolCall", "name": "bash", "input": { "command": "echo approved > /tmp/fake-gateway-approval.txt" } }
+        ],
+        "usage": { "inputTokens": 140, "outputTokens": 18 }
+      }
+    },
+    {
+      "respond": {
+        "kind": "stream",
+        "parts": [
+          { "type": "text", "text": "审批后的下一步输出。" }
+        ],
+        "usage": { "inputTokens": 220, "outputTokens": 8 }
+      }
+    }
+  ]
+}

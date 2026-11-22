@@ -1,0 +1,25 @@
+{
+  "name": "http-error-retry",
+  "description": "前两次返回 HTTP 500（retry-after 50ms），第三次成功；用于重试/backoff 验收。",
+  "rules": [
+    {
+      "times": 2,
+      "respond": {
+        "kind": "http-error",
+        "status": 500,
+        "errorType": "api_error",
+        "message": "transient fake-gateway failure",
+        "retryAfterMs": 50
+      }
+    },
+    {
+      "respond": {
+        "kind": "stream",
+        "parts": [
+          { "type": "text", "text": "重试后恢复成功。" }
+        ],
+        "usage": { "inputTokens": 100, "outputTokens": 8 }
+      }
+    }
+  ]
+}

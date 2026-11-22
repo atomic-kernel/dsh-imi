@@ -1,0 +1,102 @@
+# dsh-imi bundle layer: mount the bridge plugin, the agent-preset roster, and
+# the preset-patch row used by profiles migrating from dsh-tui.
+#
+# A profile's own cordis.patch.yml can target these ids; a patch REPLACES the
+# whole row config (no merge), so scripts/setup-profile.mjs writes the complete
+# config.
+- insert:
+    # The model-facing tool set now comes from an agent preset, like dsh-tui and
+    # the Web surface. dsh-imi registers the official declarations itself (so a
+    # profile preset-patch row can replace their row configs by id).
+    - id: agent-preset-registry
+      name: '@deepseek-ai/dsh-agent-preset-registry'
+      config:
+        default: standard
+
+    # Host-plane services the `cordis` preset's plugin-experimentation tool
+    # waits on (dynamicCordisRunner/cordisInspect). dsh-base carries no such
+    # row; the Web bundle inserts it the same way.
+    - id: dsh-imi-cordis-host-runner
+      name: '@deepseek-ai/dsh-cordis-host-runner'
+      disabled: !!js "[...ctx.loader.entries()].some(entry => entry.options.id === 'cordis-host-runner' && entry.options.name === '@deepseek-ai/dsh-cordis-host-runner' && !entry.disabled)"
+
+    - id: dsh-imi
+      name: '@deepseek-harness-imi/dsh-imi'
+      config:
+        # Minimal runnable defaults. provider/model/reasoningEffort/
+        # permissionPreset are intentionally absent: shared prefs -> profile
+        # config -> DSH defaults.
+        backend: fake-tui
+        server: 127.0.0.1:7474
+        usernameEnv: DSH_IMI_USERNAME
+        passwordEnv: DSH_IMI_PASSWORD
+        allowedUsers: []
+        outboundQuote: none
+        toolSettleDelayMs: 500
+        toolArgMaxChars: 100
+        outputIntervalSec: 0
+
+# Rows owned by the standard/ptc/cordis/minimal preset declarations. Disabling
+# rather than deleting keeps them addressable but prevents host-layer tools and
+# prompt sections from leaking into every preset. A session's setup hook mounts
+# exactly one preset; the preset-patch rows can only reach rows inside those
+# declarations.
+- id: agent-instructions
+  disabled: true
+
+- id: command-compact
+  disabled: true
+
+- id: compaction-basic
+  disabled: true
+
+- id: plan-mode
+  disabled: true
+
+- id: skill-filesystem
+  disabled: true
+
+- id: tool-bash
+  disabled: true
+
+- id: tool-fs
+  disabled: true
+
+- id: tool-fs-search
+  disabled: true
+
+- id: command-goal
+  disabled: true
+
+- id: tool-goal
+  disabled: true
+
+- id: tool-jobs
+  disabled: true
+
+- id: tool-pwsh
+  disabled: true
+
+- id: tool-result-pruner
+  disabled: true
+
+- id: tool-skill
+  disabled: true
+
+- id: tool-subagent
+  disabled: true
+
+- id: tool-subagent-control
+  disabled: true
+
+- id: tool-subagent-fork
+  disabled: true
+
+- id: tool-todo
+  disabled: true
+
+- id: tool-web
+  disabled: true
+
+- id: tool-workflow
+  disabled: true

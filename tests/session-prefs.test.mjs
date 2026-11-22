@@ -1,0 +1,107 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+import {
+  PREF_FILE, PrefsStore, parseEffort, parseModel, parsePermission, resolveSettings,
+} from '../src/window/prefs.mjs'
+import { tempDir } from './session-helpers.mjs'
+
+test('parseModel requires a complete non-empty pair', () => {
+  assert.deepEqual(parseModel({ provider: 'p', model: 'm' }), { provider: 'p', model: 'm' })
+  assert.equal(parseModel({ provider: 'p' }), undefined)
+  assert.equal(parseModel({ provider: '', model: 'm' }), undefined)
+  assert.equal(parseModel([]), undefined)
+  assert.equal(parseEffort({ reasoningEffort: 'high' }), 'high')
+  assert.equal(parsePermission({ permissionPreset: 'workspace-write' }), 'workspace-write')
+})
+
+test('resolveSettings priority: shared > profile > DSH default, permission checked against names', () => {
+  const defaults = {
+    selection: { provider: 'dp', model: 'dm', reasoningEffort: 'low' },
+    permissionPreset: 'danger-full-access',
+    presetNames: ['workspace-write', 'danger-full-access'],
+  }
+  const config = { provider: 'cp', model: 'cm', reasoningEffort: 'medium', permissionPreset: 'workspace-write' }
+  assert.deepEqual(resolveSettings({
+    model: { provider: 'sp', model: 'sm' },
+    effort: 'high',
+    permission: 'danger-full-access',
+  }, config, defaults), {
+    model: { provider: 'sp', model: 'sm' },
+    effort: 'high',
+    permission: 'danger-full-access',
+  })
+
+  assert.deepEqual(resolveSettings({}, config, defaults), {
+    model: { provider: 'cp', model: 'cm' },
+    effort: 'medium',
+    permission: 'workspace-write',
+  })
+
+  assert.deepEqual(resolveSettings({}, {}, defaults), {
+    model: { provider: 'dp', model: 'dm' },
+    effort: 'low',
+    permission: 'danger-full-access',
+  })
+
+  // 未知 permission 跳过；半对 model 不参与。
+  assert.deepEqual(resolveSettings({
+    model: { provider: 'sp' },
+    permission: 'unknown',
+  }, {}, defaults), {
+    model: { provider: 'dp', model: 'dm' },
+    effort: 'low',
+    permission: 'danger-full-access',
+  })
+})
+
+test('PrefsStore reads missing/corrupt/partial files as missing fields', async (t) => {
+  const dir = tempDir(t)
+  const store = new PrefsStore(dir)
+  assert.deepEqual(await store.readAll(), { model: undefined, effort: undefined, permission: undefined })
+
+  writeFileSync(join(dir, PREF_FILE.model), '{bad json')
+  writeFileSync(join(dir, PREF_FILE.effort), JSON.stringify({ reasoningEffort: 42 }))
+  writeFileSync(join(dir, PREF_FILE.permission), JSON.stringify({ permissionPreset: '' }))
+  assert.deepEqual(await store.readAll(), { model: undefined, effort: undefined, permission: undefined })
+
+  writeFileSync(join(dir, PREF_FILE.model), JSON.stringify({ provider: 'p' }))
+  writeFileSync(join(dir, PREF_FILE.effort), JSON.stringify({ reasoningEffort: 'high' }))
+  assert.deepEqual(await store.readAll(), {
+    model: undefined,
+    effort: 'high',
+    permission: undefined,
+  })
+})
+
+test('PrefsStore writes each file atomically with no leftover temp files', async (t) => {
+  const dir = tempDir(t)
+  const store = new PrefsStore(dir)
+  await store.writeModel({ provider: 'p', model: 'm' })
+  await store.writeEffort('high')
+  await store.writePermission('workspace-write')
+
+  assert.deepEqual(await store.readAll(), {
+    model: { provider: 'p', model: 'm' },
+    effort: 'high',
+    permission: 'workspace-write',
+  })
+  assert.deepEqual(readdirSync(dir).sort(), ['effort.json', 'model.json', 'permission.json'])
+})
+
+test('PrefsStore serializes a concurrent read during writes', async (t) => {
+  const dir = tempDir(t)
+  const store = new PrefsStore(dir)
+  await store.writeModel({ provider: 'p', model: 'm1' })
+  const writes = Array.from({ length: 10 }, (_, i) => store.writeModel({ provider: 'p', model: `m${i}` }))
+  const reads = Array.from({ length: 20 }, () => store.readAll())
+  const [results] = await Promise.all([Promise.all(reads), Promise.all(writes)])
+  for (const value of results) {
+    assert.ok(value.model === undefined || (value.model.provider === 'p' && /^m\d+$/.test(value.model.model)))
+  }
+  const final = await store.readAll()
+  assert.equal(final.model.provider, 'p')
+  assert.match(final.model.model, /^m\d+$/)
+})

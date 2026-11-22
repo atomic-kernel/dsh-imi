@@ -1,0 +1,27 @@
+{
+  "name": "tool-parallel",
+  "description": "同一个 step 返回两个 bash tool call；随后返回正文。",
+  "rules": [
+    {
+      "match": { "toolResultCount": 0 },
+      "times": 1,
+      "respond": {
+        "kind": "stream",
+        "parts": [
+          { "type": "toolCall", "name": "bash", "input": { "command": "echo one" }, "id": "toolu_parallel_1" },
+          { "type": "toolCall", "name": "bash", "input": { "command": "echo two" }, "id": "toolu_parallel_2" }
+        ],
+        "usage": { "inputTokens": 160, "outputTokens": 16 }
+      }
+    },
+    {
+      "respond": {
+        "kind": "stream",
+        "parts": [
+          { "type": "text", "text": "两个并行命令都完成了。" }
+        ],
+        "usage": { "inputTokens": 220, "outputTokens": 10 }
+      }
+    }
+  ]
+}

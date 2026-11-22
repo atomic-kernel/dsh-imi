@@ -1,0 +1,85 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createHarness } from './output-helpers.mjs'
+import { createInteractions } from '../src/interactions/index.mjs'
+
+const APPROVAL_PROMPT = '[审批] bash\n原因：r\n回复：允许 / 拒绝；/esc 拒绝'
+
+function interactionHarness() {
+  const output = createHarness({
+    agentStatus: 'running',
+    outputIntervalSec: 10,
+    toolSettleDelayMs: 0,
+    render: block => block.text ?? String(block.kind),
+  })
+  const interactions = createInteractions({
+    ctx: output.ctx,
+    machine: output.machine,
+    getMainAgent: () => output.agent,
+    logger: { warn() {} },
+  })
+  interactions.wire()
+  return { output, interactions }
+}
+
+const tick = () => new Promise(resolve => setImmediate(resolve))
+
+test('交互开始：flush 待聚合 FIFO（footer running）后再发提示；end 清零间隔原因', async () => {
+  const { output, interactions } = interactionHarness()
+  output.assistantMessage({ text: '待聚合正文' })
+  assert.equal(output.sent.length, 0) // interval=10，尚未 flush
+
+  const approval = output.ctx.handlers.get('approval/request')[0]
+  const p = approval({ agent: output.agent, toolName: 'bash', reason: 'r' }, async () => 'unavailable')
+  await tick()
+  assert.equal(output.sent[0], '待聚合正文\nfooter:running')
+  assert.equal(output.sent[1], APPROVAL_PROMPT)
+  assert.notEqual(output.inspect().zero.interaction, undefined)
+
+  await interactions.handleInput('拒绝')
+  assert.equal(await p, 'rejected')
+  assert.equal(output.inspect().zero.interaction, undefined)
+})
+
+test('多页问卷：整批一个 interaction token；结束恢复配置值', async () => {
+  const { output, interactions } = interactionHarness()
+  const questions = [
+    { id: 'a', question: 'Q1', options: [{ label: '甲' }] },
+    { id: 'b', question: 'Q2' },
+  ]
+  const handler = output.ctx.handlers.get('user-questions/request')[0]
+  const p = handler({ agent: output.agent, questions }, async () => ({ answers: [] }))
+  await tick()
+  const token = output.inspect().zero.interaction
+  assert.notEqual(token, undefined)
+  assert.equal(output.sent.at(-1), '[问卷] (1/2) Q1\n1. 甲\n/reply <自定义回答>')
+
+  await interactions.handleInput('1')
+  await tick()
+  assert.equal(output.inspect().zero.interaction, token) // 分页不重开
+  assert.equal(output.sent.at(-1), '[问卷] (2/2) Q2\n/reply <自定义回答>')
+
+  await interactions.handleInput('/reply ok')
+  assert.deepEqual((await p).answers, [
+    { id: 'a', selected: ['甲'] },
+    { id: 'b', selected: [], custom: 'ok' },
+  ])
+  assert.equal(output.inspect().zero.interaction, undefined)
+})
+
+test('reset：output reset 先清 token，interactions.reset 只结算 host promise、不发气泡', async () => {
+  const { output, interactions } = interactionHarness()
+  const handler = output.ctx.handlers.get('approval/request')[0]
+  const p = handler({ agent: output.agent, toolName: 'x' }, async () => 'unavailable')
+  await tick()
+  assert.notEqual(output.inspect().zero.interaction, undefined)
+  const sentBefore = output.sent.length
+
+  output.machine.resetOutputState()
+  assert.equal(output.inspect().zero.interaction, undefined)
+  interactions.reset()
+  assert.equal(await p, 'cancelled')
+  assert.equal(interactions.isActive(), false)
+  await tick()
+  assert.equal(output.sent.length, sentBefore) // 无额外气泡/提示
+})

@@ -1,0 +1,27 @@
+{
+  "name": "tool-bash-then-text",
+  "description": "第一次请求：思考 + bash 工具调用；拿到工具结果后第二次请求返回正文。",
+  "rules": [
+    {
+      "match": { "hasToolResult": false },
+      "times": 1,
+      "respond": {
+        "kind": "stream",
+        "parts": [
+          { "type": "reasoning", "text": "先执行一个命令看看。", "chunkSize": 4, "chunkDelayMs": 10 },
+          { "type": "toolCall", "name": "bash", "input": { "command": "echo hello" } }
+        ],
+        "usage": { "inputTokens": 150, "outputTokens": 20 }
+      }
+    },
+    {
+      "respond": {
+        "kind": "stream",
+        "parts": [
+          { "type": "text", "text": "命令输出是 hello。" }
+        ],
+        "usage": { "inputTokens": 200, "outputTokens": 10 }
+      }
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "name": "text",
+  "description": "普通流式正文；每个 chat 请求返回同一段文本。",
+  "rules": [
+    {
+      "respond": {
+        "kind": "stream",
+        "parts": [
+          { "type": "text", "text": "你好，我是 fake-gateway。", "chunkSize": 4, "chunkDelayMs": 5 }
+        ],
+        "usage": { "inputTokens": 100, "outputTokens": 12 }
+      }
+    }
+  ]
+}

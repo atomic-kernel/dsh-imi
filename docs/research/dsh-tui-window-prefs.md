@@ -1,0 +1,59 @@
+# DSH / dsh-tui 窗口与偏好研究
+
+> 研究记录，基于 DSH 0.2.2-rc.5 / dsh-tui 0.20.2。路径缩写见 [README](README.md)。
+> 本文只描述 DSH/dsh-tui 的行为，不是 dsh-imi 的设计；最终设计见 [design](../design/README.md)。
+
+## 1. 三层状态
+
+dsh-tui 没有持久化的“窗口设置对象”，实际分三层：
+
+| 层 | 内容 | 生命周期 |
+|---|---|---|
+| 进程内存 | provider / model / effort / cwd / permission 的当前快照 | 进程退出即丢 |
+| `~/.dsh-tui/*.json` | model / effort / permission / preset 等用户偏好 | 跨进程保留，用户级共享 |
+| 会话日志 + header | 会话实际使用的 model / cwd / permission / effort | 由 DSH 持久化，会话级 |
+
+关键点：
+
+- 偏好文件只是**下一次新会话/启动的默认值**，不是活动会话的实时状态。
+- 活动会话的 model/effort/permission 写在会话事件里（`model/selection`、`permission/preset` 等）。
+- 窗口 A 改 model：改 A 的会话 + 共享偏好；窗口 B 的 live 会话不变，只在下一次新建会话时读到 A 的最后选择。
+- 所以“共享偏好”只会串新会话的默认值，不会覆盖另一个窗口正在跑的会话。
+
+## 2. 普通启动、resume 和空会话
+
+- 普通启动 = 新进程 + 新会话；不自动 resume 上一次会话。
+- 只有显式 `--resume` 才恢复；裸 `--resume` 读 `~/.dsh-tui/resume.txt`。
+- `resume.txt` 只在显式 `--resume`、`/restart`/`/update`、退出时写；普通启动不读。
+- 崩溃重试是例外：launcher 读 `last-run.json` 并注入 `DSH_TUI_RESUME_SESSION`。
+
+空会话为什么不会越攒越多：
+
+1. DSH JSONL 持久化是懒物化：`ctx.agents.create` 只在内存登记，第一次 append/flush 才落盘。
+2. dsh-base 的 `session-projection-cache` 会在 `session/created` 时强制 flush；普通插件不拦就会写 header-only JSONL。
+3. dsh-tui 在 `sessions.enter` 阶段把 `writer.flush` 换成 `guardedFlush`，并过滤初始 policy 事件；空会话不物化。
+4. `/resume` 视图按 `hasPrompt` 过滤；即使磁盘上有 header-only 会话，也不显示。
+5. 新建/换目录操作对旧会话只 dispose，不 delete、不 GC；未物化的会话直接消失。
+
+证据：`DSH/node_modules/@deepseek-ai/dsh-session-persistence-jsonl/src/index.ts:353-380`、`TUI/lib/types/dsh-adapter/fresh-agent.js:169-245`、`TUI/lib/types/sessions/workspaceCounts.js:3-15`。
+
+## 3. `/new`、`/resume`、换目录、默认 cwd
+
+- **`/resume`：会话覆盖窗口/偏好。** model 取会话最后 `request/header`，cwd 取 `session.header.cwd`，effort/permission 取会话事件；偏好只 seed 没有记录的会话。
+- **`/new`：继承窗口偏好。** model/effort/permission 从 `~/.dsh-tui` 读，cwd 用当前 `state.cwd`。
+- **换目录：新建会话，不是改当前会话的 workspace。** 换目录会开一个新会话；旧会话留在历史里。
+- **默认 cwd：不是裸 `process.cwd()`。** 显式 cordis.yml `cwd` 优先；否则从启动目录向上找最近的 git worktree root；再找不到才用启动目录。
+- **重启回到启动目录。** cwd 不落偏好；只有 `/resume` 某个会话时才从 `session.header.cwd` 恢复。
+- dsh-tui 的进程退出与会话切换是两件事。
+
+证据：`TUI/lib/types/dsh-adapter/channel/session-resume.js:86-95,138`、`TUI/lib/types/utils/workspaceRoot.js:23-41`、`TUI/lib/types/dsh-adapter/channel/workspace-actions.js:50-70`。
+
+## 4. 多窗口、profile、DSH_HOME
+
+- 一个终端进程 = 一个窗口；多窗口 = 多进程。
+- dsh-tui 固定使用一份 `dsh-tui` profile，没有 per-window profile。
+- 多个进程共享 `$DSH_HOME/sessions`、`$DSH_HOME/.credentials.yaml`、`~/.dsh-tui`、workspace registry。
+- `session-mounts.json` 防止两个进程同时挂同一个会话。
+- 没有 DSH 内建的“bot 用户名/密码”环境变量约定；provider 凭据走 `apiKeyEnv` + `$DSH_HOME/.credentials.yaml`（credentials 文件优先）。
+
+证据：`TUI/bin/dsh-tui.js:79`、`TUI/lib/types/sessionMounts.js:1-20`、`DSH/docs/subsystems/credentials.md:143`。

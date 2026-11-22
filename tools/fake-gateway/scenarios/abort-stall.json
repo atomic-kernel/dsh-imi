@@ -1,0 +1,26 @@
+{
+  "name": "abort-stall",
+  "description": "先输出一段正文，然后挂起直到客户端中断；用于 /esc 中断验收。",
+  "rules": [
+    {
+      "times": 1,
+      "respond": {
+        "kind": "stream",
+        "parts": [
+          { "type": "text", "text": "开始输出，然后挂起等待中断。", "chunkSize": 3, "chunkDelayMs": 20 },
+          { "type": "delay", "ms": null }
+        ],
+        "usage": { "inputTokens": 100, "outputTokens": 6 }
+      }
+    },
+    {
+      "respond": {
+        "kind": "stream",
+        "parts": [
+          { "type": "text", "text": "中断后的下一次请求。" }
+        ],
+        "usage": { "inputTokens": 80, "outputTokens": 6 }
+      }
+    }
+  ]
+}
