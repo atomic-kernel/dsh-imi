@@ -15,7 +15,7 @@
 TUI / 其他聊天客户端 ── TCP NDJSON ── chat-server
                                          │ 机器人账号登录
                                          ▼
-                                  dsh-im-tui ── ctx.agents / commands / sessionQuery / …
+                                  dsh-imi ── ctx.agents / commands / sessionQuery / …
                                          │
                                          ▼
                                      DSH agent（bash / 文件 / goal / 子 agent / skills）
@@ -141,7 +141,7 @@ bash 不触发审批。部分环境缺少 `workspace-write` 沙箱后端，bash 
 apps/chat-server/       TCP 聊天服务（账号、群、消息、@、回复、JSONL）
 apps/chat-tui/          终端客户端（ANSI，零依赖）
 packages/protocol/      NDJSON 协议、@ 解析、限额、错误码
-packages/dsh-im-tui/    DSH Host 插件（单窗口、命令、审批/问答、适配层）
+packages/dsh-imi/    DSH Host 插件（单窗口、命令、审批/问答、适配层）
 profiles/bot/           dsh-base + 插件的无界面 profile 模板
 scripts/                setup-bot-profile / seed-demo / probe-chat
 docs/                   architecture.md、protocol.md
@@ -152,7 +152,7 @@ test/                   node:test 自动化测试
 
 - [架构](docs/architecture.md)：分层、消息流、窗口状态、审批/问答、渠道适配合同。
 - [协议](docs/protocol.md)：帧、认证、群组、消息、事件、错误码、持久化。
-- [插件说明](packages/dsh-im-tui/README.md)：配置、命令、已验证项、限制。
+- [插件说明](packages/dsh-imi/README.md)：配置、命令、已验证项、限制。
 - [bot profile](profiles/bot/README.md)：安装、模型、权限、验证步骤。
 
 ## 测试

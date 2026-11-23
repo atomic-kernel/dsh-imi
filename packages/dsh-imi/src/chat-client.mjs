@@ -46,18 +46,18 @@ export class ChatBotClient extends EventEmitter {
       try {
         decoder.push(chunk);
       } catch (error) {
-        this.logger.warn?.('[dsh-im-tui] bad frame:', error.message);
+        this.logger.warn?.('[dsh-imi] bad frame:', error.message);
         socket.destroy();
       }
     });
     socket.on('error', (error) => {
-      this.logger.warn?.(`[dsh-im-tui] chat socket error: ${error.message}`);
+      this.logger.warn?.(`[dsh-imi] chat socket error: ${error.message}`);
     });
     socket.on('close', () => this.#onClose());
     socket.once('connect', () => {
-      this.logger.info?.(`[dsh-im-tui] connected to ${this.host}:${this.port}`);
+      this.logger.info?.(`[dsh-imi] connected to ${this.host}:${this.port}`);
       this.#login().catch((error) => {
-        this.logger.warn?.(`[dsh-im-tui] login failed: ${error.message}`);
+        this.logger.warn?.(`[dsh-imi] login failed: ${error.message}`);
         this.emit('auth-error', error);
         socket.destroy();
       });
@@ -71,7 +71,7 @@ export class ChatBotClient extends EventEmitter {
     });
     this.account = data.account;
     this.retry = 0;
-    this.logger.info?.(`[dsh-im-tui] logged in as @${this.account.username}`);
+    this.logger.info?.(`[dsh-imi] logged in as @${this.account.username}`);
     this.emit('ready', this.account);
   }
 
@@ -99,7 +99,7 @@ export class ChatBotClient extends EventEmitter {
     if (this.stopped) return;
     this.retry = Math.min(this.retry + 1, 6);
     const delay = Math.min(30_000, 500 * 2 ** this.retry);
-    this.logger.info?.(`[dsh-im-tui] reconnecting in ${delay}ms`);
+    this.logger.info?.(`[dsh-imi] reconnecting in ${delay}ms`);
     this.retryTimer = setTimeout(() => this.#connect(), delay);
     this.retryTimer.unref?.();
   }

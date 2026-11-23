@@ -1,7 +1,7 @@
-# Bundle layer for dsh-im-tui: mount the bridge plugin.
+# Bundle layer for dsh-imi: mount the bridge plugin.
 - insert:
-    - id: dsh-im-tui
-      name: 'dsh-im-tui'
+    - id: dsh-imi
+      name: 'dsh-imi'
       config:
         server: 127.0.0.1:7474
         username: dshbot

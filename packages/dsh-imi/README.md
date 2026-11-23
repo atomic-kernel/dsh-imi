@@ -1,4 +1,4 @@
-# dsh-im-tui
+# dsh-imi
 
 DSH 宿主插件：把一个聊天软件账号变成一个**单会话窗口**，接进 DeepSeek Harness 的 agent。
 
@@ -9,8 +9,8 @@ DSH 宿主插件：把一个聊天软件账号变成一个**单会话窗口**，
 
 ```yaml
 - insert:
-    - id: dsh-im-tui
-      name: dsh-im-tui
+    - id: dsh-imi
+      name: dsh-imi
       config:
         server: 127.0.0.1:7474          # 聊天服务地址
         username: dshbot                 # 机器人账号（需先注册）

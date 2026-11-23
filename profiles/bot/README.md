@@ -1,6 +1,6 @@
 # bot profile（无 TUI / 无 Web）
 
-这是一个只跑 `dsh-base + dsh-im-tui` 的常驻 profile：不打开终端界面，也不开浏览器，
+这是一个只跑 `dsh-base + dsh-imi` 的常驻 profile：不打开终端界面，也不开浏览器，
 只把聊天服务接进 DSH agent。
 
 ## 快速安装
@@ -21,10 +21,10 @@ dsh --profile bot
 
 ```
 $DSH_HOME/profiles/bot/
-├─ package.json         # bundles: dsh-base + dsh-im-tui
+├─ package.json         # bundles: dsh-base + dsh-imi
 ├─ cordis.yml           # 空入口
 ├─ cordis.patch.yml     # 插件配置
-└─ node_modules/dsh-im-tui -> <本仓库>/packages/dsh-im-tui
+└─ node_modules/dsh-imi -> <本仓库>/packages/dsh-imi
 ```
 
 ## 模型

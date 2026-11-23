@@ -16,7 +16,7 @@ import {
 } from './format.mjs';
 import { parseAddress } from '../../protocol/index.mjs';
 
-export const name = 'dsh-im-tui';
+export const name = 'dsh-imi';
 export const inject = ['agents', 'commands', 'sessionQuery', 'workingDirectory', 'permissionPresets'];
 
 const YES = /^(允许|同意|批准|yes|y|ok|allow)$/i;
@@ -81,7 +81,7 @@ export async function apply(ctx, rawConfig = {}) {
   const config = normalizeConfig(rawConfig);
   const log = typeof ctx.logger === 'function' ? ctx.logger(name) : console;
   if (!config.username || !config.password) {
-    throw new Error('dsh-im-tui: config.username and a password (config.password / passwordEnv / CHAT_BOT_PASSWORD) are required');
+    throw new Error('dsh-imi: config.username and a password (config.password / passwordEnv / CHAT_BOT_PASSWORD) are required');
   }
 
   const store = new WindowStore(join(config.stateDir, 'windows', windowFileName(config.username)));
@@ -162,7 +162,7 @@ export async function apply(ctx, rawConfig = {}) {
     persistChain = persistChain
       .then(() => store.set(snapshot))
       .catch((error) => {
-        log.warn?.(`[dsh-im-tui] persist window failed: ${error.message}`);
+        log.warn?.(`[dsh-imi] persist window failed: ${error.message}`);
       });
     return persistChain;
   }
@@ -190,15 +190,15 @@ export async function apply(ctx, rawConfig = {}) {
         if (join && config.autoJoinGroups && !group.joined) {
           try {
             await client.joinGroup(group.id);
-            log.info?.(`[dsh-im-tui] joined group #${group.name}`);
+            log.info?.(`[dsh-imi] joined group #${group.name}`);
           } catch (error) {
-            log.warn?.(`[dsh-im-tui] join #${group.name} failed: ${error.message}`);
+            log.warn?.(`[dsh-imi] join #${group.name} failed: ${error.message}`);
           }
         }
       }
       return groups;
     } catch (error) {
-      log.warn?.(`[dsh-im-tui] list groups failed: ${error.message}`);
+      log.warn?.(`[dsh-imi] list groups failed: ${error.message}`);
       return [];
     }
   }
@@ -220,7 +220,7 @@ export async function apply(ctx, rawConfig = {}) {
     try {
       ctx.permissionPresets.set(agent.session, preset);
     } catch (error) {
-      log.warn?.(`[dsh-im-tui] permission preset ${preset} rejected: ${error.message}`);
+      log.warn?.(`[dsh-imi] permission preset ${preset} rejected: ${error.message}`);
     }
   }
 
@@ -237,7 +237,7 @@ export async function apply(ctx, rawConfig = {}) {
     try {
       await record.handle?.dispose();
     } catch (error) {
-      log.warn?.(`[dsh-im-tui] dispose ${shortId(record.sessionId)} failed: ${error.message}`);
+      log.warn?.(`[dsh-imi] dispose ${shortId(record.sessionId)} failed: ${error.message}`);
     }
   }
 
@@ -321,7 +321,7 @@ export async function apply(ctx, rawConfig = {}) {
           await activateResume(state.sessionId);
         } catch (error) {
           state = { ...state, lastError: error.message };
-          log.warn?.(`[dsh-im-tui] resume ${shortId(state.sessionId)} failed: ${error.message}`);
+          log.warn?.(`[dsh-imi] resume ${shortId(state.sessionId)} failed: ${error.message}`);
         }
       })();
     }
@@ -339,7 +339,7 @@ export async function apply(ctx, rawConfig = {}) {
           : await client.sendMessage(target.groupId, chunk, replyTo);
         if (!first) first = message;
       } catch (error) {
-        log.warn?.(`[dsh-im-tui] send failed: ${error.message}`);
+        log.warn?.(`[dsh-imi] send failed: ${error.message}`);
         break;
       }
     }
@@ -349,7 +349,7 @@ export async function apply(ctx, rawConfig = {}) {
   async function sendCurrent(text) {
     const target = currentSource;
     if (!target) {
-      log.warn?.('[dsh-im-tui] no output source');
+      log.warn?.('[dsh-imi] no output source');
       return null;
     }
     return sendTo(target, text, { replyTo: lastInbound.get(sourceKey(target)) });
@@ -477,7 +477,7 @@ export async function apply(ctx, rawConfig = {}) {
         source: { kind: 'user' },
       });
     } catch (error) {
-      log.warn?.(`[dsh-im-tui] followup failed: ${error.message}`);
+      log.warn?.(`[dsh-imi] followup failed: ${error.message}`);
       await sendError(`把消息交给 DSH 失败：${error.message}`);
     }
   }
@@ -486,7 +486,7 @@ export async function apply(ctx, rawConfig = {}) {
     if (!account || closed || message.senderId === account.id) return;
     const sender = message.senderUsername ?? message.senderName;
     if (config.allowedUsers.length && !config.allowedUsers.includes(sender)) {
-      log.info?.(`[dsh-im-tui] ignored message from ${sender} (not in allowedUsers)`);
+      log.info?.(`[dsh-imi] ignored message from ${sender} (not in allowedUsers)`);
       return;
     }
 
@@ -522,7 +522,7 @@ export async function apply(ctx, rawConfig = {}) {
     if (!conversation || !message || message.senderId === account.id) return;
     const sender = message.senderUsername ?? message.senderName;
     if (config.allowedUsers.length && !config.allowedUsers.includes(sender)) {
-      log.info?.(`[dsh-im-tui] ignored DM from ${sender} (not in allowedUsers)`);
+      log.info?.(`[dsh-imi] ignored DM from ${sender} (not in allowedUsers)`);
       return;
     }
 
@@ -618,7 +618,7 @@ export async function apply(ctx, rawConfig = {}) {
       await persist();
       await sendCurrent(`已新建会话 ${shortId(record.sessionId)}。之后所有输入都进入它。`);
     } catch (error) {
-      log.warn?.(`[dsh-im-tui] new session failed: ${error.message}`);
+      log.warn?.(`[dsh-imi] new session failed: ${error.message}`);
       await sendError(`新建会话失败：${error.message}`);
     }
   }
@@ -647,7 +647,7 @@ export async function apply(ctx, rawConfig = {}) {
       await persist();
       await sendCurrent(`已切换到会话 ${shortId(sessionId)}。`);
     } catch (error) {
-      log.warn?.(`[dsh-im-tui] resume ${shortId(sessionId)} failed: ${error.message}`);
+      log.warn?.(`[dsh-imi] resume ${shortId(sessionId)} failed: ${error.message}`);
       await sendError(`切换会话失败：${error.message}`);
     }
   }
@@ -772,28 +772,28 @@ export async function apply(ctx, rawConfig = {}) {
       }
       await sendCurrent(`未知命令：/${command}（/help 查看）`);
     } catch (error) {
-      log.warn?.(`[dsh-im-tui] command ${command} failed: ${error.message}`);
+      log.warn?.(`[dsh-imi] command ${command} failed: ${error.message}`);
       await sendError(error.message);
     }
   }
 
   client.on('ready', (nextAccount) => {
     account = nextAccount;
-    log.info?.(`[dsh-im-tui] ready as @${account.username}; window ${config.username}`);
+    log.info?.(`[dsh-imi] ready as @${account.username}; window ${config.username}`);
     void ensureStarted();
     void refreshGroups({ join: true });
   });
   client.on('auth-error', (error) => {
-    log.warn?.(`[dsh-im-tui] auth failed: ${error.message}`);
+    log.warn?.(`[dsh-imi] auth failed: ${error.message}`);
   });
   client.on('message', (message) => {
     void onGroupMessage(message).catch((error) => {
-      log.warn?.(`[dsh-im-tui] inbound group failed: ${error.message}`);
+      log.warn?.(`[dsh-imi] inbound group failed: ${error.message}`);
     });
   });
   client.on('dm-message', (data) => {
     void onDirectMessage(data).catch((error) => {
-      log.warn?.(`[dsh-im-tui] inbound DM failed: ${error.message}`);
+      log.warn?.(`[dsh-imi] inbound DM failed: ${error.message}`);
     });
   });
   client.on('group', () => {
@@ -820,7 +820,7 @@ export async function apply(ctx, rawConfig = {}) {
   });
 
   if (activeWindowIds.has(config.username)) {
-    throw new Error(`dsh-im-tui: window ${config.username} is already running in this process`);
+    throw new Error(`dsh-imi: window ${config.username} is already running in this process`);
   }
   activeWindowIds.add(config.username);
 
@@ -836,7 +836,7 @@ export async function apply(ctx, rawConfig = {}) {
         sessionOwners.delete(record.sessionId);
       }
       void record.handle?.dispose().catch((error) => {
-        log.warn?.(`[dsh-im-tui] dispose on unload failed: ${error.message}`);
+        log.warn?.(`[dsh-imi] dispose on unload failed: ${error.message}`);
       });
     }
     // Keep state.sessionId so the next process start can resume it.

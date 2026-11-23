@@ -1,6 +1,6 @@
-# 无界面 bot profile：dsh-base + dsh-im-tui 插件
-- id: dsh-im-tui
-  name: dsh-im-tui
+# 无界面 bot profile：dsh-base + dsh-imi 插件
+- id: dsh-imi
+  name: dsh-imi
   config:
     channel: tui-chat
     server: 127.0.0.1:7474

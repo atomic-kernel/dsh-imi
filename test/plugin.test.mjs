@@ -5,15 +5,15 @@ import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createChatServer } from '../apps/chat-server/src/server.mjs';
-import { WindowStore } from '../packages/dsh-im-tui/src/windows.mjs';
-import { ChatBotClient } from '../packages/dsh-im-tui/src/chat-client.mjs';
+import { WindowStore } from '../packages/dsh-imi/src/windows.mjs';
+import { ChatBotClient } from '../packages/dsh-imi/src/chat-client.mjs';
 import {
   assistantText,
   chunkText,
   formatModel,
   parseQuestionAnswer,
   shortId,
-} from '../packages/dsh-im-tui/src/format.mjs';
+} from '../packages/dsh-imi/src/format.mjs';
 import { createLineDecoder, encode, req } from '../packages/protocol/index.mjs';
 
 class PlainClient {

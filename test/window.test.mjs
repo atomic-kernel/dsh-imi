@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createChatServer } from '../apps/chat-server/src/server.mjs';
-import { apply } from '../packages/dsh-im-tui/src/index.mjs';
+import { apply } from '../packages/dsh-imi/src/index.mjs';
 import { createLineDecoder, encode, req } from '../packages/protocol/index.mjs';
 
 const quiet = { info() {}, warn() {}, error() {} };

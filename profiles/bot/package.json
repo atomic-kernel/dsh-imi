@@ -3,7 +3,7 @@
   "private": true,
   "dsh": {
     "profile": {
-      "bundles": ["@deepseek-ai/dsh-base", "dsh-im-tui"]
+      "bundles": ["@deepseek-ai/dsh-base", "dsh-imi"]
     }
   }
 }

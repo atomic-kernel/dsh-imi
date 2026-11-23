@@ -9,6 +9,6 @@ export function createChannelAdapter(channel, options) {
     case 'tui-chat':
       return new TuiChatAdapter(options);
     default:
-      throw new Error(`dsh-im-tui: unknown channel "${channel}" (supported: tui-chat)`);
+      throw new Error(`dsh-imi: unknown channel "${channel}" (supported: tui-chat)`);
   }
 }

@@ -13,7 +13,7 @@ TUI 客户端 ──┐
 其他客户端 ──┘                             │
                                            │ 机器人账号登录 + 入站事件
                                            ▼
-                                  dsh-im-tui（Host 插件）
+                                  dsh-imi（Host 插件）
                                      ├─ 单窗口：一个账号一个活动会话
                                      ├─ 输入合流 / 输出点（不暴露给模型）
                                      ├─ 命令层（/new /resume /exit …）
@@ -33,9 +33,9 @@ TUI 客户端 ──┐
 | 协议 | `packages/protocol` | NDJSON 帧、@ 解析、限额、错误码；客户端、服务端、插件共用 |
 | 聊天服务 | `apps/chat-server` | 账号（scrypt）、群组、私聊、消息、@、引用、JSONL 持久化 |
 | TUI 客户端 | `apps/chat-tui` | 登录、群列表、私聊列表、消息流、输入、@ 补全、引用回复、滚动 |
-| 桥接引擎 | `packages/dsh-im-tui/src/index.mjs` | 单窗口会话、输入合流、输出点、命令、审批/问答、分段 |
-| 渠道适配 | `packages/dsh-im-tui/src/adapters` | `ChannelAdapter` 合同 + `tui-chat` 实现 |
-| Profile | `profiles/bot` | `dsh-base + dsh-im-tui` 的无界面常驻 profile 模板 |
+| 桥接引擎 | `packages/dsh-imi/src/index.mjs` | 单窗口会话、输入合流、输出点、命令、审批/问答、分段 |
+| 渠道适配 | `packages/dsh-imi/src/adapters` | `ChannelAdapter` 合同 + `tui-chat` 实现 |
+| Profile | `profiles/bot` | `dsh-base + dsh-imi` 的无界面常驻 profile 模板 |
 
 ## 消息流
 
@@ -43,7 +43,7 @@ TUI 客户端 ──┐
 
 ```text
 私聊 / 群 @ / 群回复 → chat-server 事件
-      → dsh-im-tui 判断 addressed 并更新输出点
+      → dsh-imi 判断 addressed 并更新输出点
       → 若有待处理审批/问答：作为回答消费
       → 是 / 开头：窗口命令
       → 否则：ensure 活动会话 → agent.followup({ id, content: [纯文本], source })
