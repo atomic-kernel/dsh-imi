@@ -39,7 +39,7 @@ export function formatApproval(request) {
   return [
     `[审批] 工具：${request.toolName}`,
     `原因：${reason}`,
-    '回复「允许」执行一次，或「拒绝」。',
+    '回复「允许」执行一次，或「拒绝」；若在群聊，请 @我 或引用这条消息。',
   ].join('\n');
 }
 
@@ -53,7 +53,7 @@ export function formatQuestion(question, index, total) {
     question.options.forEach((option, i) => {
       lines.push(`${i + 1}. ${option.label}${option.description ? ` — ${option.description}` : ''}`);
     });
-    lines.push(question.multiSelect ? '回复序号或选项文字，多选用逗号分隔（如 1,3）；也可直接输入自定义答案。' : '回复序号或选项文字；也可直接输入自定义答案。');
+    lines.push(question.multiSelect ? '回复序号或选项文字，多选用逗号分隔（如 1,3）；也可直接输入自定义答案。若在群聊，请 @我 或引用这条消息。' : '回复序号或选项文字；也可直接输入自定义答案。若在群聊，请 @我 或引用这条消息。');
   } else {
     lines.push('直接回复你的答案。');
   }
@@ -118,7 +118,7 @@ export function formatSessions(records, titles, limit = 10) {
   return [
     `会话（新→旧，共 ${records.length} 个，显示前 ${rows.length} 个）：`,
     ...rows,
-    '用 /switch <序号|会话id> 绑定到本群。',
+    '用 /resume <序号|会话id> 切换本窗口的会话。',
   ].join('\n');
 }
 
@@ -129,20 +129,21 @@ export function formatModel(selection) {
 }
 
 export const HELP_TEXT = [
-  '聊天 → DSH 命令：',
+  '单窗口会话命令：',
   '/help                    这条帮助',
-  '/new                     在本群新建一个 DSH 会话',
+  '/new                     新建会话（替换当前会话）',
+  '/resume <序号|会话id>     切换/恢复已有会话',
+  '/exit                    退出当前会话，窗口保留',
   '/sessions                列出最近会话',
-  '/switch <序号|会话id>     绑定已有会话',
-  '/resume <会话id>          恢复持久化会话',
   '/workspace [路径]         查看或切换当前会话工作目录',
   '/model [provider/model]  查看或切换当前会话模型',
   '/reasoning <effort>      切换当前模型推理强度',
   '/permission [名称]        查看或切换权限预设',
-  '/status                  当前会话状态',
+  '/status                  当前会话、输出点与占用状态',
+  '/cancel                  取消待处理的审批/问答',
   '/stop                    中止当前任务',
   '/goal ...                交给宿主 /goal 命令',
   '/plan ...                交给宿主 /plan 命令',
   '/compact                 交给宿主 /compact 命令',
-  '直接 @机器人 说话即可下任务；带 / 的消息先按命令处理。',
+  '私聊、群里 @我、或回复我的消息都会进入当前窗口；输出发给最后一个 @/回复我的群，或私聊我的人。',
 ].join('\n');

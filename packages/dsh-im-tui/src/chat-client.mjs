@@ -8,6 +8,7 @@ import { createLineDecoder, encode, req } from '../../protocol/index.mjs';
  * Emits:
  *   ready(account)         logged in
  *   message(message)       a new group message
+ *   dm-message(data)       a new one-to-one message ({ conversation, message })
  *   group(event, data)     group.created / group.joined
  *   auth-error(error)      login rejected; the client keeps retrying
  *   close(reason)          socket closed (before a reconnect attempt)
@@ -84,6 +85,7 @@ export class ChatBotClient extends EventEmitter {
     }
     if (frame.t !== 'evt') return;
     if (frame.e === 'message.new') this.emit('message', frame.data.message);
+    else if (frame.e === 'dm.message') this.emit('dm-message', frame.data);
     else if (frame.e === 'group.created' || frame.e === 'group.joined') this.emit('group', frame.e, frame.data);
     else if (frame.e === 'presence.changed') this.emit('presence', frame.data);
   }
@@ -130,6 +132,22 @@ export class ChatBotClient extends EventEmitter {
   sendMessage(groupId, text, replyTo) {
     return this.request('messages.send', {
       groupId,
+      text,
+      ...(replyTo ? { replyTo } : {}),
+    }).then((data) => data.message);
+  }
+
+  listDirects() {
+    return this.request('dm.list').then((data) => data.conversations);
+  }
+
+  openDirect(target) {
+    return this.request('dm.open', target);
+  }
+
+  sendDirect(conversationId, text, replyTo) {
+    return this.request('dm.send', {
+      conversationId,
       text,
       ...(replyTo ? { replyTo } : {}),
     }).then((data) => data.message);

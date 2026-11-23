@@ -50,5 +50,8 @@ $DSH_HOME/profiles/bot/
 @dshbot 用 bash 执行 echo hello，只回复输出
 ```
 
-预期分别收到帮助、会话 id、`hello`。`/sessions`、`/switch`、`/status`、`/workspace`、
+预期分别收到帮助、会话 id、`hello`。`/sessions`、`/resume <id|序号>`、`/exit`、`/status`、`/workspace`、
 `/model`、`/reasoning`、`/permission`、`/goal ...`、`/plan ...` 均可用。
+
+私聊 bot、群里 `@dshbot`、或回复它的消息都会进入同一个窗口；输出发给最后一个 `@`/回复它的群，
+或最后一个私聊它的人。一个窗口同时只有一个活动会话。

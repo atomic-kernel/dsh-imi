@@ -13,7 +13,13 @@ export class StoreError extends Error {
 
 const ACCOUNTS_FILE = 'accounts.json';
 const GROUPS_FILE = 'groups.json';
+const DIRECTS_FILE = 'directs.json';
 const MESSAGES_DIR = 'messages';
+
+/** Deterministic id for the one-to-one conversation between two accounts. */
+function directIdFor(accountA, accountB) {
+  return `dm_${[accountA, accountB].sort().join('_')}`;
+}
 
 async function readJson(file, fallback) {
   try {
@@ -51,16 +57,19 @@ function hashPassword(password, salt) {
  * Layout under `dataDir`:
  *   accounts.json          registered accounts (password hashed with scrypt)
  *   groups.json            groups and membership
- *   messages/<id>.jsonl    append-only messages per group
+ *   directs.json           one-to-one conversations
+ *   messages/<id>.jsonl    append-only messages per group or direct conversation
  */
 export class ChatStore {
   constructor(dataDir) {
     this.dataDir = dataDir;
     this.accounts = [];
     this.groups = [];
+    this.directs = [];
     this.byUsername = new Map();
     this.byId = new Map();
     this.groupById = new Map();
+    this.directById = new Map();
     this.lastMessage = new Map();
     this.offlineCount = 0;
   }
@@ -70,11 +79,13 @@ export class ChatStore {
     await mkdir(join(this.dataDir, MESSAGES_DIR), { recursive: true });
     this.accounts = await readJson(join(this.dataDir, ACCOUNTS_FILE), []);
     this.groups = await readJson(join(this.dataDir, GROUPS_FILE), []);
+    this.directs = await readJson(join(this.dataDir, DIRECTS_FILE), []);
     for (const account of this.accounts) {
       this.byUsername.set(account.username, account);
       this.byId.set(account.id, account);
     }
     for (const group of this.groups) this.groupById.set(group.id, group);
+    for (const direct of this.directs) this.directById.set(direct.id, direct);
     await this.#loadLastMessages();
   }
 
@@ -87,7 +98,7 @@ export class ChatStore {
     }
     for (const entry of entries) {
       if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue;
-      const groupId = entry.name.slice(0, -'.jsonl'.length);
+      const conversationId = entry.name.slice(0, -'.jsonl'.length);
       const file = join(this.dataDir, MESSAGES_DIR, entry.name);
       try {
         const info = await stat(file);
@@ -97,7 +108,7 @@ export class ChatStore {
         const last = lines[lines.length - 1];
         if (!last) continue;
         const message = JSON.parse(last);
-        this.lastMessage.set(groupId, message);
+        this.lastMessage.set(conversationId, message);
       } catch {
         // A corrupt tail only loses the preview, not the service.
       }
@@ -236,8 +247,75 @@ export class ChatStore {
   async history(groupId, limit = LIMITS.historyDefault) {
     const group = this.groupById.get(groupId);
     if (!group) throw new StoreError(ERR.NOT_FOUND, '群不存在');
+    return this.#readMessages(groupId, limit);
+  }
+
+  getDirect(id) {
+    return this.directById.get(String(id ?? '')) ?? null;
+  }
+
+  directView(direct, viewerId) {
+    if (!direct.memberIds.includes(viewerId)) return null;
+    const peerId = direct.memberIds.find((id) => id !== viewerId);
+    const peer = this.byId.get(peerId);
+    const last = this.lastMessage.get(direct.id);
+    return {
+      id: direct.id,
+      kind: 'dm',
+      peer: publicAccount(peer),
+      createdAt: direct.createdAt,
+      lastMessage: last
+        ? {
+            id: last.id,
+            senderId: last.senderId,
+            senderName: this.byId.get(last.senderId)?.displayName ?? '未知',
+            text: previewText(last.text),
+            createdAt: last.createdAt,
+          }
+        : null,
+    };
+  }
+
+  listDirects(accountId) {
+    return this.directs
+      .filter((direct) => direct.memberIds.includes(accountId))
+      .map((direct) => this.directView(direct, accountId))
+      .filter(Boolean)
+      .sort((a, b) => {
+        const at = a.lastMessage?.createdAt ?? a.createdAt;
+        const bt = b.lastMessage?.createdAt ?? b.createdAt;
+        return bt.localeCompare(at);
+      });
+  }
+
+  /** Find or create the pair conversation; opening a DM is idempotent. */
+  async ensureDirect(accountId, peerId) {
+    if (accountId === peerId) throw new StoreError(ERR.BAD_REQUEST, '不能和自己私聊');
+    if (!this.byId.has(peerId)) throw new StoreError(ERR.NOT_FOUND, '用户不存在');
+    const id = directIdFor(accountId, peerId);
+    let direct = this.directById.get(id);
+    if (!direct) {
+      direct = {
+        id,
+        memberIds: [accountId, peerId].sort(),
+        createdAt: new Date().toISOString(),
+      };
+      this.directs.push(direct);
+      this.directById.set(id, direct);
+      await writeJsonAtomic(join(this.dataDir, DIRECTS_FILE), this.directs);
+    }
+    return direct;
+  }
+
+  async directHistory(directId, limit = LIMITS.historyDefault) {
+    const direct = this.getDirect(directId);
+    if (!direct) throw new StoreError(ERR.NOT_FOUND, '私聊不存在');
+    return this.#readMessages(direct.id, limit);
+  }
+
+  async #readMessages(conversationId, limit = LIMITS.historyDefault) {
     const count = Math.max(1, Math.min(Number(limit) || LIMITS.historyDefault, LIMITS.historyMax));
-    const file = join(this.dataDir, MESSAGES_DIR, `${groupId}.jsonl`);
+    const file = join(this.dataDir, MESSAGES_DIR, `${conversationId}.jsonl`);
     let text = '';
     try {
       text = await readFile(file, 'utf8');
@@ -256,6 +334,41 @@ export class ChatStore {
         }
       })
       .filter(Boolean);
+  }
+
+  async addDirectMessage({ direct, senderId, text, replyTo = null }) {
+    if (!direct.memberIds.includes(senderId)) {
+      throw new StoreError(ERR.NOT_MEMBER, '你不在这个私聊里');
+    }
+    const body = String(text ?? '');
+    if (!body.trim() || body.length > LIMITS.textMax) {
+      throw new StoreError(ERR.TEXT_INVALID, `消息不能为空且不超过 ${LIMITS.textMax} 字`);
+    }
+    let reply = null;
+    if (replyTo) {
+      const messages = await this.directHistory(direct.id, LIMITS.historyMax);
+      reply = messages.find((m) => m.id === replyTo) ?? null;
+      if (!reply) throw new StoreError(ERR.REPLY_INVALID, '被回复的消息不存在');
+    }
+    const recipientId = direct.memberIds.find((id) => id !== senderId);
+    const message = {
+      id: randomUUID(),
+      kind: 'dm',
+      conversationId: direct.id,
+      senderId,
+      senderName: this.byId.get(senderId)?.displayName ?? '未知',
+      senderUsername: this.byId.get(senderId)?.username ?? 'unknown',
+      recipientId,
+      text: body,
+      // A one-to-one message is always addressed to the peer: no @ resolution.
+      mentions: [],
+      replyTo: reply ? { id: reply.id, senderId: reply.senderId, text: previewText(reply.text) } : null,
+      createdAt: new Date().toISOString(),
+    };
+    const file = join(this.dataDir, MESSAGES_DIR, `${direct.id}.jsonl`);
+    await appendFile(file, JSON.stringify(message) + '\n', 'utf8');
+    this.lastMessage.set(direct.id, message);
+    return message;
   }
 
   async addMessage({ groupId, senderId, text, mentions = [], replyTo = null }) {

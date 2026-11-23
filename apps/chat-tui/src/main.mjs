@@ -36,9 +36,10 @@ Flags:
   --register             create the account instead of logging in
 
 Keys:
-  Tab focus · ↑/↓ select · Enter send/open · r reply · Esc cancel reply · Ctrl+C quit
+  Tab focus · ↑/↓ select · Enter send/open · r reply · Ctrl+U clear input · Esc cancel reply · Ctrl+C quit
 Commands:
-  /help /groups /create <name> /join <id|#> /open <#> /members /whoami /clear /quit
+  /help /groups /create <name> /join <id|#> /invite <user> /open <#>
+  /dm <user> /dms /members /whoami /clear /quit
 `);
   process.exit(0);
 }
@@ -66,11 +67,16 @@ const state = {
   groups: [],
   groupIndex: 0,
   currentGroup: null,
+  directs: [],
+  directIndex: 0,
+  currentDirect: null,
+  kind: null,
   members: [],
   messages: [],
   selectedIndex: 0,
   follow: true,
   unread: {},
+  unreadDirects: {},
   input: '',
   replyTarget: null,
   focus: 'input',
@@ -153,6 +159,43 @@ async function refreshGroups() {
   }
 }
 
+function applyDirects(directs, { keepCurrent = true } = {}) {
+  const currentId = keepCurrent ? state.currentDirect?.id : null;
+  state.directs = directs;
+  if (currentId) {
+    const index = directs.findIndex((d) => d.id === currentId);
+    if (index !== -1) {
+      state.directIndex = index;
+      state.currentDirect = { ...state.currentDirect, ...directs[index] };
+    } else {
+      state.directIndex = Math.min(state.directIndex, Math.max(0, directs.length - 1));
+    }
+  } else if (state.directIndex >= directs.length) {
+    state.directIndex = Math.max(0, directs.length - 1);
+  }
+  requestRender();
+}
+
+async function refreshDirects() {
+  try {
+    const { conversations } = await connection.request('dm.list');
+    applyDirects(conversations);
+  } catch (error) {
+    setStatus(`刷新私聊失败：${error.message}`, 'error');
+  }
+}
+
+function upsertDirect(conversation) {
+  if (!conversation) return -1;
+  const index = state.directs.findIndex((d) => d.id === conversation.id);
+  if (index === -1) {
+    state.directs.push(conversation);
+    return state.directs.length - 1;
+  }
+  state.directs[index] = { ...state.directs[index], ...conversation };
+  return index;
+}
+
 async function openGroup(group) {
   if (!group) return;
   try {
@@ -166,6 +209,8 @@ async function openGroup(group) {
       limit: 100,
     });
     state.currentGroup = data.group;
+    state.currentDirect = null;
+    state.kind = 'group';
     state.members = data.members;
     state.messages = data.messages;
     state.selectedIndex = Math.max(0, data.messages.length - 1);
@@ -180,9 +225,84 @@ async function openGroup(group) {
   }
 }
 
-async function sendMessage(text) {
+/**
+ * Open (or create) a one-to-one conversation. The server accepts a username,
+ * an account id, or an existing conversation id.
+ */
+async function openDirect(target) {
+  if (!target) return;
+  try {
+    const payload = target.conversationId
+      ? { conversationId: target.conversationId }
+      : target.username
+        ? { username: String(target.username).replace(/^@/, '') }
+        : { accountId: target.accountId ?? target.peer?.id };
+    const data = await connection.request('dm.open', { ...payload, limit: 100 });
+    const conversation = data.conversation;
+    state.currentDirect = conversation;
+    state.currentGroup = null;
+    state.kind = 'dm';
+    state.members = [conversation.peer, state.account];
+    state.messages = data.messages;
+    state.selectedIndex = Math.max(0, data.messages.length - 1);
+    state.follow = true;
+    state.unreadDirects[conversation.id] = 0;
+    state.replyTarget = null;
+    const index = upsertDirect(conversation);
+    if (index !== -1) state.directIndex = index;
+    setStatus(`私聊 ${conversation.peer.displayName} (@${conversation.peer.username})`);
+    requestRender();
+  } catch (error) {
+    setStatus(`打开私聊失败：${error.message}`, 'error');
+  }
+}
+
+async function inviteToGroup(username) {
   if (!state.currentGroup) {
     setStatus('先打开一个群组', 'error');
+    return;
+  }
+  const name = String(username ?? '').replace(/^@/, '').trim();
+  if (!name) {
+    setStatus('用法：/invite <用户名>', 'error');
+    return;
+  }
+  try {
+    const { group } = await connection.request('groups.invite', {
+      groupId: state.currentGroup.id,
+      username: name,
+    });
+    state.currentGroup = { ...state.currentGroup, ...group };
+    const data = await connection.request('groups.open', { groupId: group.id, limit: 100 });
+    state.currentGroup = data.group;
+    state.members = data.members;
+    setStatus(`已把 @${name} 加入 #${group.name}（${group.memberCount} 人）`);
+    await refreshGroups();
+  } catch (error) {
+    setStatus(`邀请失败：${error.message}`, 'error');
+  }
+}
+
+async function sendMessage(text) {
+  if (state.kind === 'dm' && state.currentDirect) {
+    try {
+      await connection.request('dm.send', {
+        conversationId: state.currentDirect.id,
+        text,
+        replyTo: state.replyTarget?.id,
+      });
+      state.input = '';
+      state.replyTarget = null;
+      state.follow = true;
+      state.selectedIndex = Math.max(0, state.messages.length - 1);
+      setStatus(`已发送给 @${state.currentDirect.peer.username}`);
+    } catch (error) {
+      setStatus(`发送失败：${error.message}`, 'error');
+    }
+    return;
+  }
+  if (!state.currentGroup) {
+    setStatus('先打开一个群组或私聊', 'error');
     return;
   }
   try {
@@ -225,8 +345,11 @@ async function handleCommand(line) {
   switch (name) {
     case 'help':
       pushSystem(
-        '命令：/groups 刷新 · /create <群名> · /join <序号|id> · /open <序号> · /members · /whoami · /clear · /quit\n' +
-          '按键：Tab 切换焦点 · ↑↓ 选择 · Enter 发送/打开 · r 回复 · Esc 取消回复 · Ctrl+C 退出\n' +
+        '命令：/groups 群列表 · /create <群名> · /join <序号|id> · /invite <用户名> · /open <序号>\n' +
+          '      /dm <用户名> 开私聊 · /dms 私聊列表 · /members · /whoami · /clear · /quit\n' +
+          '私聊：每句话都只发给对方，不能 @；发送或按 r 引用回复即可。\n' +
+          '群聊：至少 2 人，可以用 @用户名 提到成员，也可以引用回复。\n' +
+          '按键：Tab 切换焦点 · ↑↓ 选择 · Enter 发送/打开 · r 回复 · Esc 取消 · Ctrl+U 清空输入 · Ctrl+C 退出\n' +
           '发以 / 开头的普通消息请写 //开头',
       );
       return;
@@ -234,12 +357,22 @@ async function handleCommand(line) {
       await refreshGroups();
       setStatus('群组已刷新');
       return;
+    case 'dms':
+      await refreshDirects();
+      setStatus('私聊已刷新');
+      return;
+    case 'dm': {
+      if (!argument) return setStatus('用法：/dm <用户名>', 'error');
+      await openDirect({ username: argument });
+      return;
+    }
     case 'create':
       if (!argument) return setStatus('用法：/create <群名>', 'error');
       try {
         const { group } = await connection.request('groups.create', { name: argument });
         await refreshGroups();
         await openGroup({ ...group, joined: true });
+        setStatus(`已建群 #${group.name}；用 /invite <用户名> 拉人后即可聊天`);
       } catch (error) {
         setStatus(`建群失败：${error.message}`, 'error');
       }
@@ -252,6 +385,9 @@ async function handleCommand(line) {
       await openGroup(group);
       return;
     }
+    case 'invite':
+      await inviteToGroup(argument);
+      return;
     case 'open': {
       const group = state.groups[Number(argument) - 1];
       if (!group) return setStatus('用法：/open <群组序号>', 'error');
@@ -259,6 +395,10 @@ async function handleCommand(line) {
       return;
     }
     case 'members':
+      if (state.kind === 'dm' && state.currentDirect) {
+        pushSystem(`私聊：${state.account.displayName} (@${state.account.username}) ↔ ${state.currentDirect.peer.displayName} (@${state.currentDirect.peer.username})`);
+        return;
+      }
       if (!state.currentGroup) return setStatus('先打开一个群组', 'error');
       pushSystem(state.members.map((m) => `${m.displayName} (@${m.username})`).join('、'));
       return;
@@ -288,6 +428,7 @@ async function submit() {
     return;
   }
   if (text.startsWith('/')) {
+    state.input = '';
     state.sentHistory.push(text);
     state.historyIndex = -1;
     await handleCommand(text);
@@ -299,10 +440,16 @@ async function submit() {
 }
 
 function cycleFocus() {
-  const order = state.currentGroup ? ['input', 'messages', 'groups'] : ['input', 'groups'];
+  const order = state.kind ? ['input', 'messages', 'groups', 'directs'] : ['input', 'groups', 'directs'];
   const index = order.indexOf(state.focus);
   state.focus = order[(index + 1) % order.length];
   if (state.focus === 'messages' && state.follow) state.selectedIndex = Math.max(0, state.messages.length - 1);
+  if (state.focus === 'groups' && state.groups.length) {
+    state.groupIndex = Math.min(state.groupIndex, state.groups.length - 1);
+  }
+  if (state.focus === 'directs' && state.directs.length) {
+    state.directIndex = Math.min(state.directIndex, state.directs.length - 1);
+  }
   requestRender();
 }
 
@@ -323,9 +470,12 @@ function handleKey(key) {
   }
   if (key.type === 'tab') {
     if (state.focus === 'input') {
-      if (state.input.includes('@') && mentionCompletion()) {
+      if (state.kind === 'group' && state.input.includes('@') && mentionCompletion()) {
         requestRender();
         return;
+      }
+      if (state.kind === 'dm' && /@([a-z0-9_-]*)$/.test(state.input)) {
+        setStatus('私聊不需要 @，直接发送就会发给对方', 'info');
       }
     }
     cycleFocus();
@@ -333,6 +483,11 @@ function handleKey(key) {
   }
 
   if (state.focus === 'input') {
+    if (key.type === 'ctrl' && key.key === 'u') {
+      state.input = '';
+      requestRender();
+      return;
+    }
     if (key.type === 'char') {
       state.input += key.value;
       requestRender();
@@ -362,6 +517,7 @@ function handleKey(key) {
 
   if (state.focus === 'messages') {
     const last = state.messages.length - 1;
+    if (last < 0) return;
     if (key.type === 'up') {
       if (state.follow) {
         state.follow = false;
@@ -381,8 +537,9 @@ function handleKey(key) {
       return;
     }
     if (key.type === 'pageup') {
+      const base = state.follow ? last : state.selectedIndex;
       state.follow = false;
-      state.selectedIndex = Math.max(0, (state.follow ? last : state.selectedIndex) - 10);
+      state.selectedIndex = Math.max(0, base - 10);
       requestRender();
       return;
     }
@@ -420,13 +577,40 @@ function handleKey(key) {
       return;
     }
     if (key.type === 'down') {
-      state.groupIndex = Math.min(state.groups.length - 1, state.groupIndex + 1);
+      state.groupIndex = Math.min(Math.max(0, state.groups.length - 1), state.groupIndex + 1);
       requestRender();
       return;
     }
     if (key.type === 'enter') {
       const group = state.groups[state.groupIndex];
       openGroup(group).catch((error) => setStatus(error.message, 'error'));
+      return;
+    }
+    if (key.type === 'char' && key.value === 'i') {
+      state.focus = 'input';
+      requestRender();
+    }
+    return;
+  }
+
+  if (state.focus === 'directs') {
+    if (key.type === 'up') {
+      state.directIndex = Math.max(0, state.directIndex - 1);
+      requestRender();
+      return;
+    }
+    if (key.type === 'down') {
+      state.directIndex = Math.min(Math.max(0, state.directs.length - 1), state.directIndex + 1);
+      requestRender();
+      return;
+    }
+    if (key.type === 'enter') {
+      const conversation = state.directs[state.directIndex];
+      if (conversation) {
+        openDirect({ conversationId: conversation.id }).catch((error) => setStatus(error.message, 'error'));
+      } else {
+        setStatus('还没有私聊；用 /dm <用户名> 打开一个', 'info');
+      }
       return;
     }
     if (key.type === 'char' && key.value === 'i') {
@@ -453,9 +637,34 @@ const unsubscribeEvent = connection.onEvent((frame) => {
       }
       return;
     }
+    case 'dm.message': {
+      const conversation = data.conversation;
+      const message = data.message;
+      if (!conversation || !message) return;
+      upsertDirect(conversation);
+      if (state.kind === 'dm' && state.currentDirect?.id === conversation.id) {
+        state.currentDirect = { ...state.currentDirect, ...conversation };
+        state.messages.push(message);
+        if (state.follow) state.selectedIndex = state.messages.length - 1;
+        requestRender();
+      } else {
+        state.unreadDirects[conversation.id] = (state.unreadDirects[conversation.id] ?? 0) + 1;
+        refreshDirects();
+      }
+      return;
+    }
     case 'group.created':
     case 'group.joined':
       refreshGroups();
+      if (state.currentGroup && data?.group?.id === state.currentGroup.id) {
+        state.currentGroup = { ...state.currentGroup, ...data.group };
+        connection.request('members.list', { groupId: state.currentGroup.id })
+          .then(({ members }) => {
+            state.members = members;
+            requestRender();
+          })
+          .catch(() => {});
+      }
       return;
     case 'presence.changed':
       return;
@@ -497,16 +706,22 @@ process.stdout.on('resize', () => {
   requestRender();
 });
 
-// Load groups, then pick the first joined group.
+// Load groups and direct conversations, then pick the first joined group.
 try {
-  const { groups } = await connection.request('groups.list');
+  const [{ groups }, { conversations }] = await Promise.all([
+    connection.request('groups.list'),
+    connection.request('dm.list'),
+  ]);
   applyGroups(groups, { keepCurrent: false });
+  applyDirects(conversations, { keepCurrent: false });
   const firstJoined = groups.find((g) => g.joined);
   if (firstJoined) {
     await openGroup(firstJoined);
+  } else if (conversations.length) {
+    await openDirect({ conversationId: conversations[0].id });
   } else {
     state.focus = 'groups';
-    setStatus('还没有群组。输入 /create <群名> 建一个，或选一个群按 Enter 加入');
+    setStatus('还没有群组。输入 /create <群名> 建群，或 /dm <用户名> 开私聊');
   }
 } catch (error) {
   console.error(`初始化失败：${error.message}`);

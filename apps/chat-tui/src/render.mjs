@@ -31,46 +31,106 @@ function messageLines(state, message, width, selected) {
   return lines;
 }
 
-function groupLines(state, height, width) {
-  const lines = [style.bold(fit(' 群组', width))];
-  const visible = Math.max(1, height - 1);
-  const groups = state.groups;
-  let start = 0;
-  if (groups.length > visible) {
-    start = Math.max(0, Math.min(state.groupIndex - Math.floor(visible / 2), groups.length - visible));
+function sectionLines({ title, items, cursor, rows, width, renderItem, currentIndex, focused }) {
+  const lines = [style.bold(fit(title, width))];
+  const visible = Math.max(1, rows);
+  if (!items.length) {
+    lines.push(style.dim(fit('  （空）', width)));
+  } else {
+    let start = 0;
+    if (items.length > visible) {
+      start = Math.max(0, Math.min(cursor - Math.floor(visible / 2), items.length - visible));
+    }
+    for (let i = start; i < items.length && lines.length <= visible; i += 1) {
+      const item = items[i];
+      const fitted = fit(truncate(renderItem(item, i), width), width);
+      if (focused && i === cursor) lines.push(style.reverse(fitted));
+      else if (i === currentIndex) lines.push(style.bold(fitted));
+      else if (item && item.joined === false) lines.push(style.dim(fitted));
+      else lines.push(fitted);
+    }
   }
-  for (let i = start; i < groups.length && lines.length < height; i += 1) {
-    const group = groups[i];
-    const unread = state.unread?.[group.id] ?? 0;
-    const prefix = group.joined ? '#' : '+';
-    const badge = unread > 0 ? ` (${unread})` : '';
-    const text = ` ${prefix} ${group.name} · ${group.memberCount}${badge}`;
-    const fitted = fit(truncate(text, width), width);
-    if (i === state.groupIndex) lines.push(style.reverse(fitted));
-    else if (!group.joined) lines.push(style.dim(fitted));
-    else lines.push(fitted);
-  }
-  while (lines.length < height) lines.push(' '.repeat(width));
+  while (lines.length < rows + 1) lines.push(' '.repeat(width));
   return lines;
 }
 
+/**
+ * Left sidebar: groups on top, one-to-one conversations below. The focused
+ * section gets the larger share so keyboard navigation stays usable.
+ */
+function sidebarLines(state, height, width) {
+  if (height < 4) return Array.from({ length: height }, () => ' '.repeat(width));
+  const available = height - 2;
+  let groupRows = state.focus === 'directs'
+    ? Math.max(1, Math.floor(available * 0.35))
+    : Math.max(1, Math.ceil(available * 0.65));
+  groupRows = Math.min(groupRows, available - 1);
+  const directRows = available - groupRows;
+
+  const currentGroupIndex = state.currentGroup
+    ? state.groups.findIndex((group) => group.id === state.currentGroup.id)
+    : -1;
+  const currentDirectIndex = state.currentDirect
+    ? state.directs.findIndex((direct) => direct.id === state.currentDirect.id)
+    : -1;
+
+  const groupSection = sectionLines({
+    title: ' 群聊',
+    items: state.groups,
+    cursor: state.groupIndex,
+    rows: groupRows,
+    width,
+    currentIndex: currentGroupIndex,
+    focused: state.focus === 'groups',
+    renderItem: (group) => {
+      const unread = state.unread?.[group.id] ?? 0;
+      const prefix = group.joined ? '#' : '+';
+      const badge = unread > 0 ? ` (${unread})` : '';
+      return ` ${prefix} ${group.name} · ${group.memberCount}${badge}`;
+    },
+  });
+
+  const directSection = sectionLines({
+    title: ' 私聊',
+    items: state.directs,
+    cursor: state.directIndex,
+    rows: directRows,
+    width,
+    currentIndex: currentDirectIndex,
+    focused: state.focus === 'directs',
+    renderItem: (direct) => {
+      const unread = state.unreadDirects?.[direct.id] ?? 0;
+      const badge = unread > 0 ? ` (${unread})` : '';
+      return ` @${direct.peer?.username ?? '?'}${badge}`;
+    },
+  });
+
+  return [...groupSection, ...directSection];
+}
+
 function rightLines(state, height, width) {
-  if (!state.currentGroup) {
+  const direct = state.kind === 'dm' ? state.currentDirect : null;
+  const group = state.kind === 'group' ? state.currentGroup : null;
+  if (!direct && !group) {
     const hints = [
       '',
-      '  还没有打开群组',
+      '  还没有打开会话',
       '',
-      '  ← 用 ↑/↓ 选择群组，Enter 打开',
-      '  没加入的群显示 +，Enter 会加入',
-      '  输入框里 /help 查看命令',
+      '  ↑/↓ 选择左侧群聊或私聊，Enter 打开',
+      '  群聊：/create 建群，/invite 拉人，@ 提到成员',
+      '  私聊：/dm <用户名>，直接发送即可（不支持 @）',
+      '  输入 /help 查看全部命令',
     ];
-    const fitted = hints.map((h, i) => {
-      const line = fit(h, width);
+    const fitted = hints.map((hint, i) => {
+      const line = fit(hint, width);
       return i === 1 ? style.bold(line) : line;
     });
     return fitted.concat(Array(Math.max(0, height - fitted.length)).fill(' '.repeat(width)));
   }
-  const title = `# ${state.currentGroup.name} · ${state.members.length} 人`;
+
+  const title = direct
+    ? `私聊 · 对 ${direct.peer.displayName} (@${direct.peer.username}) 说`
+    : `# ${group.name} · ${state.members.length} 人`;
   const browsing = !state.follow ? `  ↑ 更早 ${state.messages.length - 1 - state.selectedIndex} 条` : '';
   const head = fit(truncate(` ${title}${browsing}`, width), width);
   const lines = [style.bold(head)];
@@ -81,12 +141,12 @@ function rightLines(state, height, width) {
     : -1;
   const end = state.follow ? state.messages.length - 1 : state.selectedIndex;
   const blocks = [];
-  for (let i = end; i >= 0; i -= 1) {
+  for (let i = Math.min(end, state.messages.length - 1); i >= 0; i -= 1) {
     const block = messageLines(state, state.messages[i], width, i === selected);
-    if (blocks.reduce((sum, b) => sum + b.length, 0) + block.length > room - 1) break;
+    if (blocks.reduce((sum, lines) => sum + lines.length, 0) + block.length > room - 1) break;
     blocks.unshift(block);
   }
-  const used = blocks.reduce((sum, b) => sum + b.length, 0);
+  const used = blocks.reduce((sum, lines) => sum + lines.length, 0);
   const filled = [];
   for (let i = 0; i < room - used; i += 1) filled.push(' '.repeat(width));
   const body = [...filled, ...blocks.flat()].map((line) => fit(line, width));
@@ -99,9 +159,14 @@ function inputLines(state, width) {
   const visible = truncate(state.input, inputWidth);
   const cursor = state.focus === 'input' ? '▏' : ' ';
   const inputLine = style.cyan(fit(prompt + visible + cursor, width));
+  const where = state.kind === 'dm' && state.currentDirect
+    ? `给 @${state.currentDirect.peer.username}（私聊不支持 @）`
+    : state.kind === 'group' && state.currentGroup
+      ? `到 #${state.currentGroup.name}`
+      : '';
   const hints = state.replyTarget
     ? ` 回复 ${memberName(state, state.replyTarget.senderId)}：${truncate(state.replyTarget.text, Math.max(8, width - 20))}（Esc 取消）`
-    : ' Enter 发送 · Tab 切换 · ↑↓ 选择 · r 回复 · /help';
+    : ` Enter 发送${where} · Tab 切换 · ↑↓ 选择 · r 回复 · /help`;
   return [inputLine, style.dim(fit(truncate(hints, width), width))];
 }
 
@@ -126,7 +191,7 @@ export function renderScreen(state, { columns, rows }) {
   const leftWidth = Math.min(28, Math.max(16, Math.floor(width * 0.26)));
   const rightWidth = width - leftWidth - 1;
 
-  const left = groupLines(state, bodyRows, leftWidth);
+  const left = sidebarLines(state, bodyRows, leftWidth);
   const right = rightLines(state, bodyRows, rightWidth);
   const body = [];
   for (let i = 0; i < bodyRows; i += 1) {

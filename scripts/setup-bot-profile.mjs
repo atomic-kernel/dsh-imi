@@ -121,4 +121,4 @@ console.log('next:');
 console.log(`  export ${args.passwordEnv}='...'`);
 console.log(`  dsh --profile ${args.profile}`);
 console.log('');
-console.log('the bot account must already exist and be a member of the group.');
+console.log('the bot account must already exist; add it to groups or DM it after starting.');

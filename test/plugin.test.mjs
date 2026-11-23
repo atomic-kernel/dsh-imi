@@ -5,7 +5,7 @@ import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createChatServer } from '../apps/chat-server/src/server.mjs';
-import { BindingStore } from '../packages/dsh-im-tui/src/bindings.mjs';
+import { WindowStore } from '../packages/dsh-im-tui/src/windows.mjs';
 import { ChatBotClient } from '../packages/dsh-im-tui/src/chat-client.mjs';
 import {
   assistantText,
@@ -96,21 +96,29 @@ test('format helpers', () => {
   assert.equal(parseQuestionAnswer('随便', approval), null);
 });
 
-test('binding store persists and reloads', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'im-bind-'));
+test('window store persists and reloads', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'im-window-'));
   try {
-    const file = join(dir, 'bindings.json');
-    const store = new BindingStore(file);
+    const file = join(dir, 'windows', 'dshbot.json');
+    const store = new WindowStore(file);
     await store.load();
-    await store.set('g1', { sessionId: 's1', cwd: '/tmp', model: 'm' });
-    const reloaded = new BindingStore(file);
+    await store.set({
+      sessionId: 's1',
+      cwd: '/tmp',
+      provider: 'p',
+      model: 'm',
+      source: { kind: 'group', groupId: 'g1', name: '研发' },
+    });
+    const reloaded = new WindowStore(file);
     await reloaded.load();
-    assert.equal(reloaded.get('g1').sessionId, 's1');
-    assert.equal(reloaded.get('g1').cwd, '/tmp');
-    await reloaded.delete('g1');
-    assert.equal(reloaded.get('g1'), null);
+    assert.equal(reloaded.get().sessionId, 's1');
+    assert.equal(reloaded.get().cwd, '/tmp');
+    assert.equal(reloaded.get().source.groupId, 'g1');
+    await reloaded.set({ sessionId: null, source: null });
+    assert.equal(reloaded.get().sessionId, null);
+    assert.equal(reloaded.get().source, null);
     const raw = await readFile(file, 'utf8');
-    assert.match(raw, /"bindings": \{\}/);
+    assert.match(raw, /"version": 2/);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -135,8 +143,10 @@ test('bot chat client logs in, joins, receives and sends', async (t) => {
     password: 'botpass1234',
     logger: { info() {}, warn() {}, error() {} },
   });
-  // The bot account must exist before login.
+  // The bot account must exist before login. Registering it on the human
+  // connection also switches that connection to the bot, so log back in.
   await human.request('auth.register', { username: 'dshbot', displayName: '机器人', password: 'botpass1234' }).catch(() => {});
+  await human.request('auth.login', { username: 'alice', password: 'pass1234' });
   bot.start();
   const account = await waitFor(bot, 'ready');
   assert.equal(account.username, 'dshbot');
@@ -153,4 +163,16 @@ test('bot chat client logs in, joins, receives and sends', async (t) => {
   const humanEvents = human.events.filter((event) => event.e === 'message.new');
   assert.ok(humanEvents.some((event) => event.data.message.text === 'hello human'));
   assert.equal(auth.account.username, 'alice');
+
+  const dm = await human.request('dm.open', { username: 'dshbot' });
+  const dmReceived = waitFor(bot, 'dm-message');
+  await human.request('dm.send', { conversationId: dm.conversation.id, text: 'hello dm' });
+  const dmEvent = await dmReceived;
+  assert.equal(dmEvent.message.text, 'hello dm');
+  assert.equal(dmEvent.conversation.peer.username, 'alice');
+
+  const dmSent = await bot.sendDirect(dm.conversation.id, 'hello dm back');
+  assert.equal(dmSent.senderName, '机器人');
+  const humanDm = human.events.filter((event) => event.e === 'dm.message');
+  assert.ok(humanDm.some((event) => event.data.message.text === 'hello dm back'));
 });

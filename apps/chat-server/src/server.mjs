@@ -106,6 +106,33 @@ export async function createChatServer(options) {
     return group;
   }
 
+  function peerAccount(data) {
+    if (typeof data?.username === 'string' && data.username.trim()) {
+      return store.accountByUsername(data.username.trim());
+    }
+    if (typeof data?.accountId === 'string' && data.accountId) {
+      return store.accountById(data.accountId);
+    }
+    return null;
+  }
+
+  function requireDirect(session, data) {
+    requireAuth(session);
+    const direct = store.getDirect(data?.conversationId);
+    if (!direct) throw new StoreError(ERR.NOT_FOUND, '私聊不存在');
+    if (!direct.memberIds.includes(session.account.id)) {
+      throw new StoreError(ERR.NOT_MEMBER, '你不在这个私聊里');
+    }
+    return direct;
+  }
+
+  async function openDirectFor(session, data) {
+    if (data?.conversationId) return requireDirect(session, data);
+    const peer = peerAccount(data);
+    if (!peer) throw new StoreError(ERR.NOT_FOUND, '用户不存在');
+    return serialize(() => store.ensureDirect(session.account.id, peer.id));
+  }
+
   async function handle(session, frame) {
     const rid = frame.rid ?? null;
     const type = frame.type;
@@ -170,6 +197,24 @@ export async function createChatServer(options) {
         }));
         return send(session, ok(rid, { group }));
       }
+      case 'groups.invite': {
+        const account = requireAuth(session);
+        const group = requireGroup(session, data);
+        if (!group.memberIds.includes(account.id)) {
+          throw new StoreError(ERR.NOT_MEMBER, '你不在这个群里');
+        }
+        const target = store.accountByUsername(String(data.username ?? '').trim());
+        if (!target) throw new StoreError(ERR.NOT_FOUND, '用户不存在');
+        if (group.memberIds.includes(target.id)) {
+          throw new StoreError(ERR.BAD_REQUEST, '对方已经在群里');
+        }
+        const updated = await serialize(() => store.joinGroup({ groupId: group.id, accountId: target.id }));
+        broadcastToAccounts(updated.memberIds, evt('group.joined', {
+          group: updated,
+          member: { id: target.id, username: target.username, displayName: target.displayName },
+        }));
+        return send(session, ok(rid, { group: updated }));
+      }
       case 'groups.open': {
         const account = requireAuth(session);
         const group = requireGroup(session, data);
@@ -189,6 +234,12 @@ export async function createChatServer(options) {
       case 'messages.send': {
         const account = requireAuth(session);
         const group = requireGroup(session, data);
+        if (!group.memberIds.includes(account.id)) {
+          throw new StoreError(ERR.NOT_MEMBER, '你不在这个群里');
+        }
+        if (group.memberCount < 2) {
+          throw new StoreError(ERR.GROUP_MIN_MEMBERS, '群聊至少需要 2 名成员，先用 /invite 邀请或让对方加入');
+        }
         const members = store.members(group.id);
         const mentions = resolveMentions(String(data.text ?? ''), members);
         const message = await store.addMessage({
@@ -205,6 +256,37 @@ export async function createChatServer(options) {
         requireAuth(session);
         const group = requireGroup(session, data);
         return send(session, ok(rid, { names: parseMentionNames(String(data.text ?? '')) }));
+      }
+      case 'dm.list': {
+        const account = requireAuth(session);
+        return send(session, ok(rid, { conversations: store.listDirects(account.id) }));
+      }
+      case 'dm.open': {
+        const account = requireAuth(session);
+        const direct = await openDirectFor(session, data);
+        const messages = await store.directHistory(direct.id, data.limit);
+        return send(session, ok(rid, {
+          conversation: store.directView(direct, account.id),
+          messages,
+        }));
+      }
+      case 'dm.send': {
+        const account = requireAuth(session);
+        const direct = await openDirectFor(session, data);
+        const message = await store.addDirectMessage({
+          direct,
+          senderId: account.id,
+          text: data.text,
+          replyTo: typeof data.replyTo === 'string' ? data.replyTo : null,
+        });
+        // Each side sees the peer's profile, so build the view per recipient.
+        for (const memberId of direct.memberIds) {
+          broadcastToAccounts([memberId], evt('dm.message', {
+            conversation: store.directView(direct, memberId),
+            message,
+          }));
+        }
+        return send(session, ok(rid, { message }));
       }
       default:
         return send(session, fail(rid, ERR.BAD_REQUEST, `未知请求：${type}`));

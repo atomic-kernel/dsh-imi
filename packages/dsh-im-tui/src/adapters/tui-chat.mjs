@@ -11,13 +11,15 @@ import { ChatBotClient } from '../chat-client.mjs';
  *   capabilities: { threads, edit, reply, mentions, maxTextLength }
  *   start(): void
  *   stop(): void
- *   on(event, handler): void        // ready(account) | message({groupId, ...}) | close
+ *   on(event, handler): void        // ready(account) | message({groupId,...}) | dm-message({conversation,message}) | close
  *   listGroups(): Promise<Group[]>
  *   joinGroup(groupId): Promise<Group>
  *   sendMessage(groupId, text, replyTo?): Promise<Message>
+ *   sendDirect(conversationId, text, replyTo?): Promise<Message>
  *
- * Thread ids are opaque strings. The engine treats them as chat channels and
- * maps each one to a DSH session.
+ * Channel ids are opaque strings. The engine keeps the chat destination
+ * separate from the one active session: DMs and groups are only inputs and an
+ * output target, never a session binding.
  */
 export class TuiChatAdapter {
   constructor({ host, port, username, password, logger }) {
@@ -54,5 +56,17 @@ export class TuiChatAdapter {
 
   sendMessage(groupId, text, replyTo) {
     return this.client.sendMessage(groupId, text, replyTo);
+  }
+
+  listDirects() {
+    return this.client.listDirects();
+  }
+
+  openDirect(target) {
+    return this.client.openDirect(target);
+  }
+
+  sendDirect(conversationId, text, replyTo) {
+    return this.client.sendDirect(conversationId, text, replyTo);
   }
 }
