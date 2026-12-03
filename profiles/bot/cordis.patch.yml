@@ -1,18 +1,21 @@
-# 无界面 bot profile：dsh-base + dsh-imi 插件
+# 无界面 bot profile：dsh-base + dsh-imi（含全部 backend 实现）
 - id: dsh-imi
   name: dsh-imi
   config:
-    channel: tui-chat
+    backend: fake-tui
+    # fake-tui 后端独有配置
     server: 127.0.0.1:7474
-    username: dshbot
-    passwordEnv: CHAT_BOT_PASSWORD
-    cwd: /path/to/workspace
-    # provider/model 留空时用宿主默认路由；需要固定时填：
+    usernameEnv: DSH_IMI_USERNAME
+    passwordEnv: DSH_IMI_PASSWORD
+    allowedUsers: []
+    outboundQuote: none
+    # 通用配置
+    # provider/model 留空时用共享偏好/DSH 默认；需要固定时填：
     # provider: deepseek-official
     # model: deepseek-chat
+    # reasoningEffort: high
     permissionPreset: workspace-write
-    requireMention: true
-    autoJoinGroups: true
-    allowedUsers: []
-    showToolCalls: false
+    toolSettleDelayMs: 500
+    toolArgMaxChars: 100
+    outputIntervalSec: 0
     interactionTimeoutMs: 300000

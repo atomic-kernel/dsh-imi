@@ -1,7 +1,11 @@
 # 协议
 
 传输：TCP；编码：UTF-8 JSON，一行一帧（NDJSON）。
-客户端、服务端、DSH 插件共用 `packages/protocol/index.mjs`。
+客户端、服务端、backend 实现共用 `backends/fake-tui/src/protocol/index.mjs`。
+
+> 本文只描述 fake chat server/TUI 的线上协议。dsh-imi 核心不直接使用本协议；
+> 选中的 backend 实现负责把 `mentions` / `replyTo` 等字段加工成纯文本，再调用
+> `imi_core_input(text)`。过滤、引用拼装、输出点规则见 [backend.md](../../../docs/design/backend-contract.md)。
 
 ## 帧
 

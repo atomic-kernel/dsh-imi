@@ -1,37 +1,88 @@
 # bot profile（无 TUI / 无 Web）
 
-这是一个只跑 `dsh-base + dsh-imi` 的常驻 profile：不打开终端界面，也不开浏览器，
-只把聊天服务接进 DSH agent。
+这是一个 `dsh-base + dsh-imi` 的常驻 profile：不打开终端界面，也不开浏览器，只把 IM bot
+接进 DSH agent。
 
-## 快速安装
+设计模型：
+
+- **一份 profile** 可以启动多个 dsh 进程；
+- **一个 dsh 进程 = 一个 bot 账号 = 一个窗口 = 一个 backend 实例**；
+- bot 账号/用户名/密码通过环境变量给，不写进 profile；
+- 每个 profile 由 `dsh plugin add <profile-name> <dsh-imi源码目录>` 从同一份源码创建，
+  内容完整且相同；YAML 的 `backend` 短名只选一个实现。
+
+## 安装
 
 ```sh
-# 1. 在目标 DSH home 下生成 profile（默认 ~/.dsh，插件用符号链接）
-node scripts/setup-bot-profile.mjs --home ~/.dsh --profile bot \
-  --server 127.0.0.1:7474 --username dshbot --cwd /path/to/workspace
-
-# 2. 准备机器人账号（在聊天服务里注册并加入群），然后设置密码环境变量
-export CHAT_BOT_PASSWORD='...'
-
-# 3. 启动
-dsh --profile bot
+# 创建两个完整、内容相同的 profile
+dsh plugin add dsh-imi-qq <dsh-imi源码目录>
+dsh plugin add dsh-imi-fake-tui <dsh-imi源码目录>
 ```
 
-`setup-bot-profile.mjs` 会写：
+两个 profile 都包含 dsh-imi 核心和全部 backend 实现。然后改各自的 `cordis.patch.yml`：
 
-```
-$DSH_HOME/profiles/bot/
+profile 目录：
+
+```text
+$DSH_HOME/profiles/<profile-name>/
 ├─ package.json         # bundles: dsh-base + dsh-imi
 ├─ cordis.yml           # 空入口
-├─ cordis.patch.yml     # 插件配置
-└─ node_modules/dsh-imi -> <本仓库>/packages/dsh-imi
+├─ cordis.patch.yml     # 插件配置（backend / 后端配置 / 通用配置）
+└─ node_modules/        # dsh-imi（含全部 backend 实现）
 ```
+
+fake-tui profile 的 `cordis.patch.yml`：
+
+```yaml
+- id: dsh-imi
+  name: dsh-imi
+  config:
+    backend: fake-tui
+    # fake-tui 后端独有配置
+    server: 127.0.0.1:7474
+    usernameEnv: DSH_IMI_USERNAME
+    passwordEnv: DSH_IMI_PASSWORD
+    allowedUsers: []
+    outboundQuote: none
+    # 通用配置
+    permissionPreset: workspace-write
+```
+
+qq profile 只把 `backend` 和 qq 独有配置换掉，其余 profile 内容不变。
+
+## 启动
+
+每个 bot 进程设置自己的环境变量，然后启动同一份 profile：
+
+```sh
+export DSH_IMI_USERNAME=dshbot
+export DSH_IMI_PASSWORD='botpass1234'
+dsh --profile dsh-imi-fake-tui
+```
+
+多个 bot（同一 backend）：
+
+```sh
+# 进程 A
+DSH_IMI_USERNAME=dshbot_a DSH_IMI_PASSWORD='...' dsh --profile dsh-imi-fake-tui
+
+# 进程 B
+DSH_IMI_USERNAME=dshbot_b DSH_IMI_PASSWORD='...' dsh --profile dsh-imi-fake-tui
+```
+
+不需要为每个 bot 建一份 profile。dsh 进程本身是窗口边界；多开进程即可。不同 backend 用不同
+profile（YAML 不同）。
 
 ## 模型
 
-`cordis.patch.yml` 里留空了 provider/model：这会使用宿主默认路由。要固定模型，填写
-`provider`/`model`（以及可选的 `reasoningEffort`），或者在 profile 里像 TUI 一样配置
-`@deepseek-ai/dsh-llm-pi-ai` provider。
+`cordis.patch.yml` 里可以留空 `provider`/`model`：会使用 DSH 默认路由。要固定模型，填写
+`provider`/`model`（以及可选的 `reasoningEffort`），或者在 profile 里配置 provider。
+
+窗口设置优先于 profile fallback：
+
+- 启动时先读 `~/.dsh-imi/model.json` / `effort.json` / `permission.json`；
+- 偏好缺失才用 profile 的 `provider` / `model` / `reasoningEffort` / `permissionPreset`；
+- 再退 DSH 默认。
 
 ## 权限
 
@@ -39,19 +90,27 @@ $DSH_HOME/profiles/bot/
 - 无人值守时可用 `danger-full-access`（免审批），但要自己承担风险。
 - 部分环境缺少 `workspace-write` 的沙箱后端（bash 会报 “no sandbox provider”），此时可临时
   用 `danger-full-access` 验证链路，或在宿主机上配置好沙箱。
+- 窗口 permission 可以通过 `/permission` 修改，并写入 `~/.dsh-imi/permission.json`。
 
 ## 验证
 
 启动后，用另一个账号在群里发：
 
-```
+```text
 @dshbot /help
-@dshbot /new
 @dshbot 用 bash 执行 echo hello，只回复输出
 ```
 
-预期分别收到帮助、会话 id、`hello`。`/sessions`、`/resume <id|序号>`、`/exit`、`/status`、`/workspace`、
-`/model`、`/reasoning`、`/permission`、`/goal ...`、`/plan ...` 均可用。
+预期分别收到帮助、`hello`。第一条**非命令**消息会自动创建会话，不需要先 `/new`。
 
-私聊 bot、群里 `@dshbot`、或回复它的消息都会进入同一个窗口；输出发给最后一个 `@`/回复它的群，
-或最后一个私聊它的人。一个窗口同时只有一个活动会话。
+`/sessions`、`/resume <id|序号>`、`/status`、`/model`、`/reasoning`、`/permission`、
+`/goal ...`、`/plan ...` 均可用。换目录用 `/new <路径>`；停任务用 `/stop`。
+
+## 行为
+
+- 私聊 bot、群里显式 `@dshbot` 都会进入同一个窗口；只引用/回复 bot 但不 `@` 不算输入。
+- 启动是新窗口，不自动恢复上一次会话；已有会话用 `/resume`。
+- 输出发给最后一个有效输入所在的群或私聊。
+- 一个窗口同时只有一个活动会话；`/new` / `/resume` 会 dispose 上一个会话。
+- 多个 bot 进程共享 `DSH_HOME` 的 sessions/credentials，`/sessions` 会看到所有 bot 的会话。
+- `~/.dsh-imi` 偏好是用户级共享的；bot A 的 `/model` 会影响 bot B 下一次 `/new` 的默认值。

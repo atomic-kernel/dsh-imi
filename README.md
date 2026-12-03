@@ -2,180 +2,212 @@
 
 **Instant Messaging Interface for DeepSeek Harness** —— 把聊天软件变成 DSH 的远程入口。
 
-> 状态：MVP，已在 `dsh 0.2.2-rc.5` 上做过真实模型端到端验证。零第三方运行时依赖。
+> **一个 dsh 进程 = 一个 bot 账号 = 一个窗口 = 一个 backend 实例。**
+>
+> 当前目录迁移与实现进度见 [AGENTS.md](AGENTS.md)。
 
 它由两部分组成：
 
-1. **一个模拟办公聊天软件**（TCP 服务 + 零依赖 TUI 客户端）：多账号、群聊、私聊、发消息、`@`、引用回复，
-   用来开发和验证协议；也可以替换成任何真正的 IM。
-2. **一个 DSH Host 插件**：把私聊和群消息接进 DSH 的单窗口会话，支持会话管理、模型/effort、权限、
-   goal、plan、审批与 `ask_user_question`。
+1. **dsh-imi 核心**：窗口、命令、审批/问答、偏好、会话生命周期，以及 DSH Host 调用。
+2. **backend 后端**：IM 连接、消息过滤、引用拼装、输出点、分段与发送。
+   `fake-tui` 是其中一个 backend 实现（配套本仓库的 fake chat server/TUI）；`qq` 是另一个 backend 实现。
+
+窗口/会话行为对标 dsh-tui：窗口级设置、第一条非命令消息建会话、`/new`/`/resume` 切会话。
 
 ```text
-TUI / 其他聊天客户端 ── TCP NDJSON ── chat-server
-                                         │ 机器人账号登录
-                                         ▼
-                                  dsh-imi ── ctx.agents / commands / sessionQuery / …
-                                         │
-                                         ▼
-                                     DSH agent（bash / 文件 / goal / 子 agent / skills）
+IM 客户端 ◄──── IM 协议 ────► IM 服务器 / IM 网关
+                                  ▲
+                                  │ bot 账号登录 / 入站事件 / send
+┌─────────────────────────────────┼──────────────────────────────────────┐
+│ dsh 进程（一个进程 = 一个 bot 账号 = 一个窗口）                        │
+│  ┌──────────────────────────────┴───────────────────────────────────┐  │
+│  │ dsh-imi 插件                                                    │  │
+│  │  ┌──────────────────────┐        ┌────────────────────────────┐  │  │
+│  │  │ src/ 桥接核心        │◄──────►│ 选中的 backend 实现        │  │  │
+│  │  │ 单窗口 / 命令 / 审批 │ 端口   │ start/stop/send            │  │  │
+│  │  │ 问答 / 进度 / 状态   │        │ 过滤/引用/输出点/分段      │  │  │
+│  │  └──────────────────────┘        └────────────────────────────┘  │  │
+│  │   imi-core-port.mjs: imi_core_input(text)                        │  │
+│  └──────────────────────────────────────────────────────────────────┘  │
+│                                  ▲                                     │
+│                                  │ DSH Host API（进程内）               │
+│  ┌───────────────────────────────┴─────────────────────────────────┐   │
+│  │ DSH Host / 核心（agent / tools / session / commands / …）       │   │
+│  └─────────────────────────────────────────────────────────────────┘   │
+└────────────────────────────────────────────────────────────────────────┘
 ```
 
 ## 设计原则：只做界面，不做能力
 
-dsh-imi 的定位与 dsh-tui、DSH Web 完全一致：**它们都是操作 DSH 核心的界面，只是 dsh-imi 的界面长在 IM 里**。能力来自 DSH 宿主，不来自界面。
+dsh-imi 的定位与 dsh-tui、DSH Web 一致：**它们都是操作 DSH 核心的界面，只是 dsh-imi 的界面
+长在 IM 里**。能力来自 DSH 宿主，不来自界面。
 
 | 层面 | 谁负责 | dsh-imi 做什么 |
 |---|---|---|
 | bash / 文件 / job / goal 工具 / 子 agent / skills | DSH 官方 host 包 | 零实现；只保证 profile / preset 挂载 |
 | 模型 / effort / 压缩 / goal / plan / permission / 会话 | DSH 服务 + 命令 | 薄路由 + 状态展示 |
 | 审批 / ask_user / plan review | DSH waterfall | 转成聊天消息并回填答案，否则 fail-closed |
-| 聊天协议 / 群 / `@` / 引用 | 本仓库 chat-server（或真实 IM） | 界面适配 |
+| 聊天协议 / 群 / `@` / 引用 / 输出点 | backend 后端 | 过滤、引用拼装、发送、分段、保序 |
+| 窗口 / 命令 / 偏好 / 会话生命周期 | dsh-imi 核心 | 单窗口状态和 DSH 调用 |
 
 因此：
 
 - **不重写** DSH 的 agent、工具、会话、权限实现；
 - **不添加** 人格、记忆、额外工具、Web 管理台、插件市场、第二套配置中心；
 - **不复制** dsh-tui 的界面/settings；需要 TUI 用 dsh-tui，需要浏览器用 DSH Web；
-- 换聊天平台只写一个 `ChannelAdapter`，核心不随平台变。
+- **换平台只增加一个 backend 实现**：实现 `imi_backend_start/stop/send` 并调用
+  `imi_core_input(text)`；核心不随平台变。
 
-量和边界（源码实测，2026-11）：
+## 两个接口
 
-| 代码 | 行数 | 说明 |
-|---|---:|---|
-| DSH 宿主能力实现 | ~23k TS | 已存在，桥接层不重写 |
-| dsh-tui 全量 | ~252k TS | 其中 ~121k 是 UI/终端/设置，~1–1.5 万是 agent 客户端胶水 |
-| dsh-imi 桥 | ~1.7k | 协议 + 客户端 + 单窗口 + 命令 + 审批/问答 + adapter |
+前后端只通过两条文本接口和生命周期互相调用：
 
-目标不是“做一个比 dsh-tui 更大的东西”，而是**用最少的代码给 DSH 增加一个 IM 控制面**：最简单、最自由、可操作性最大。
+```js
+// backend 导出
+imi_backend_start(config, context)   // 初始化连接/监听；后台重连
+imi_backend_stop()          // 插件/窗口退出时调用一次
+imi_backend_send(text)      // core -> backend；一次一个逻辑消息
 
-## 特性
-
-- **多账号**：一个服务上注册多个账号，可同时开多个 TUI 客户端（或任意协议客户端）登录。
-- **群聊**：群人数 ≥ 2；`@用户名` 提到成员、引用回复、`/invite` 邀请成员、消息历史、未读。
-- **私聊**：一对一对话；每句话天然只发给对方，不支持 `@`，可以直接发送或引用回复。
-- **单窗口会话**：一个 bot 账号一个活动会话；`/new`、`/resume <序号|id>`、`/exit`、`/sessions`、
-  `/status`、`/workspace`、`/model`、`/reasoning`、`/permission`、`/stop`。
-- **输入合流，单输出点**：私聊、群里 `@`、群里回复 bot 都进入同一个会话，模型只看到纯文本；
-  输出发给最后一个 `@`/回复 bot 的群，或最后一个私聊 bot 的人。
-- **会话独占**：同一会话不会被两个窗口同时 resume（进程内归属表 + DSH 的 JSONL 写租约）。
-- **宿主命令透传**：`/goal`、`/plan`、`/compact` 直接交给 `ctx.commands.execute()`，与 TUI 行为一致。
-- **聊天内闭环**：工具审批（允许/拒绝）与 `ask_user_question`（选项/自定义答案）都在聊天里回答。
-- **可移植**：桥接引擎只依赖 `ChannelAdapter` 合同；换平台只需新增一个 adapter。
-- **无人格/记忆**：插件不注入人设；agent 能力完全由 DSH profile 与 preset 决定。
-
-## 快速开始
-
-```sh
-# 1) 聊天服务（默认 127.0.0.1:7474，数据写到 ./data）
-node apps/chat-server/src/main.mjs --port 7474 --data ./data
-
-# 2) 两个终端各开一个账号（第一次用 --register）
-node apps/chat-tui/src/main.mjs --server 127.0.0.1:7474 --register \
-  --user alice --display 爱丽丝 --pass pass1234
-node apps/chat-tui/src/main.mjs --server 127.0.0.1:7474 --register \
-  --user bob --display 鲍勃 --pass pass5678
-
-# 3) 演示数据（含机器人账号 dshbot 和一个群）
-node scripts/seed-demo.mjs 127.0.0.1:7474
+// 核心端口导出
+imi_core_input(text)        // backend -> core；一次一条有效气泡
 ```
 
-TUI 按键：`Tab` 切焦点、`↑↓` 选择、`Enter` 发送/打开、`r` 回复、`Esc` 取消、`Ctrl+U` 清空输入、`Ctrl+C` 退出。
-输入 `/help` 查看客户端命令；发以 `/` 开头的普通消息写 `//开头`。
-
-聊天命令：
-
-```text
-/dm <用户名>      打开一对一私聊（私聊不支持 @）
-/dms              刷新私聊列表
-/create <群名>    建群；用 /invite <用户名> 拉到 2 人后才能发群消息
-/invite <用户名>  邀请成员加入当前群
-```
-
-私聊和群聊都支持引用回复（在消息区按 `r`）。
+- `imi_backend_start` 只在插件/窗口启动时调用一次；`imi_backend_stop` 只在退出时调用一次。
+  运行中只重复调用 `imi_backend_send` 和 `imi_core_input`。
+- 只有文本过界。核心不知道 message id、发送者、群/私聊、回复目标、输出点和平台能力。
+- backend 不知道 DSH 会话、命令、agent、审批/实现。
+- 一次 `send` = 一条逻辑消息；backend 可以按平台限制拆成多条物理气泡，但必须保序。
+- `send` 返回 boolean；核心不包裹超时、不重放，失败只记日志并发一条失败气泡。
+- 完整合同见 [docs/design/backend-contract.md](docs/design/backend-contract.md)。
 
 ## 接入 DSH
 
-```sh
-# 生成无界面 bot profile（不写密钥，插件用符号链接）
-node scripts/setup-bot-profile.mjs --home ~/.dsh --profile bot \
-  --server 127.0.0.1:7474 --username dshbot --cwd /path/to/workspace
+每个 `dsh plugin add <profile-name> <dsh-imi源码目录>` 从同一份源码创建一个完整 profile；
+刚创建出来的 profile 内容相同，之后只在各自 `cordis.patch.yml` 里选择 backend 并填配置。
 
-export CHAT_BOT_PASSWORD='botpass1234'   # seed 生成的演示账号
-dsh --profile bot
+```sh
+dsh plugin add <profile-name> <dsh-imi源码目录>
 ```
 
-然后在 TUI 群里：
+每个 profile 都包含 dsh-imi 核心和全部 backend 实现。配置形状：
+
+```yaml
+- id: dsh-imi
+  name: dsh-imi
+  config:
+    backend: <短名>
+    # backend 独有配置
+    ...
+    # 通用配置
+    model: deepseek-chat
+```
+
+`backend` 是短名，不是包名；backend 专用键和通用键在同一个 `config` 下扁平排列。
+同一个 profile 可以用环境变量跑多个 bot 进程；不同 backend 用不同 profile：
+
+```sh
+dsh --profile <profile-name>
+```
+
+具体 backend 的配置和聊天用法见对应文档，例如
+[fake-tui backend](backends/fake-tui/docs/README.md)。
+
+## 窗口生命周期
+
+1. **启动**：新窗口，无会话；窗口设置从 `~/.dsh-imi` 共享偏好 seed；cwd 按 dsh-tui 逻辑，
+   从进程 cwd 向上找最近的 git worktree root，找不到才用进程 cwd。
+2. **第一条非命令消息**：用窗口状态创建会话并投递；不需要 `/new`/`/resume`。
+3. **命令**：不创建会话；`/model`、`/reasoning`、`/permission` 改窗口和共享偏好；
+   `/goal`、`/plan`、`/compact` 需要活动会话。
+4. **`/new [路径]`**：校验路径 → dispose 当前会话 → 更新窗口 cwd → 重新读共享偏好 →
+   标记待新建；不立即 create、没有 session id；下一条非命令消息创建。
+5. **`/resume <序号|id>`**：立即恢复；会话日志覆盖窗口显示；cwd 取 `session.header.cwd`；
+   不回写偏好；清掉待新建。
+6. **`/new`、`/resume` 在运行中可直接切**；上一个会话只 dispose，不删除，之后仍可 `/resume`。
+7. **会话切换用 `/new`、`/resume`**；换目录用 `/new <路径>`，停任务用 `/stop`，结束进程用 Ctrl+C。
+
+## 命令
 
 ```text
-@dshbot /help
-@dshbot /new
-@dshbot 用 bash 执行 echo hello，只回复输出
-@dshbot /goal 在 /tmp/done.txt 写入 done，然后完成这个 goal
-@dshbot /resume <会话id|序号>
-@dshbot /exit
+/help
+/new [路径]
+/resume <序号|id>
+/sessions
+/status
+/whoami
+/model [provider/model]
+/reasoning <effort>
+/permission [名称]
+/stop
+/cancel
+/goal ...
+/plan ...
+/compact
 ```
 
-群聊 `@`、群回复、私聊都会进入同一个窗口；一个窗口同时只有一个活动会话。输出发给最后一个
-`@`/回复它的群，或最后一个私聊它的人，模型本身不知道消息来自哪里。`/exit` 后必须 `/new` 或 `/resume` 才能继续聊天。
+- `/new` 后没有 session id；`/status` 显示“下一条非命令消息将在 <cwd> 新建会话”。
+- 命令的 `@` / 私聊投递规则由 backend 决定；fake-tui 的规则见其文档。
+- 审批/问卷回答可以引用提示消息；核心会去掉开头连续的 `> ` 行再解析。
+- `/cancel` 只有裸命令生效；`引用 + /cancel` 不取消。
 
-`profiles/bot/` 是同一份 profile 的模板；`scripts/setup-bot-profile.mjs` 会按参数生成一份新的。
+## 共享偏好与 cwd
 
-## 已验证
+```text
+~/.dsh-imi/
+├─ model.json        # { provider, model }
+├─ effort.json       # { reasoningEffort }
+└─ permission.json   # { permissionPreset }
+```
 
-当前单窗口模型用 fake host + 真实 chat-server 覆盖：
-
-| 场景 | 结果 |
-|---|---|
-| fake host + 真实 chat-server 测试（输入合流、输出点、`/new /resume /exit`、审批/问答、占用） | ✅ `npm test` |
-| 真实 DSH 0.2.2-rc.5 加载、`/new /status /permission /exit /resume`、私聊输入/输出、重启恢复 | ✅（未调用真实模型） |
-| 真实模型对话 | 尚未重跑 |
-
-审批验证用的是 `workspace-write + approval ask` 下的越界 `write`；`danger-full-access` 下的
-bash 不触发审批。部分环境缺少 `workspace-write` 沙箱后端，bash 会报 “no sandbox provider”，
-此时只能临时用 full-access 验证链路。
+- 用户级共享，多个 bot 进程只共享“下一次新会话的默认值”，不会覆盖另一个进程的活动会话。
+- `/model`、`/reasoning`、`/permission` 写偏好 + 窗口；有活动会话时立即应用。
+- `/new` 重新读偏好；`/resume` 会话覆盖显示但不回写偏好。
+- 因此 `/resume` 后再 `/new` 会回到最后一次 `/model` / `/permission` 的共享偏好，
+  这是 dsh-tui 的行为。
+- cwd 不落偏好：启动 git root；`/new <路径>` 更新；`/resume` 从会话更新；进程重启回启动目录。
+- 偏好缺失时用 profile 的 `provider` / `model` / `permissionPreset` 作 fallback，再退 DSH 默认。
 
 ## 目录
 
 ```text
-apps/chat-server/       TCP 聊天服务（账号、群、消息、@、回复、JSONL）
-apps/chat-tui/          终端客户端（ANSI，零依赖）
-packages/protocol/      NDJSON 协议、@ 解析、限额、错误码
-packages/dsh-imi/    DSH Host 插件（单窗口、命令、审批/问答、适配层）
-profiles/bot/           dsh-base + 插件的无界面 profile 模板
-scripts/                setup-bot-profile / seed-demo / probe-chat
-docs/                   architecture.md、protocol.md
-test/                   node:test 自动化测试
+backends/fake-tui/docs/     fake-tui 文档（README、protocol）
+backends/fake-tui/src/      fake-tui backend 实现
+backends/fake-tui/tests/    fake-tui 测试
+backends/fake-tui/app/      fake chat server/TUI
+backends/<其它 backend>/
+docs/requirements/          对外行为需求
+docs/design/                架构、合同、核心、数据、流水线、渲染、指标
+docs/research/              DSH/dsh-tui 行为研究
+src/                        核心代码
+tests/                      核心测试
 ```
+
+backend 实现（如 `fake-tui`、`qq`）在 `backends/<backend>/` 下；每个 `dsh plugin add` 创建的
+profile 都包含全部实现，YAML 的 `backend` 短名只实例化一个。
 
 ## 文档
 
-- [架构](docs/architecture.md)：分层、消息流、窗口状态、审批/问答、渠道适配合同。
-- [协议](docs/protocol.md)：帧、认证、群组、消息、事件、错误码、持久化。
-- [插件说明](packages/dsh-imi/README.md)：配置、命令、已验证项、限制。
-- [bot profile](profiles/bot/README.md)：安装、模型、权限、验证步骤。
-
-## 测试
-
-```sh
-npm test          # 服务端双客户端测试 + 插件单元测试
-npm run seed      # 需要已启动 chat-server
-npm run probe -- 127.0.0.1:7474 alice pass1234 '@dshbot /help'
-```
+- [文档索引](docs/README.md)
+- [需求](docs/requirements/README.md)：窗口/会话、消息/输出、工具/渲染、命令/配置。
+- [设计](docs/design/README.md)：架构、backend 合同、核心、数据结构、消息流水线、工具渲染、指标/状态。
+- [研究](docs/research/README.md)：DSH/dsh-tui 的窗口、输出通道、思考、工具、指标与状态研究。
+- [fake-tui backend](backends/fake-tui/docs/README.md)：本地 fake chat server/TUI、配置、过滤与验证。
+- [fake-tui 协议](backends/fake-tui/docs/protocol.md)：fake chat server/TUI 的帧、认证、群组、消息、事件、错误码。
 
 ## 限制
 
-- **一个 bot 账号只能跑一个窗口**；同账号多进程会重复收消息（会话独占仍由 DSH 保护）。
-- **一个窗口只有一个活动会话**：`/new` / `/resume` 会 dispose 旧会话，不保留后台任务。
-- **输出点可能串**：普通 assistant 文本会发给最后一个 `@`/回复 bot 的群或私聊 bot 的人；模型不感知群/聊天来源，
-  多个群/私聊的上下文会合并。这是单窗口模型的取舍。
-- 没有线程、图片/文件/富文本。
+- **一个 dsh 进程只能跑一个 bot/backend/窗口**；多个 bot 用多个进程；同一 backend 可共用
+  一份 profile，不同 backend 用不同 profile。
+- **一个窗口只有一个活动会话**；`/new` / `/resume` 会 dispose 上一个会话，不保留后台任务。
+- **输出点可能串**：普通 assistant 文本会发给最后一个有效输入所在的群或私聊；模型不感知来源。
+  并发场景下 `/status` 等命令的输出也可能返回到其他聊天框，这是单窗口模型的取舍。
+- **会话切换用 `/new`、`/resume`**；换目录用 `/new <路径>`，停任务用 `/stop`。
+- **启动总是新窗口**：不自动恢复上一次会话；已有会话用 `/resume`。
+- **共享 `DSH_HOME`**：多个 bot 进程共享 sessions/credentials，`/sessions` 会看到所有 bot 的会话。
+- **共享偏好**：`~/.dsh-imi` 是用户级；bot A 的 `/model` 会影响 bot B 下一次 `/new` 的默认值。
+- 暂不支持线程、图片/文件/富文本。
 - 审批/问答一次只处理一个；提示发到当前输出点，不按来源路由；超时按取消/跳过。
-- 尚未提供 `/preset`：bot profile 没有挂 agent presets；需要时挂载它们或补一个薄命令。
-  （这是控制面缺口，不是工具缺口。）
-- TUI 聊天服务是开发用壳；真实远程需要把聊天服务部署到家里可达的位置（公网 VPS），
-  bot 只发起出站连接，无需反代或端口映射。
-- 未做端到端验证：后台 `job`、`subagent`、`skill`（工具表已确认存在）。
+- 暂不支持 `/preset`：bot profile 没有挂 agent presets；需要时挂载它们或补一个薄命令。
 
 ## 说明
 

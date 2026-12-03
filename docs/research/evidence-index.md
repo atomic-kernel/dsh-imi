@@ -1,0 +1,46 @@
+# DSH / dsh-tui 研究证据索引
+
+> 研究记录，基于 DSH 0.2.2-rc.5 / dsh-tui 0.20.2。路径缩写见 [README](README.md)。
+
+| 主题 | 位置 |
+|---|---|
+| `assistant/message` 结构 | `DSH/node_modules/@deepseek-ai/dsh-session/lib/types/types.d.ts:338-347` |
+| `assistant/attempt` | 同上 `:352-355` |
+| 取消/中断处理 | 同上 `:330-336`；`DSH/node_modules/@deepseek-ai/dsh-agent-loop/lib/index.js:903-942` |
+| per-step 结算 | `DSH/node_modules/@deepseek-ai/dsh-agent-loop/lib/index.js:962-975` |
+| content 形状 / 空消息 | `DSH/node_modules/@deepseek-ai/dsh-agent-loop/lib/index.js:931-969`；`DSH/node_modules/@deepseek-ai/dsh-llm/lib/index.js:1142-1145,1179-1186`；`DSH/node_modules/@deepseek-ai/dsh-session/lib/index.js:225-226` |
+| 空响应归一化 | `DSH/node_modules/@deepseek-ai/dsh-llm-deepseek/lib/index.js:2073`；`DSH/node_modules/@deepseek-ai/dsh-llm-pi-ai/lib/index.js:1510-1516` |
+| 工具调用顺序 | `DSH/node_modules/@deepseek-ai/dsh-agent-loop/lib/index.js:962-981`；`DSH/node_modules/@deepseek-ai/dsh-tools/lib/pipeline.js:185-210,375-410`；`DSH/docs/agent-lifecycle.md:54-68,85` |
+| 事件时间 = append 时间 | `DSH/node_modules/@deepseek-ai/dsh-session/lib/index.js:1380-1388` |
+| `agent/assistant-stream` 帧 | `DSH/node_modules/@deepseek-ai/dsh-agent/lib/types/runtime-types.d.ts:132-163,394-406` |
+| stream chunk 类型 | `DSH/node_modules/@deepseek-ai/dsh-llm/lib/types/types.d.ts:460-480` |
+| timed stream 重建 | `DSH/node_modules/@deepseek-ai/dsh-llm/lib/types/assistant-stream.d.ts:11-71` |
+| dsh-tui 订阅两条 | `TUI/lib/types/dsh-adapter/backend/session.js:254-272` |
+| dsh-tui translator | `TUI/lib/types/dsh-adapter/backend/translate.js:145-157,400-419,548-562` |
+| 思考边界/计时 | `TUI/lib/types/channel/projection.js:235-263,403-410,503-545,598-611,962-972` |
+| 思考显示 | `TUI/lib/types/components/messages/AssistantThinkingMessage.js:30,49-56` |
+| 思考折叠设置 | `TUI/lib/types/settings/definitions.js:505-518` |
+| 工具 card 类型 | `DSH/dsh-tools/lib/types/presentation.d.ts:41,130` |
+| dsh-tui 调用 presenter | `TUI/lib/types/dsh-adapter/backend/translate.js:229-275` |
+| bash 渲染字段 | `DSH/dsh-tool-bash/lib/index.js:253-293`；`DSH/dsh-shell/lib/index.js:31-46` |
+| read/write/edit 渲染字段 | `DSH/dsh-tool-fs/lib/index.js:360-393,617-641,1534-1555` |
+| 工具卡创建/更新 | `TUI/lib/types/channel/projection.js:798-850,854-940` |
+| 通用 fallback 格式 | `TUI/lib/types/components/messages/AssistantToolUseMessage.js:737-762,932-948` |
+| 参数/输出截断 | `TUI/lib/types/components/messages/AssistantToolUseMessage.js:160-174,661-665,950-967`；`TUI/lib/types/channel/transcript.js:3-4,16-18` |
+| 工具结果字段/callId | `DSH/dsh-session/lib/types/types.d.ts:362-395`；`DSH/dsh-llm/lib/types/message.d.ts:153-160` |
+| 并行结果 model order | `DSH/dsh-tools/lib/types/batch.js:82-89,106-118` |
+| 工具超时/取消 | `DSH/dsh-tool-call-timeout-policy/lib/index.js:93-107`；`DSH/dsh-tools/lib/types/pipeline.js:700-722` |
+| tps 公式 | `TUI/lib/types/channel/projection.js:437-449,619-641,975-993` |
+| ttft 公式 | `TUI/lib/types/dsh-adapter/trajectory/projection.js:156-170,286` |
+| ctx 来源 | `TUI/lib/types/dsh-adapter/context-occupancy.js:99-101,162-177`；`DSH/docs/subsystems/token-meter.zh.md:58,79-95` |
+| status 顺序 | `DSH/docs/agent-lifecycle.md:82-85`；`DSH/node_modules/@deepseek-ai/dsh-agent-loop/lib/index.js:666-677,828-836` |
+| 上下文窗口 | `DSH/node_modules/@deepseek-ai/dsh-agent-loop/lib/index.js:1079-1088` |
+| 窗口/偏好 | `TUI/lib/types/dsh-adapter/channel/session-resume.js:86-95,138`；`TUI/lib/types/utils/workspaceRoot.js:23-41`；`TUI/lib/types/dsh-adapter/fresh-agent.js:169-245` |
+
+未找到：
+
+- 可实时订阅的 `assistant/delta` / `assistant/stream` session 事件；
+- `assistant/chunk` 的实时发射（仅旧格式迁移）；
+- `agent.followup` 的 stream 回调；
+- dsh-tui 用事件时间戳计算思考时长（它用 `Date.now()`）；
+- dsh-tui 回放时显示思考时长。

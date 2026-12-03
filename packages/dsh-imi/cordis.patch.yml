@@ -3,10 +3,16 @@
     - id: dsh-imi
       name: 'dsh-imi'
       config:
+        backend: fake-tui
+        # fake-tui 后端独有配置
         server: 127.0.0.1:7474
-        username: dshbot
-        passwordEnv: CHAT_BOT_PASSWORD
-        cwd: /path/to/workspace
+        usernameEnv: DSH_IMI_USERNAME
+        passwordEnv: DSH_IMI_PASSWORD
+        allowedUsers: []
+        outboundQuote: none
+        # 通用配置
         permissionPreset: workspace-write
-        requireMention: true
-        autoJoinGroups: true
+        toolSettleDelayMs: 500
+        toolArgMaxChars: 100
+        outputIntervalSec: 0
+        interactionTimeoutMs: 300000
