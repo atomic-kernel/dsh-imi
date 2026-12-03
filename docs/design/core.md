@@ -120,20 +120,20 @@ backend 负责过滤和加工：
 
 核心：
 
-- 有待处理审批/问卷：去掉开头连续的 `> ` 行，用剩余正文解析答案；引用内容不参与答案；
+- 有待处理审批/问卷：去掉开头连续的 `> ` 行，剩下的是本次回复正文；正文是 `/cancel` 则取消；否则解析答案；引用块不参与答案；
 - 没有待处理交互且以 `/` 开头：命令；
 - 否则：确保活动会话（没有就创建）→ `agent.followup(纯文本)`。
 
 普通消息不剥引用，模型能看到 `> 引用内容` + 正文。`引用 + /status` 不会执行命令，会作为
-普通正文进 agent。`/cancel` 只有裸命令生效。
+普通正文进 agent。
 
 ### 输出
 
 - 核心只接受当前活动会话的 `session/event`。
 - 使用 `assistant/message`（非流式）；一条 message 一个 step。
 - assistant 文本、工具调用/结果、`turn/end` 错误都交给 `imi_backend_send(text)`。
-- 完整块、0.5s 工具窗口、output-interval FIFO、状态/footer 见 [message-pipeline.md](message-pipeline.md)。
-- 工具格式见 [tool-rendering.md](tool-rendering.md)；指标见 [metrics-status.md](metrics-status.md)。
+- 完整块、0.5s 工具窗口、output-interval FIFO、状态/footer 见 [完整块与输出流控](../behavior/output-flow.md)。
+- 工具格式见 [tool-rendering.md](tool-rendering.md)；指标见 [状态与底栏](../behavior/status-footer.md)。
 - 核心一次 `send` 一条逻辑消息，不分段；backend 按平台限制拆物理气泡并保序。
 - `send` 返回 boolean；核心不对 `send` 计时，也不加自己的超时，只等 backend 返回；
   失败时核心记日志，再发一条“消息发送失败”气泡；这条也 false 就只记日志。核心不重放、不重试。
@@ -199,8 +199,7 @@ ctx.agents.resume({ resumeSessionId, agentOptions, setup })
 - 审批和问答提示发到**当前输出点**；不做“按 turn 来源路由”，也不按群排队；
 - 一次只处理一个交互（队列）；超时审批 `cancelled`，问卷空答案；
 - 群里回答需要显式 `@bot`；私聊直接回；
-- 引用回答：去掉开头连续的 `> ` 行再解析；引用内容不参与答案；
-- `/cancel` 只有裸命令取消；`引用 + /cancel` 不剥、不取消；
+- 审批/问卷的引用回答：去掉开头连续的 `> ` 行再解析；正文是 `/cancel` 则取消；引用块不参与答案匹配；
 - 若 agent 未处于打开回合，DSH 审批服务会失败关闭（`unavailable`）。
 
 ## 限制

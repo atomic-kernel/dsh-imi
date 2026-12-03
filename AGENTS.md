@@ -6,8 +6,9 @@
 ## 当前状态
 
 - 文档已按新结构迁移：
-  - `docs/requirements/`：窗口/会话、消息/输出、工具/渲染、命令/配置。
-  - `docs/design/`：架构、backend 合同、核心、数据结构、消息流水线、工具渲染、指标/状态、未决问题。
+  - `docs/requirements/`：窗口/会话、消息/输入、工具/渲染、命令/配置。
+  - `docs/design/`：架构、backend 合同、核心、数据结构、工具渲染、未决问题。
+  - `docs/behavior/`：完整块/输出流控、状态/底栏。
   - `docs/research/`：DSH/dsh-tui 窗口、输出通道、思考、工具、指标/状态研究。
   - `backends/fake-tui/docs/`：fake-tui README 与协议。
 - 代码尚未迁移，仍在旧位置：

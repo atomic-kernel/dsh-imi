@@ -1,7 +1,7 @@
 # 工具渲染
 
 > 负责把 `assistant/message` 的 tool-call block 和 `tool/result` 渲染成文本。
-> 发送时机/合并见 [message-pipeline.md](message-pipeline.md)。
+> 发送时机/合并见 [完整块与输出流控](../behavior/output-flow.md)。
 
 ## 输入
 

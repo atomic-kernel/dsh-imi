@@ -148,7 +148,7 @@ dsh --profile <profile-name>
 - `/new` 后没有 session id；`/status` 显示“下一条非命令消息将在 <cwd> 新建会话”。
 - 命令的 `@` / 私聊投递规则由 backend 决定；fake-tui 的规则见其文档。
 - 审批/问卷回答可以引用提示消息；核心会去掉开头连续的 `> ` 行再解析。
-- `/cancel` 只有裸命令生效；`引用 + /cancel` 不取消。
+- `/cancel` 取消当前审批/问卷；引用回复先剥掉 `> ` 引用块，正文为 `/cancel` 即生效。
 
 ## 共享偏好与 cwd
 
@@ -188,8 +188,9 @@ profile 都包含全部实现，YAML 的 `backend` 短名只实例化一个。
 ## 文档
 
 - [文档索引](docs/README.md)
-- [需求](docs/requirements/README.md)：窗口/会话、消息/输出、工具/渲染、命令/配置。
-- [设计](docs/design/README.md)：架构、backend 合同、核心、数据结构、消息流水线、工具渲染、指标/状态。
+- [需求](docs/requirements/README.md)：窗口/会话、消息/输入、工具/渲染、命令/配置。
+- [设计](docs/design/README.md)：架构、backend 合同、核心、数据结构、工具渲染。
+- [行为](docs/behavior/README.md)：完整块/输出流控、状态/底栏。
 - [研究](docs/research/README.md)：DSH/dsh-tui 的窗口、输出通道、思考、工具、指标与状态研究。
 - [fake-tui backend](backends/fake-tui/docs/README.md)：本地 fake chat server/TUI、配置、过滤与验证。
 - [fake-tui 协议](backends/fake-tui/docs/protocol.md)：fake chat server/TUI 的帧、认证、群组、消息、事件、错误码。

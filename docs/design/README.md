@@ -9,9 +9,9 @@
 - [backend 合同](backend-contract.md)：backend 实现导出的函数、过滤、引用、输出点、发送语义。
 - [核心设计](core.md)：窗口、会话、命令、偏好、审批/问答。
 - [数据结构](data-structures.md)：窗口状态、偏好、工具调用、FIFO、状态快照。
-- [消息流水线](message-pipeline.md)：assistant/message → 完整块 → 0.5s 工具窗口 → output-interval FIFO → 发送。
 - [工具渲染](tool-rendering.md)：bash/read/write/edit/问卷/子 agent 与通用 fallback。
-- [指标与状态](metrics-status.md)：tps、ttft、ctx、footer、状态串行化。
+- [完整块与输出流控](../behavior/output-flow.md)：完整块 → FIFO → 延迟聚合。
+- [状态与底栏](../behavior/status-footer.md)：状态、footer、指标、串行顺序。
 - [未决问题](open-questions.md)：实现前需要统一确认的边界。
 
 ## 铁律

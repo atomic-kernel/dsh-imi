@@ -23,12 +23,11 @@
 /show-thinking [on/off] <行数>
 ```
 
-- 命令本身不创建会话。
-- `/new` 后没有 session id；`/status` 显示“下一条非命令消息将在 <cwd> 新建会话”。
+- 命令是否创建会话、`/new` 的延迟创建、`/status` 提示、偏好与 cwd 规则见 [window-and-sessions.md](window-and-sessions.md)。
 - `/goal`、`/plan`、`/compact` 需要活动会话，透传给宿主命令。
 - `/stop` 只停当前任务；`/cancel` 只取消当前审批/问卷。
-- `/output-interval`：`0` 立即发送；`>0` 按 FIFO 间隔合并。
-- `/show-*`：`-1` 表示不限制；实时生效。
+- `/output-interval`：`0` 立即发送；`>0` 按 FIFO 间隔合并；见 [output-flow](../behavior/output-flow.md)。
+- `/show-*`：`-1` 表示不限制；实时生效；见 [tool-rendering](tools-and-rendering.md)。
 - 实时命令的回复直接发送，不进 output-interval FIFO。
 
 ## profile 与 backend 选择
@@ -86,5 +85,4 @@ dsh plugin add <profile-name> <dsh-imi源码目录>
 
 - 共享偏好文件：`~/.dsh-imi/model.json`、`effort.json`、`permission.json`。
 - 偏好优先级：共享偏好 > profile 配置 > DSH 默认。
-- cwd 不落偏好；`/new <路径>` 更新窗口 cwd。
 - 机器人密码只从环境变量读取，不写日志、不写偏好、不写窗口状态。

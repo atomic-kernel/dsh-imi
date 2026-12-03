@@ -4,9 +4,11 @@
 > 内部实现见 [design](../design/README.md)，研究记录见 [research](../research/README.md)。
 
 - [窗口与会话](window-and-sessions.md)
-- [消息与输出](messages-and-output.md)
+- [消息与输入](messages-and-output.md)
 - [工具与渲染](tools-and-rendering.md)
 - [命令与配置](commands-and-config.md)
+
+输出/状态这类跨需求/设计的行为见 [behavior](../behavior/README.md)。
 
 ## 总原则
 
