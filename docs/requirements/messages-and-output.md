@@ -31,14 +31,15 @@ backend 可以决定引用内容是否带发送者、截断长度等；引用块
 
 ## 输出
 
-完整块、0.5s 工具窗口、output-interval FIFO、延迟聚合：
+完整块、0.5s 工具窗口、idle 折叠与输出顺序：
 
-- [完整块与输出流控](../behavior/output-flow.md)
+- [完整块与输出顺序](output-flow.md)
 
 状态变更、底栏、tps/ttft/ctx：
 
-- [状态与底栏](../behavior/status-footer.md)
+- [状态与底栏](status-footer.md)
 
 工具文本格式：
 
-- [工具渲染](../design/tool-rendering.md)
+- [工具与渲染](tools-and-rendering.md)
+- [工具渲染设计](../design/tool-rendering.md)

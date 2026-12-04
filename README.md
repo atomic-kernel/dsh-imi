@@ -176,7 +176,7 @@ backends/fake-tui/tests/    fake-tui 测试
 backends/fake-tui/app/      fake chat server/TUI
 backends/<其它 backend>/
 docs/requirements/          对外行为需求
-docs/design/                架构、合同、核心、数据、流水线、渲染、指标
+docs/design/                架构、合同、核心、数据、输出 FIFO/异步、渲染
 docs/research/              DSH/dsh-tui 行为研究
 src/                        核心代码
 tests/                      核心测试
@@ -188,10 +188,9 @@ profile 都包含全部实现，YAML 的 `backend` 短名只实例化一个。
 ## 文档
 
 - [文档索引](docs/README.md)
-- [需求](docs/requirements/README.md)：窗口/会话、消息/输入、工具/渲染、命令/配置。
-- [设计](docs/design/README.md)：架构、backend 合同、核心、数据结构、工具渲染。
-- [行为](docs/behavior/README.md)：完整块/输出流控、状态/底栏。
-- [研究](docs/research/README.md)：DSH/dsh-tui 的窗口、输出通道、思考、工具、指标与状态研究。
+- [需求](docs/requirements/README.md)：窗口/会话、消息/输入、完整块/输出顺序、状态/底栏、工具/渲染、命令/配置。
+- [设计](docs/design/README.md)：架构、backend 合同、核心、数据结构、输出 FIFO/异步、工具渲染。
+- [研究](docs/research/README.md)：DSH/dsh-tui 的事件序列、异步 job/subagent、窗口、输出通道、思考、工具、指标与状态研究。
 - [fake-tui backend](backends/fake-tui/docs/README.md)：本地 fake chat server/TUI、配置、过滤与验证。
 - [fake-tui 协议](backends/fake-tui/docs/protocol.md)：fake chat server/TUI 的帧、认证、群组、消息、事件、错误码。
 

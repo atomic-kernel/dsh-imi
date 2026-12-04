@@ -1,6 +1,7 @@
 # 数据结构
 
 > 只列运行时对象和字段；不记录持久化历史。
+> 输出行为见 [output-flow](output-flow.md)，对外需求见 [requirements/output-flow](../requirements/output-flow.md)。
 
 ## 窗口状态
 
@@ -12,9 +13,9 @@ WindowState = {
   pendingNew: boolean,
   agentStatus: 'idle' | 'running',
   mainAgent: Agent | null,
-  outputIntervalSec,        // 0 = immediate
-  toolSettleDelayMs,        // default 500
-  toolArgMaxChars,          // default 100
+  outputIntervalSec,        // 0 = 立即；>0 = 聚合间隔
+  toolSettleDelayMs,        // A/B 吸收窗口，默认 500
+  toolArgMaxChars,          // 默认 100
   showTools: ShowToolsConfig,
   showThinking: ShowThinkingConfig,
 }
@@ -36,60 +37,115 @@ WindowState = {
 - 原子写；读取失败/缺字段时回退 profile 配置，再回退 DSH 默认。
 - 不写密码、sessionId、cwd。
 
-## 工具调用与结果
+## 输出块
 
 ```text
-ToolCall = {
-  callId, name,
-  argsRaw, argsParsed,
-  callTime,
-  target,                  // 当前输出点，仅 backend 使用
-  status: 'pending' | 'ok' | 'error',
-  resultText, resultTime, error, meta,
+AssistantBlock A = {
+  kind: 'assistant',
+  turn, step,
+  reasoningText, thinkingMs,
+  text,
+  toolSegments: ToolSegment[],
+  deadline, timer, closed,
 }
 
-ToolSettleBatch = {
-  messageId/step,
-  calls: ToolCall[],
-  fastResults: Map<callId, Result>,
-  deadline: timestamp,
-  timer,
+ToolBlock B = {
+  kind: 'tool',
+  callId, name, argsRaw, callTime,
+  resultText, resultTime, isError,
+  deadline, timer, closed,
+}
+
+ResultBlock C = {
+  kind: 'result',
+  callId, name?, argsRaw?,
+  resultText, resultTime, isError,
+  closed: false,
+}
+
+AttemptBlock E = {
+  kind: 'attempt',
+  turn, step,
+  reasoningText, text,
+  closed: false,            // 创建后立即 close，不进 openBlocks
+}
+
+AsyncNotice N = {
+  kind: 'async',
+  source,                   // tool-jobs | subagent-settled | agent-message | team-message | webhook | schedule
+  text,
+}
+
+StatusBubble D = {
+  kind: 'status',
+  status: 'idle',
+}
+
+ToolSegment = {
+  kind: 'call' | 'result',
+  callId,
+  name?, argsRaw?,
+  resultText?, resultTime?, isError?,
 }
 ```
 
-- `callId` 是工具调用和结果之间的唯一关联。
-- `tool/result` 不带工具名；必须用 `callId` 回查。
-- 一个 `assistant/message` 的多个 tool-call 共享一个 `ToolSettleBatch`。
-- 结果超过窗口时，调用块先发；结果单独成一个结果块。
+- `openBlocks` 只包含 A/B，按创建顺序排列。
+- C/E 创建后立即关闭；N/D 直接发送，不进入 `openBlocks`。
+- A 是唯一可以吸收 idle 的**块**；在 >0 下 idle 也可以折进聚合 footer。
+- A/B/C/E 进入 OutputFifo 时都不带 footer；N/D 不进入 FIFO。
+- 一个 flush 气泡只有一个 footer；A 内 tool segment 不单独出 footer。
 
-## 渲染块与 FIFO
+## callId 登记
 
 ```text
-RenderedBlock = string   // 最终正文；不含 footer
-FIFO = RenderedBlock[]
+CallRecord = {
+  callId, name, argsRaw, turn, step,
+  owner: 'A' | 'B' | null,
+}
 ```
 
-- FIFO 元素是已经渲染好的纯文本，不是结构化 block。
-- 半截思考/文本留在生产者 buffer，完整后才 push。
-- footer 不在 FIFO 里；发送时读取状态/指标后追加。
-- 合并 FIFO 时按顺序拼接；一次 `imi_backend_send()`。
+- `assistant/message` 的 tool-call block 只用于预登记，不作为展示来源。
+- `tool/call` 到达时绑定 owner；起 A/B 的定时器时同时记录 callId。
+- `tool/result` 按 `data.message.source.callId ?? data.message.toolCallId` 回查。
+- 记录保留到本轮结束，用于区分“可接收的结果”和“孤立 result”。
+- 查不到记录或 result 没有 callId：只 `logger.warn`，不发气泡。
 
-## 输出流水线
+## OutputFifo 与 flush
 
 ```text
-OutputPipeline = {
-  fifo: string[],
-  intervalTimer,
-  flushNext: boolean,        // 用户消息后的 one-shot 立即 flush
-  sendChain: Promise,         // 单一串行发送链
-  status: StatusSnapshot,
+OutputFifo = {
+  items: string[],           // 已渲染、无 footer
+  flushTimer,                // interval > 0 的一次性定时器
+  flushNext: boolean,        // 用户消息后的 one-shot
+}
+
+FlushState = {
+  status: 'idle' | 'running',
   metrics: MetricsSnapshot,
 }
 ```
 
-- `flushNext` 用于“用户消息后下一个完整块立即发”，不能只靠临时把 interval 设为 0。
-- 所有正文、状态变更、实时命令都走同一个 `sendChain`；状态变更不进 output-interval FIFO，但不能绕过串行链。
-- footer 在 `sendChain` 内、实际发送前构建。
+- `items` 元素是完整块文本，不含 footer。
+- interval 0：每个完整块关闭后立即 flush；没有 interval timer。
+- interval >0：FIFO 第一次非空启动一次性定时器；flush 后如有新块再启动。
+- `flushNext` 由用户非命令消息设置；下一个完整块立即 flush；在边界 drain 时如果命中了块，也要消费掉。
+- `flush(status)` 取 `items.splice(0).join('\n\n')`，追加一个 footer 后入发送链。
+- footer status 由 flush 参数决定；N/D 不调用 flush。
+- `turn/start` flush 上一 turn；`step/start` 在 0 模式也 flush；idle 按规则 flush idle/running。
+
+## 发送链
+
+```text
+SendChain = {
+  queue: string[],
+  pumping: boolean,
+}
+```
+
+- 所有 A/B/C/E/D/N、命令回复、错误文本都进入同一个发送链。
+- 元素是最终文本：A/B/C/E 带 flush footer；N/D 不带 footer；实时命令带自己的 footer。
+- 单消费者：`pump` 一次只 `await` 一个 `imi_backend_send()`。
+- 发送失败时记日志，并把失败气泡插到当前队首；不重放、不重试。
 
 ## 状态与指标
 
@@ -111,7 +167,10 @@ MetricsSnapshot = {
 
 - 状态只跟主 agent：`agent.session.header.origin !== 'subagent'`。
 - 单 agent 的 `agent/status` 严格交替；保留 `if (status === last) return` 兜底。
-- footer 使用发送时的状态和指标，不缓存到 FIFO 元素里。
+- footer 在 flush 时生成：0 模式是块级；>0 模式是聚合级。
+- 0 模式下 A 由 idle 关闭时 footer idle；B/C/E 正常为 running。
+- >0 模式下普通 flush 为 running，idle flush 为 idle；异常开放 B 以 running 刷出再发 D。
+- N/D 无 footer。
 
 ## 会话归属
 
@@ -127,14 +186,24 @@ sessionOwners: Map<sessionId, windowId>
 
 | 定时器 | 用途 | 注意 |
 |---|---|---|
-| 0.5s tool settle | 等待工具结果合并到调用块 | 每个 assistant/message 批次一个 |
-| output-interval | 定时合并 FIFO | 0 不启动；unref |
+| A 0.5s settle | 吸收 assistant/message 窗口内的 tool/call/result | 每个 A 一个；idle/step/start/turn/start 取消 |
+| B 0.5s settle | 等待独立 tool/call 的结果 | 每个 B 一个；result/timeout 关闭 |
+| output-interval | 定时 flush FIFO | 每个空->非空窗口一个；one-shot |
 | interaction timeout | 审批/问卷超时 | 审批 cancelled，问卷空答案 |
+
+- `toolSettleDelayMs = 0`：A/B 不等待，创建时立即关闭。
+- interval 0 不启动 output-interval 定时器；每个块立即 flush。
+- 所有关闭都幂等；`closed` 标志防止 timer 和事件重复发送。
 
 ## 不变量
 
 1. 一个进程一个窗口、一个活动会话、一个 backend 实例。
-2. FIFO 只含完整块；不会出现半截 token。
-3. footer 的状态必须来自发送时的 `StatusSnapshot`。
-4. 状态变更消息与正文发送串行化，不允许 stale footer 出现在状态变更之后。
-5. 偏好只影响新会话/`/new`；`/resume` 会话优先且不回写偏好。
+2. 完整块进 FIFO 不带 footer；footer 只在 flush 时生成一次。
+3. interval 0 每块立即 flush；>0 每个定时窗口合并一次。
+4. 每个 run 恰好一个 idle 提示：聚合 footer = idle 或 D，二选一。
+5. 正常 idle 时没有开放 B；异常 B 以 running 刷出，再发 D。
+6. D 是本轮 turn 输出最后；异步 N 可以之后出现。
+7. N 不进 FIFO、不带 footer、不影响 `flushNext`/idle 折叠。
+8. 所有发送串行；`send` 调用顺序 = 气泡顺序。
+9. 查不到 callId 的 result 不产生气泡。
+10. 偏好只影响新会话/`/new`；`/resume` 会话优先且不回写偏好。

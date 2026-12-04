@@ -1,12 +1,13 @@
 # 工具渲染
 
-> 负责把 `assistant/message` 的 tool-call block 和 `tool/result` 渲染成文本。
-> 发送时机/合并见 [完整块与输出流控](../behavior/output-flow.md)。
+> 负责把 `tool/call` 和 `tool/result` 渲染成文本。
+> 块归属、0.5s 窗口和发送顺序见 [输出状态机、FIFO 与发送链](output-flow.md)。
 
 ## 输入
 
-- tool-call：name、arguments（JSON 字符串）、callId。
-- tool/result：message.content 的 text block、`isError`、`error`、`meta`。
+- `tool/call`：name、arguments（JSON 字符串）、callId、turn/step；这是工具调用的展示来源。
+- `tool/result`：message.content 的 text block、`isError`、`error`、`meta`。
+- `assistant/message` 的 tool-call block 只用于预登记 `callId → name/args`，不直接渲染。
 - `tool/result` 不带工具名，用 callId 回查。
 - 参数默认压空白并截断 `toolArgMaxChars`（默认 100）。
 - 输出行数由 `/show-tools-result` 控制；参数行数由 `/show-tools` 控制。
@@ -94,7 +95,7 @@
 - 参数：`toolArgMaxChars`，默认 100。
 - 结果：`/show-tools-result <regex> <n>`，默认待定；`-1` 不限制。
 - 单行超过 1000 字符：截断并标注。
-- 合并后的总长受 `maxReplyChars`/backend 分段约束（具体以实现为准）。
+- 块的总长由 backend 按平台限制分段；core 不再使用 `maxReplyChars`。
 - ANSI/颜色：dsh-imi 输出纯文本，不做颜色；保留 diff 的 `+/-` 前缀。
 
 ## 过滤命令
@@ -108,13 +109,14 @@
 - `/show-tools`：显示哪些工具调用；参数行数只对 bash 多行命令生效；`-1` 不限制。
 - `/show-tools-result`：显示哪些工具结果；结果行数限制；`-1` 不限制。
 - `/show-thinking`：是否显示思考；行数限制；`-1` 不限制。
-- 过滤在渲染时应用；已入 FIFO 的文本不被后续命令重写。
+- 过滤在渲染时应用；已发送的文本不被后续命令重写。
 - 默认值、过滤叠加、持久化语义见 [open-questions.md](open-questions.md)。
 
 ## 工具生命周期
 
-- `assistant/message` 的 tool-call block 是调用展示来源。
-- `tool/call` 只用于 callId/参数/派发对账，不重复渲染。
-- `tool/result` 按 callId 合并；超时/取消/错误都用 error 文本。
-- 多个 call 按 content 顺序；并行结果按 model order 提交。
-- 不做“运行中原地更新”：dsh-imi 的气泡不可编辑；运行状态由状态/底栏或调用块表示。
+- `tool/call` 是工具调用的展示来源；`assistant/message` 的 tool-call block 只用于预登记 callId/name/args。
+- 在 A 的 0.5s 窗口内，`tool/call` 及其 `tool/result` 追加到 A；窗口外的 call 各自成为 B。
+- B 的结果在窗口内返回就并入 B；已关闭块的结果成为 C。
+- 查不到 callId 的孤立 result 不渲染气泡，只记 warning。
+- 多个 call 按 `tool/call` 发生顺序；并行结果按 model order 提交。
+- 不做“运行中原地更新”：dsh-imi 的气泡不可编辑；运行状态由 footer 表示。

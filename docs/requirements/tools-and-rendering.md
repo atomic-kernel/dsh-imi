@@ -2,9 +2,10 @@
 
 ## 总则
 
-- 所有工具调用和结果都要显示。
+- 所有工具调用和结果都要显示；查不到 `callId` 的孤立 result 除外（只记 warning，不发气泡）。
 - 仅 bash、read、write、edit、问卷、子 agent 工具做专门格式；其他工具用通用格式。
-- 工具调用与结果由 core 分开处理；0.5s 窗口内返回的结果合并到调用气泡。
+- `tool/call` 是调用展示来源；`assistant/message` 的 tool-call block 只用于预登记 callId/name/args。
+- A 的 0.5s 窗口内，call 及其结果会并入 A；窗口外的 call 各自成为独立块 B；已关闭块的结果成为 C。见 [完整块与输出顺序](output-flow.md)。
 - 参数默认截断前 100 字符（YAML 可配）；输出按行数限制。
 - 结果行数由 `/show-tools-result` 控制；参数行数由 `/show-tools` 控制。
 
@@ -28,7 +29,7 @@
   - `[killed by signal: SIGXXX]`
 - 最终状态行不计入结果行数。
 - bash 结果行数按 `ceil(limit/2)` 分给 stdout 和 stderr；`limit=0` 时只显示最终状态行，并显示 `[exit code: 0]`。
-- 0.5s 窗口内返回的 bash 结果合并到调用气泡；否则另发结果块。
+- A 窗口内返回的 bash 结果并入 A；未吸收的 call 走 B；B 窗口外返回的结果走 C。
 
 ## read / write / edit
 

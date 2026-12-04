@@ -5,10 +5,10 @@
 
 - [窗口与会话](window-and-sessions.md)
 - [消息与输入](messages-and-output.md)
+- [完整块与输出顺序](output-flow.md)
+- [状态与底栏](status-footer.md)
 - [工具与渲染](tools-and-rendering.md)
 - [命令与配置](commands-and-config.md)
-
-输出/状态这类跨需求/设计的行为见 [behavior](../behavior/README.md)。
 
 ## 总原则
 
@@ -16,3 +16,4 @@
 - dsh-imi 只做界面/窗口；agent、工具、会话、权限由 DSH 宿主提供。
 - 模型只看到纯文本；消息来源、聊天框、输出点由 backend 维护。
 - 窗口设置和共享偏好分开：偏好只做下一次新会话的默认值。
+- 输出支持 `outputIntervalSec = 0`（立即）和 `> 0`（聚合）；异步通知走旁路，不带 footer。

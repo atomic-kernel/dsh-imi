@@ -245,19 +245,28 @@ ctx.agents.resume({
 ```text
 agent 提交 assistant/message
   → ctx.on('session/event')，只接受当前活动会话
-  → 核心把纯文本交给 imi_backend_send(text)
+  → A/B/C/E 完整块：0.5s 窗口、tool 吸收
+  → OutputFifo：0 立即 flush / >0 定时合并，flush 时加一个 footer
+  → 单消费者发送链
+  → imi_backend_send(text)
   → backend 队列化、按平台限长拆物理气泡、发到当前输出点
+
+异步 N（job/subagent/agent/team/webhook/schedule 通知）
+  → 过滤 source，绕过 OutputFifo，无 footer
+  → 同一发送链
 ```
 
 - 核心一次 `send` 对应一条逻辑消息；分段由 backend 按平台限制负责。
-- backend 保证 `send()` 调用顺序与气泡弹出顺序一致；核心按事件顺序调用 `send`，允许并发。
+- 核心按块关闭顺序同步入队，单消费者串行调用 `send`；backend 仍保证物理气泡顺序。
 - 核心不对 `send` 计时，也不加自己的超时；backend 负责保证最终返回，不会永久 pending。
 - `send` 返回 boolean：true = 这条逻辑消息的所有物理气泡都发出；false = 最终失败。
 - 失败：核心记日志，再 `send` 一条“消息发送失败”气泡；这条也 false 就只记日志，不递归、
   不重放。审批/问卷提示同样处理；提示发送失败时按 fail-closed 结束，不等超时。
-- 所有工具调用和结果都显示；工具渲染见 [tool-rendering.md](tool-rendering.md)。
-- 输出流水线：`assistant/message`（非流式）→ 0.5s 工具窗口 → `output-interval` FIFO → `send`；见 [完整块与输出流控](../behavior/output-flow.md)。
-- 底栏状态/指标见 [状态与底栏](../behavior/status-footer.md)；窗口状态对象见 [data-structures.md](data-structures.md)。
+- 所有工具调用和结果都显示；查不到 callId 的孤立 result 只记录 warning、不发气泡。工具渲染见 [tool-rendering.md](tool-rendering.md)。
+- 输出流水线：`assistant/message`（非流式）→ A/B/C/E 完整块 → OutputFifo → flush（一个 footer）→ 单消费者发送链 → `send`。
+- `outputIntervalSec = 0` 每块立即 flush；`> 0` 按间隔合并；用户消息、`turn/start`、idle 有特殊 flush。
+- 异步 `user/message`（`tool-jobs` / `subagent-settled` / `agent-message` 等）绕过 FIFO、无 footer；`job/settled` 不显示。
+- 底栏状态/指标见 [状态与底栏](../requirements/status-footer.md)；窗口状态对象见 [data-structures.md](data-structures.md)。
 - `turn/end` 为错误时把错误文本发到当前输出点。
 - 出站引用由 backend 配置决定（`outboundQuote: none | last-input`，默认 `none`）；核心不感知。
 
@@ -317,11 +326,14 @@ agent 提交 assistant/message
 
 - [backend 合同](backend-contract.md)：backend 导出的函数、过滤/引用/输出点、发送语义与配置。
 - [核心设计](core.md)：配置、命令、窗口/偏好、审批/问答。
-- [数据结构](data-structures.md)：窗口状态、工具调用、FIFO、状态快照。
-- [完整块与输出流控](../behavior/output-flow.md)：完整块、0.5s 工具窗口、FIFO、延迟聚合。
+- [数据结构](data-structures.md)：窗口状态、输出块、OutputFifo、call registry、发送链、状态快照。
+- [输出状态机、FIFO 与发送链](output-flow.md)：A/B/C/E/D/N、0.5s 窗口、interval flush、单消费者发送链。
 - [工具渲染](tool-rendering.md)：bash/read/write/edit/问卷/子 agent、通用 fallback。
-- [状态与底栏](../behavior/status-footer.md)：tps/ttft/ctx、状态顺序、footer。
+- [完整块与输出顺序](../requirements/output-flow.md)：对外输出行为。
+- [状态与底栏](../requirements/status-footer.md)：tps/ttft/ctx、状态顺序、footer。
 - [未决问题](open-questions.md)：实现前需要确认的边界。
+- [DSH 单 Agent 事件序列](../research/dsh-agent-event-sequence.md)：核心事件文法与稳定顺序依据。
+- [DSH 异步消息](../research/dsh-async-events.md)：job/subagent/inbox 通知与顺序边界。
 - [DSH/dsh-tui 研究](../research/README.md)：行为研究索引。
 - [fake-tui backend](../../backends/fake-tui/docs/README.md)：本地 fake chat server/TUI、配置、过滤与验证。
 - [fake-tui 协议](../../backends/fake-tui/docs/protocol.md)：NDJSON 协议。

@@ -45,9 +45,9 @@ backend 实现（选中一个）
     model: deepseek-chat                # core fallback
     reasoningEffort: high               # core fallback
     permissionPreset: workspace-write   # core fallback
-    toolSettleDelayMs: 500              # core：工具结果合并窗口
+    toolSettleDelayMs: 500              # core：A/B 吸收窗口
     toolArgMaxChars: 100                # core：工具参数/命令行截断
-    outputIntervalSec: 0                # core：默认 output-interval
+    outputIntervalSec: 0                # core：0 立即；>0 聚合
     interactionTimeoutMs: 300000        # core：审批/问卷等待超时
 ```
 
@@ -131,9 +131,15 @@ backend 负责过滤和加工：
 
 - 核心只接受当前活动会话的 `session/event`。
 - 使用 `assistant/message`（非流式）；一条 message 一个 step。
-- assistant 文本、工具调用/结果、`turn/end` 错误都交给 `imi_backend_send(text)`。
-- 完整块、0.5s 工具窗口、output-interval FIFO、状态/footer 见 [完整块与输出流控](../behavior/output-flow.md)。
-- 工具格式见 [tool-rendering.md](tool-rendering.md)；指标见 [状态与底栏](../behavior/status-footer.md)。
+- 输出先经过 A/B/C/E 完整块和 OutputFifo，再走单消费者发送链；不直接把 `assistant/message` 全文交给 backend。
+- `assistant/message` 的 reasoning/text 进入 A；tool-call block 只做 callId 预登记，工具调用以 `tool/call` 为展示来源。
+- `outputIntervalSec = 0` 每块立即 flush；`> 0` 合并 FIFO，flush 时只加一个 footer。
+- 用户消息、`turn/start`、idle 有特殊 flush；`turn/end` 不 flush。
+- `running → idle` 折进聚合 footer 或补发 D；异常开放 B 以 running 刷出后再发 D。不发 `[状态变更] running`。
+- 异步 `user/message`（`tool-jobs` / `subagent-settled` / `agent-message` 等）绕过 FIFO、无 footer；`job/settled` 不显示。
+- `turn/end` 错误、命令回复、审批/问卷提示走实时输出，不进入 FIFO、不等待 A 的 0.5s 窗口。
+- 完整块、0.5s 工具窗口、OutputFifo、idle 折叠和发送顺序见 [输出状态机、FIFO 与发送链](output-flow.md)。
+- 工具格式见 [tool-rendering.md](tool-rendering.md)；指标见 [状态与底栏](../requirements/status-footer.md)。
 - 核心一次 `send` 一条逻辑消息，不分段；backend 按平台限制拆物理气泡并保序。
 - `send` 返回 boolean；核心不对 `send` 计时，也不加自己的超时，只等 backend 返回；
   失败时核心记日志，再发一条“消息发送失败”气泡；这条也 false 就只记日志。核心不重放、不重试。

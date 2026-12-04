@@ -36,6 +36,10 @@
 | status 顺序 | `DSH/docs/agent-lifecycle.md:82-85`；`DSH/node_modules/@deepseek-ai/dsh-agent-loop/lib/index.js:666-677,828-836` |
 | 上下文窗口 | `DSH/node_modules/@deepseek-ai/dsh-agent-loop/lib/index.js:1079-1088` |
 | 窗口/偏好 | `TUI/lib/types/dsh-adapter/channel/session-resume.js:86-95,138`；`TUI/lib/types/utils/workspaceRoot.js:23-41`；`TUI/lib/types/dsh-adapter/fresh-agent.js:169-245` |
+| job 事件 log-only | `DSH/node_modules/@deepseek-ai/dsh-jobs/src/types.ts:54-64`；`dsh-jobs-local/src/index.ts:469` |
+| `tool-jobs` 完成通知 | `DSH/node_modules/@deepseek-ai/dsh-tool-jobs/lib/index.js:328-338`；`dsh-tool-jobs/README.zh.md:40-44,95-99` |
+| inbox splice | `DSH/node_modules/@deepseek-ai/dsh-agent-loop/README.zh.md:71`；`dsh-agent/src/types.ts:110`；`dsh-session/src/known-event-types.ts:24` |
+| `subagent-settled` source | `DSH/node_modules/@deepseek-ai/dsh-subagent/lib/index.js:486` |
 
 未找到：
 
