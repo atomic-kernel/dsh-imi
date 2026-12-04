@@ -5,7 +5,8 @@
 
 > 本文只描述 fake chat server/TUI 的线上协议。dsh-imi 核心不直接使用本协议；
 > 选中的 backend 实现负责把 `mentions` / `replyTo` 等字段加工成纯文本，再调用
-> `imi_core_input(text)`。过滤、引用拼装、输出点规则见 [backend.md](../../../docs/design/backend-contract.md)。
+> `imi_core_input(text)`。过滤、引用拼装、输出点规则见
+> [backend 合同](../../../docs/design/backend-contract.md)。
 
 ## 帧
 

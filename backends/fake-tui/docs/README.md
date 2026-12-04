@@ -39,7 +39,8 @@ dsh plugin add dsh-imi-fake-tui <dsh-imi源码目录>
 - `allowedUsers`：允许驱动 bot 的用户名；空数组 = 不限制。
 - `outboundQuote`：`none`（默认，出站不引用）或 `last-input`（所有出站气泡引用最后一条入站消息）。
 - `provider` / `model` / `permissionPreset` 等是通用配置，语义见
-  [architecture.md](../../../docs/design/architecture.md) 和 [backend-contract.md](../../../docs/design/backend-contract.md)。
+  [命令与配置](../../../docs/requirements/commands-and-config.md) 和
+  [backend 合同](../../../docs/design/backend-contract.md)。
 
 ## 启动本地聊天环境
 
@@ -121,6 +122,6 @@ DSH_IMI_USERNAME=dshbot_b DSH_IMI_PASSWORD='...' dsh --profile dsh-imi-fake-tui
 ## 相关文档
 
 - [backend 合同](../../../docs/design/backend-contract.md)：backend 的通用接口、过滤、引用、输出点和发送语义。
-- [架构](../../../docs/design/architecture.md)：窗口生命周期、偏好、审批/问答、状态与限制。
-- [核心说明](../../../docs/design/core.md)：配置、命令、窗口/偏好、会话独占。
+- [架构与设计原则](../../../docs/design/architecture.md)：定位、边界、窗口模型。
+- [需求索引](../../../docs/requirements/README.md)：窗口/会话、输入/插话/`/esc`、审批/问卷、命令、输出。
 - [协议](protocol.md)：fake chat server/TUI 的 NDJSON 协议。

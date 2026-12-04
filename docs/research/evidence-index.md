@@ -43,6 +43,12 @@
 | `tool-jobs` 完成通知 | `DSH/node_modules/@deepseek-ai/dsh-tool-jobs/lib/index.js:328-338`；`dsh-tool-jobs/README.zh.md:40-44,95-99` |
 | inbox splice | `DSH/node_modules/@deepseek-ai/dsh-agent-loop/README.zh.md:71`；`dsh-agent/src/types.ts:110`；`dsh-session/src/known-event-types.ts:24` |
 | `subagent-settled` source | `DSH/node_modules/@deepseek-ai/dsh-subagent/lib/index.js:486` |
+| Enter/steer/followup | `TUI/lib/types/components/PromptInput.js:1938-1955`；`TUI/lib/types/dsh-adapter/channel/input-actions.js:10-57` |
+| steer 插入/claim | `DSH/node_modules/@deepseek-ai/dsh-agent-loop/src/agent.ts:171-190,289-293`；`inbox.ts:108-113` |
+| Esc 分层 | `TUI/lib/types/screens/Chat.js:5686-5718`；`ApprovalPanel.js:158-182`；`AskUserQuestionPanel.js:437-444` |
+| `/new` 运行中拒绝 | `TUI/lib/types/dsh-adapter/channel/core/session-switch.js:101-116` |
+| `/resume` park/重放 | `TUI/lib/types/dsh-adapter/channel/session-resume.js:126-155,246-250`；`session-reset.js:7-17` |
+| 运行中模型/effort/权限 | `TUI/lib/types/dsh-adapter/channel/model-switch.js:10-14`；`model-actions.js:199-208`；`DSH/dsh-permission-presets/lib/types/index.js:184-200` |
 
 未找到：
 
@@ -50,4 +56,6 @@
 - `assistant/chunk` 的实时发射（仅旧格式迁移）；
 - `agent.followup` 的 stream 回调；
 - dsh-tui 用事件时间戳计算思考时长（它用 `Date.now()`）；
-- dsh-tui 回放时显示思考时长。
+- dsh-tui 回放时显示思考时长；
+- dsh-tui 的 `/stop`、`/cancel`、`/sessions`、`/whoami` 命令；
+- dsh-tui 对 `agent/inbox/spliced`/`inserted` 的订阅或“插话成功”二次 toast。

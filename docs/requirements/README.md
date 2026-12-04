@@ -1,19 +1,29 @@
 # 需求文档
 
-> 面向用户和维护者的最终行为说明。只描述当前设计，不记录废弃方案。
-> 内部实现见 [design](../design/README.md)，研究记录见 [research](../research/README.md)。
+> 只写用户能看到什么、什么时候看到、失败看到什么。
+> 不写事件名、timer、call registry、数据结构或算法；实现方式由实现者自由决定。
+> 设计只保留 [原则/边界](../design/architecture.md)、[backend API](../design/backend-contract.md)、
+> [FIFO/流控](../design/output-flow.md)；研究见 [research](../research/README.md)。
 
-- [窗口与会话](window-and-sessions.md)
-- [消息与输入](messages-and-output.md)
-- [完整块与输出顺序](output-flow.md)
-- [状态与底栏](status-footer.md)
-- [工具与渲染](tools-and-rendering.md)
-- [命令与配置](commands-and-config.md)
+## 文档
+
+- [窗口与会话](window-and-sessions.md)：启动、`/new`、`/resume`、`/sessions`、cwd、偏好。
+- [输入、插话与 `/esc`](input-turn-control.md)：一气泡一输入、命令/插话/followup 分流、插话成功气泡、`/esc`。
+- [审批与问卷](interactions.md)：模态、选项/自定义答案、多题、超时、`/esc`。
+- [消息与输入](messages-and-output.md)：过滤、`@`、引用拼装、附件、回答引用。
+- [完整块与输出顺序](output-flow.md)：正文/工具/尝试/异步通知/idle 的可见顺序。
+- [状态与底栏](status-footer.md)：footer、tps/ttft/ctx、idle 提示。
+- [工具与渲染](tools-and-rendering.md)：bash/read/write/edit/问卷/子 agent/通用 fallback。
+- [命令与配置](commands-and-config.md)：命令表、running gate、参数、输出、profile/偏好。
+- [需求定义记录](definitions.md)：本轮定义、明确不做、审核重点。
 
 ## 总原则
 
-- 一个 dsh 进程 = 一个 bot 账号 = 一个窗口 = 一个 backend 实例。
+- 一个 dsh 进程 = 一个 bot 账号 = 一个前台窗口 = 一个 backend 实例。
 - dsh-imi 只做界面/窗口；agent、工具、会话、权限由 DSH 宿主提供。
+- **一次用户气泡 = 一次 `imi_core_input()` = 一次 dsh-tui 输入框 Enter 提交。**
+- **一次 `/esc` = 按一次 Esc 键**：交互面板 > 中断 turn > 无动作，分层处理。
+- 用户可见行为默认照 dsh-tui；无法映射到 IM 的行为先记录到需求定义记录，不自行发明。
 - 模型只看到纯文本；消息来源、聊天框、输出点由 backend 维护。
 - 窗口设置和共享偏好分开：偏好只做下一次新会话的默认值。
 - 输出支持 `outputIntervalSec = 0`（立即）和 `> 0`（聚合）；异步通知走旁路，不带 footer。

@@ -6,9 +6,9 @@
 ## 当前状态
 
 - 文档已按新结构迁移：
-  - `docs/requirements/`：窗口/会话、消息/输入、完整块/输出顺序、状态/底栏、工具/渲染、命令/配置。
-  - `docs/design/`：架构、backend 合同、核心、数据结构、输出 FIFO/异步/发送链、工具渲染、未决问题。
-  - `docs/research/`：DSH 单 Agent 事件序列、异步 job/subagent/inbox、dsh-tui 窗口、输出通道、思考、工具、指标/状态研究。
+  - `docs/requirements/`：窗口/会话、输入/插话/`/esc`、审批/问卷、消息/输入、完整块/输出顺序、状态/底栏、工具/渲染、命令/配置、需求定义记录。
+  - `docs/design/`：只保留设计原则/边界（architecture）、core↔backend API（backend-contract）、FIFO/流控（output-flow）。
+  - `docs/research/`：DSH 单 Agent 事件序列、异步 job/subagent/inbox、dsh-tui 输入/插话/Esc/会话切换、窗口、输出通道、思考、工具、指标/状态研究。
   - `backends/fake-tui/docs/`：fake-tui README 与协议。
 - 旧的 `docs/behavior/` 已拆分进 requirements/design，不再保留。
 - 代码尚未迁移，仍在旧位置：
@@ -21,7 +21,7 @@
 - 配置文件已按 backend 短名更新内容，但位置未迁移：
   - `packages/dsh-imi/cordis.patch.yml`
   - `profiles/bot/cordis.patch.yml`
-- 旧 `packages/dsh-imi/README.md` 只是指向 `docs/design/core.md` 的短桩。
+- 旧 `packages/dsh-imi/README.md` 只是指向 `docs/requirements/README.md` 的短桩。
 
 ## 目标目录
 
@@ -55,7 +55,13 @@ AGENTS.md
 ## 代码重写 TODO
 
 - [ ] 删除 adapter/ChannelAdapter；按 `docs/design/backend-contract.md` 实现 backend 选择与生命周期。
-- [ ] 实现窗口/会话：启动无会话、第一条非命令消息建会话、`/new [路径]` 延迟创建、`/resume` 会话覆盖、`/stop` 只停任务。
+- [ ] 实现窗口/会话：启动无会话、第一条非命令消息建会话；`/new` 运行中拒绝、空闲延迟创建；`/resume` 运行中先中断旧 turn 再切换；`/resume` 不回写偏好、不重放历史；失败保留当前。
+- [ ] 实现 `/sessions`、`/status` 的固定可读输出。
+- [ ] 实现输入分流：一条用户气泡一次输入；交互模态 > skills > 命令 > 插话 > followup；`/xxx` 先找 skill，找不到才按普通文本。
+- [ ] 实现 `/esc`：审批拒绝、问卷首题取消/后续回上一题、running 中断 turn、空闲无动作；有排队插话时中断 + 丢弃 + 列出。
+- [ ] 实现插话成功气泡：只在消息真正被下一步取走时发 `[插话] 已进入当前回合`；不进 FIFO、无 footer。
+- [ ] 实现审批/问卷模态：普通输入暂停；问卷一题一泡、选项/自定义/多选逗号；无效重问；只有 `/esc` 可用。
+- [ ] 实现命令 running gate：`/new`、`/model`、`/compact` 运行中拒绝；`/reasoning`、`/permission` 可改；skills/命令优先于插话。
 - [ ] 实现共享偏好 `~/.dsh-imi`、`/new` 重读、`/resume` 不回写、cwd git root。
 - [ ] 实现 `assistant/message` A 块：多个 reasoning/text block 同泡，只取正文；tool-call 仅预登记。
 - [ ] 实现 `assistant/attempt` E 块：独立即时补充块，不参与 0.5s；0 模式不参与 idle 折叠，>0 作为普通完整块进 FIFO。
@@ -64,31 +70,26 @@ AGENTS.md
 - [ ] 实现 OutputFifo：完整块无 footer 入队；=0 立即 flush；>0 一次性 interval timer 合并，flush 时加一个 footer。
 - [ ] 实现特殊 flush：用户非命令消息 flush + `flushNext`；`turn/start` flush 上一 turn；`step/start` 在 0 模式 flush；idle 折 footer 或 D。
 - [ ] 实现实时命令旁路：不进 FIFO、带自己的 footer、不 flush FIFO、不消耗 `flushNext`。
-- [ ] 实现异步 N：`user/message` 白名单 source，绕过 FIFO、无 footer；`job/settled` 不显示，使用 `tool-jobs` 通知。
-- [ ] 实现工具渲染：bash/read/write/edit/问卷/子 agent + 通用 fallback；bash stdout/stderr、状态行、行数/截断。
-- [ ] 实现 `/show-tools`、`/show-tools-result`、`/show-thinking`、`/output-interval`。
+- [ ] 实现异步 N：`user/message` 白名单 source，绕过 FIFO、无 footer；`job/settled` 不显示；`subagent-settled` 受 `/show-subagent-result` 控制（默认 on）。
+- [ ] 实现工具渲染：bash/read/write/edit/问卷/子 agent + 通用 fallback；bash 结果原样显示（不拆 stdout/stderr、不解析 exit code）、行数/截断；压缩摘要受 `/show-compact` 控制。
+- [ ] 实现 `/show-tools`、`/show-tools-result`、`/show-thinking`、`/show-compact`、`/show-subagent-result`、`/output-interval`。
 - [ ] 实现状态缓存、无 running 气泡、idle 只折聚合 footer、异常 B 告警、D 仅本轮最后。
-- [ ] 实现单消费者发送链：所有输出串行、失败气泡不重放、异步 N/D 不绕过发送链。
+- [ ] 实现发送：所有输出直接调用 `send`、不等待上一条；失败气泡不重放/不递归；异步 N/D 也直接 `send`。
 - [ ] 实现 tps/ttft/ctx 计算与底栏（需 `step/start`、`turn/end`、usage、stream、contextWindow）。
 - [ ] 全量工具显示：所有调用/结果都显示，不再提供“只看进度”的开关；孤立 result 只告警。
 - [ ] 更新 fake-tui backend/app/protocol 的路径和引用。
-- [ ] 重写测试：核心/fake-tui 分开；覆盖 A/B/C/E/D/N、0.5s、0/>0 FIFO、用户 flushNext、turn/start flush、idle 折叠/B 告警、异步旁路、孤立 result、发送链、工具格式、指标。
+- [ ] 重写测试：核心/fake-tui 分开；覆盖一气泡一输入、命令/插话/followup 分流、插话成功气泡、`/esc` 分层、`/new` 运行中拒绝、`/resume` 中断旧 turn/不重放、审批/问卷模态、`/show-compact`、`/show-subagent-result`、A/B/C/E/D/N、0.5s、0/>0 FIFO、用户 flushNext、turn/start flush、idle 折叠/B 告警、异步旁路、孤立 result、并发 send/失败气泡、工具格式、footer 指标。
 - [ ] 跑 `npm test` 并更新验证记录。
 
-## 未决问题
+## 需求定义
 
-实现前统一确认，详见 `docs/design/open-questions.md`：
-
-- bash stdout/stderr 拆分为两个 section，还是保留合并文本。
-- `/show-*` 默认值/过滤语义/持久化。
-- 文件工具、问卷、子 agent 的精确格式。
-- 聚合 footer 的指标取值（最后一块 / turn 级 tps）；ttft 已按 dsh-tui 首条 stream record。
-- YAML 键名与默认值。
-- `assistant/attempt` 的失败标记、截断、同 step 多次 attempt 合并；生命周期固定为独立即时块，>0 进 FIFO。
-- 异步通知：`subagent-settled`/`agent-message` 截断；`tool-jobs` 与 `subagent-settled` 的子 agent job 去重；标签文案与额外 source（goal/subagent-report 等）。
+- 本轮已按 dsh-tui + 简单优先把用户可见需求定义完，见 `docs/requirements/definitions.md`。
+- 无用户可见行为未定；待补黄金验收样例（建议 `docs/requirements/acceptance.md`）。
+- 审核重点：`/xxx` 先 skills 再命令；`/esc` 问卷后续题回上一题；`/resume` 运行中先中断旧 turn；审批只允许/拒绝；问卷不支持混合多选；异步展示六类；`/show-compact` 默认 off、`/show-subagent-result` 默认 on；footer 固定格式；A/B/C/D 的 0.5s 窗口（`toolSettleDelayMs`，默认 500ms）是需求。
 
 ## 变更记录
 
 - 2026-12-03：文档拆分为 requirements/design/research；补 AGENTS 迁移与重写 TODO。
-- 2026-12-04：输出文档按 A/B/C/E/D、0.5s 窗口、idle 折叠、单消费者发送链拆分到 requirements/design；移除 behavior。
+- 2026-12-04：输出文档按 A/B/C/E/D、0.5s 窗口、idle 折叠、发送模型拆分到 requirements/design；移除 behavior。
 - 2026-12-04：补 OutputFifo、0/>0 特殊 flush、turn/start flush、异步 N 旁路与 job/subagent 通知研究。
+- 2026-12-04：文档重排：design 只留原则/API/FIFO；其余改为 requirements；新增输入/插话/`/esc`、审批/问卷、需求定义记录；删除 `/stop`、`/cancel`、`/whoami`；补 dsh-tui 输入/会话调研；完成剩余需求定义。

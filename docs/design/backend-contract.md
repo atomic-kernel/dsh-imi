@@ -28,7 +28,12 @@ export async function imi_core_input(text) {}
 ### `imi_backend_start(config, context)`
 
 - `config`：插件的扁平配置对象（见第 7 节）。
-- `context`：进程内运行时依赖，目前是 `{ logger }`。
+- `context`：进程内运行时依赖，必填，目前是 `{ logger }`。
+  - `logger` 是 DSH/Cordis 宿主注入的 logger（核心传 `ctx.logger`），不是 backend
+    自建的 `console`，也不是可选的装饰。
+  - 核心每次启动都会传；backend 必须在 `start` 开头校验 `context?.logger`。
+  - 缺失时抛 `Error('imi_backend_start: missing context.logger')`，让插件加载失败；
+    不要静默降级到 `console`、no-op logger 或全局变量。
 - 只在插件/窗口启动时调用一次。
 - 校验 backend 自己的配置；缺配置直接抛错，让插件加载失败。
 - 注册连接/监听，返回时只保证“已开始”，不要求已经登录成功；登录失败按自己的策略重试。
@@ -54,10 +59,13 @@ export async function imi_core_input(text) {}
 
 ### `imi_core_input(text)`
 
-- 核心端口导出；backend 直接 `import { imi_core_input } from '../imi-core-port.mjs'` 调用。
+- 核心端口导出；backend 从核心提供的端口模块导入 `imi_core_input`（具体路径由仓库布局/
+  package exports 决定，本文用 `imi-core-port` 代称）。
 - 只有字符串参数；一次调用 = 一条已经过 backend 过滤和加工的有效输入。
+- **一次用户气泡 = 一次调用**：一条 IM 用户气泡（无论多行、带引用还是文字+附件）只能
+  调用一次；backend 不得把一条气泡拆成多次调用，也不得把多条气泡合并成一次调用。
 - 核心端口内部由 `bindCoreInput(handler)` 绑定；该函数不对外，不属于 backend 合同。
-- backend 可以 `void imi_core_input(text)` 不等待；核心自己串行命令、排队 followup。
+- backend 可以 `void imi_core_input(text)` 不等待；核心自己串行命令、处理插话/排队 followup。
 - 正常生命周期下不会在 bind 前调用；若未绑定或已解绑，端口记录 warn 并忽略，不抛到 backend。
 - 核心处理失败由核心记录并回报到当前输出点；backend 不关心。
 
@@ -116,7 +124,8 @@ backend **不**负责：DSH 会话、命令、agent、审批/问答语义、窗�
 - **普通消息/命令**：核心原样交给 agent；模型能看到 `> 引用内容` + 正文。
   因此 `引用 + /status` 不会执行命令，会作为普通正文进 agent。
 - **待处理审批/问卷**：核心去掉开头连续的 `> ` 行，剩下的是用户本次回复的正文；
-  正文是 `/cancel` 则取消，否则解析 YES/NO 或选项；引用块只是上下文，不参与答案；解析失败重问。
+  正文是 `/esc` 则执行 Esc 层（审批拒绝、问卷取消/回上一题），否则解析选项/答案；
+  引用块只是上下文，不参与答案；解析失败重问。
 - 这条规则要求：backend 如果想支持“引用回答审批/问卷”，引用块必须用 `> ` 行。
 
 ## 5. 输出点
@@ -138,8 +147,9 @@ backend **不**负责：DSH 会话、命令、agent、审批/问答语义、窗�
 
 ### 顺序与并发
 
-- 核心当前用单消费者发送链串行调用 `send`；backend 合同仍允许并发调用。
-- backend 内部 FIFO 队列：物理气泡弹出顺序 == `send` 调用顺序。
+- 核心不维护发送队列，也不等待上一条 `send` 完成；每个输出完成时直接调用 `send`。
+- `send` 允许并发调用（包括异步通知、插话、结果等不同来源）；backend 必须接受并发，
+  并用内部 FIFO 保证物理气泡弹出顺序 == `send` 调用顺序。
 - 一条逻辑消息的多个物理气泡连续发送，不被其他调用插队。
 - 核心不对 `send` 计时，也不加自己的超时；backend 负责保证最终返回 boolean。
 
@@ -147,7 +157,9 @@ backend **不**负责：DSH 会话、命令、agent、审批/问答语义、窗�
 
 - `true`：这条逻辑消息的所有物理气泡都发出。
 - `false`：backend 内部重试/超时后最终失败；可能部分物理气泡已发出。
-- 核心收到 false：记日志，再 `send` 一条“消息发送失败”气泡；这条也 false 就只记日志。
+- 核心收到 false/抛错：记日志，再调用 `send` 发 `[发送失败] 消息未送达。`；
+  这条也 false 就只记日志。失败气泡可能排在之后已发出的输出后面，不保证紧邻原消息。
+- 核心已标记 closed 时只记日志，不再发失败气泡。
 - 核心不重放、不重试原消息。
 - 审批/问卷提示发送失败：核心按 fail-closed 结束（审批 `unavailable`/`cancelled`，
   问卷跳过），不等到交互超时。
@@ -221,7 +233,8 @@ backend 在内存里维护，不暴露给核心：
 
 ## 10. 日志与错误
 
-- 使用传入的 `logger`；建议前缀 `[dsh-imi:backend]`。
+- `context.logger` 是必需的；建议前缀 `[dsh-imi:backend]`。
+- 不要用 `console` 代替 logger；不传 logger 是契约错误，应在 `start` 阶段 fail fast。
 - 连接失败、认证失败、发送失败、重连都记录；不要打印密码或完整凭据。
 - `start` 的配置错误直接抛，让插件加载失败；网络错误后台重试，不阻塞插件 apply。
 - `send` 投递失败返回 false，不抛到核心。
@@ -236,7 +249,9 @@ import { imi_core_input } from './imi-core-port.mjs';
 
 let runtime = null;
 
-export async function imi_backend_start(config, { logger }) {
+export async function imi_backend_start(config, context) {
+  const logger = context?.logger;
+  if (!logger) throw new Error('imi_backend_start: missing context.logger');
   if (runtime) throw new Error('backend already started');
   const username = process.env[config.usernameEnv ?? 'DSH_IMI_USERNAME'];
   const password = process.env[config.passwordEnv ?? 'DSH_IMI_PASSWORD'];

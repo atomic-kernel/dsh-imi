@@ -1,8 +1,10 @@
-# 输出状态机、FIFO 与发送链
+# 输出状态机、FIFO 与发送
 
-> 实现设计；对外行为见 [完整块与输出顺序](../requirements/output-flow.md)。
+> 核心设计（FIFO/流控）；用户可见行为见 [完整块与输出顺序](../requirements/output-flow.md)。
 > 核心事件依据见 [DSH 单 Agent 事件序列](../research/dsh-agent-event-sequence.md)。
 > 异步事件依据见 [DSH 异步消息](../research/dsh-async-events.md)。
+> 工具最终文本格式见 [工具与渲染](../requirements/tools-and-rendering.md)。
+> 需求定义见 [需求定义记录](../requirements/definitions.md)。
 
 ## 1. 事件源
 
@@ -56,7 +58,6 @@ OutputFifo = {
   flushNext: boolean,       // 用户消息后的 one-shot
 }
 
-SendChain = { queue: string[], pumping: boolean }
 ```
 
 - `openBlocks` 只包含 A/B，按创建顺序排列。
@@ -67,12 +68,15 @@ SendChain = { queue: string[], pumping: boolean }
 ## 3. callId 登记
 
 ```text
-CallRecord = { callId, name, argsRaw, turn, step, owner: 'A' | 'B' | null }
+CallRecord = { callId, name, argsRaw, turn, step, block: A | B | null }
 ```
 
 - `assistant/message` 到达时，从 content 的 tool-call block 预登记 `callId → name/args`。
-- `tool/call` 到达时按 callId 找记录；没有就创建；起 A/B 定时器时绑定 owner。
-- `tool/result` 用 `data.message.source.callId ?? data.message.toolCallId` 查记录。
+- `tool/call` 到达时按 callId 找记录；没有就创建；吸收进 A 或创建 B 时，把
+  `rec.block` 指向这个具体块（不能只记 `'A'`/`'B'`）。
+- `tool/result` 用 `data.message.source.callId ?? data.message.toolCallId` 查记录，
+  再用 `rec.block` 找到具体块；不能拿“当前打开的 A/B”代替，因为多个 B 可以同时开放。
+- A 的结果还要求 `rec.turn/step` 与 A 的 turn/step 匹配，避免跨 step 串结果。
 - 记录保留到本轮结束（idle 或 `turn/start`），用于识别晚到结果；之后清理。
 - 没有 callId 或查不到记录：孤立 result，只 `logger.warn`，不产生气泡。
 - 孤立 result 不影响 A 的窗口，也不触发 A 提前关闭。
@@ -103,12 +107,12 @@ else:
 ```text
 rec = registry.get(callId) ?? createRecord(...)
 if A 开放 && rec.turn/step == A.turn/step && now < A.deadline:
-    rec.owner = 'A'
+    rec.block = A
     A.toolSegments.push({ kind: 'call', rec })
 else:
     if A 开放 && now >= A.deadline: pushComplete(close(A))
     B = createToolBlock(rec)
-    rec.owner = 'B'
+    rec.block = B
     openBlocks.push(B)
     if toolSettleDelayMs == 0:
         pushComplete(close(B))
@@ -129,25 +133,26 @@ if rec == null:
     logger.warn('orphan tool/result', { callId, turn, step })
     return
 
-if rec.owner == 'A' && A 开放:
-    if now < A.deadline: A.toolSegments.push({ kind: 'result', rec })
+block = rec.block
+if block is A && block 开放 && rec.turn == block.turn && rec.step == block.step:
+    if now < block.deadline: block.toolSegments.push({ kind: 'result', rec })
     else:
-        pushComplete(close(A))
+        pushComplete(close(block))
         pushComplete(createC(rec))       // C 立即进 FIFO/flush
-else if rec.owner == 'B' && B 开放:
-    if now < B.deadline:
-        B.result = result
-        pushComplete(close(B))
+else if block is B && block 开放:
+    if now < block.deadline:
+        block.result = result
+        pushComplete(close(block))
     else:
-        pushComplete(close(B))
+        pushComplete(close(block))
         pushComplete(createC(rec))
 else:
     pushComplete(createC(rec))
 ```
 
-- A 的 result 在窗口内追加；A 已关闭或窗口已过则走 C。
+- A 的 result 在窗口内追加；A 已关闭、窗口已过或不属于该 A 的 turn/step 则走 C。
 - B 的 result 到达即关闭 B；B 已关闭或窗口已过则走 C。
-- `rec.owner == null`（预登记但 call 从未启动）按 C 发送，使用预登记元数据。
+- `rec.block == null`（预登记但 call 从未启动）按 C 发送，使用预登记元数据。
 - 查不到 callId 的孤立 result 不发送，只告警。
 - C 的文本为空时渲染 `（无输出）`。
 
@@ -181,7 +186,7 @@ flush(flushStatus):
     cancelFlushTimer()
     if fifo.items.empty: return false
     text = fifo.items.splice(0).join('\n\n')
-    enqueue(text + footer(flushStatus, metrics.latest()))
+    sendText(text + footer(flushStatus, metrics.latest()))
     return true
 
 ensureFlushTimer():
@@ -257,9 +262,12 @@ on step/start:
         flush('running')       // 用户消息 one-shot 命中了边界块
     else if outputIntervalSec == 0 and !fifo.items.empty:
         flush('running')       // 0 模式不允许跨 step 聚合
+    else if !fifo.items.empty:
+        ensureFlushTimer()     // >0：drain 不经过 pushComplete，必须补启动定时器
 ```
 
-- `>0` 且没有 `flushNext` 时允许一个 turn 内跨 step 聚合。
+- `>0` 且没有 `flushNext` 时允许一个 turn 内跨 step 聚合；drain 入队后要确保
+  interval timer 已启动，否则 FIFO 可能一直等到下一次 `pushComplete`/`turn/start`/idle。
 - `=0` 时边界块也必须立即 flush，不能等到下一个 step。
 - A/B 的 timer 取消，块按创建顺序进入 FIFO。
 
@@ -284,10 +292,10 @@ on running -> idle:
 
     if hadB:
         flush('running')       // B 异常：不能拿 idle footer
-        enqueue(D)
+        sendText(D)
     else:
         if !flush('idle'):
-            enqueue(D)
+            sendText(D)
 
     clearCallRegistry()
 ```
@@ -316,13 +324,16 @@ setOutputInterval(sec):
 - `/output-interval 0`：立即 flush 当前 FIFO，不再启动 interval timer。
 - `/output-interval >0`：如果 FIFO 非空，按新间隔重新启动一次性 timer。
 - 该命令本身走实时输出，不进入 FIFO。
+- **例外**：`/output-interval 0` 会清掉 `flushNext`。这是切换输出模式的状态命令，
+  不是普通实时命令；普通实时命令仍不消耗 `flushNext`。
 
 ## 6. 异步消息 N
 
 ### 6.1 来源与过滤
 
 - 监听 `session/event` `user/message`，按 `source.kind` 过滤：
-  - 显示：`tool-jobs`、`subagent-settled`、`agent-message`、`team-message`、`webhook`、`schedule`
+  - 显示：`tool-jobs`、`agent-message`、`team-message`、`webhook`、`schedule`；
+    `subagent-settled` 仅在 `/show-subagent-result` 为 on（默认 on）时显示
   - 忽略：`user`、`user-approval`、`agent-instructions`、`runtime-context`、`time-context`、`skill-catalog`、`model-selection`、`plan-mode` 等
 - `job/settled` 是 log-only，不显示；后台任务完成用 `tool-jobs` 通知。
 - 不处理 `agent/inbox/spliced.inserted` 的展示；以 `user/message` 为准，避免同一条消息发两次。
@@ -335,55 +346,66 @@ on async user/message:
     if source not in whitelist: return
     text = renderAsyncNotice(message)
     if text empty: return
-    enqueue(text)              // 不带 footer，不进 FIFO
+    sendText(text)              // 不带 footer，不进 FIFO
 ```
 
-- N 立即进入发送链；不经过 `pushComplete`/`flush`。
+- N 立即调用 `sendText`；不经过 `pushComplete`/`flush`。
 - N 不改变 `flushNext`、不改 FIFO、不取消 output timer。
 - N 可以插到待聚合正文前面，也可以在 D 之后。
 - N 不带 footer，因为它的 ctx/status/tps/ttft 没有对应的模型 step。
-- 子 agent/agent 的 closing message 需要截断/摘要；具体限制见 open questions。
+- 子 agent/agent 的 closing message 最多 20 行，超出追加 `…`；不做摘要。
 - 不显示 `job/settled`；若 profile 未挂 `dsh-tool-jobs`，就没有面向模型的 job 完成通知，不要伪造。
 
 ## 7. 实时命令与错误
 
 - `/status`、审批/问卷提示、错误文本等实时输出不进入 FIFO。
-- 实时输出直接 `enqueue(text + footer(status, metrics.latest()))`。
+- 插话成功提示、`/esc` 确认、压缩摘要等状态提示也走实时旁路：不进入 FIFO、不带 footer。
+- 实时命令/审批/问卷/错误直接 `sendText(text + footer(status, metrics.latest()))`；
+  插话成功、`/esc` 确认等状态提示 `sendText(text)`，不加 footer。
 - 实时输出不 flush FIFO，不消耗 `flushNext`；可能插到待聚合正文前面。
 - 状态变更 D 也不进 FIFO，但在 idle 的 flush 之后发送。
 
-## 8. 单消费者发送链
+## 8. 发送
 
 ```text
-enqueue(text):
-    queue.push(text)
-    if !pumping: pump()
+sendText(text):
+    if closed: return
+    let pending
+    try:
+        pending = imi_backend_send(text)
+    catch (error):
+        logger.warn('send threw', { error })
+        onSendFailed(text)
+        return
+    void Promise.resolve(pending)
+        .then(ok => { if (!ok) onSendFailed(text) })
+        .catch(error => {
+            logger.warn('send threw', { error })
+            onSendFailed(text)
+        })
 
-async pump():
-    pumping = true
-    while queue.length:
-        text = queue.shift()
-        ok = false
-        try: ok = await imi_backend_send(text)
-        catch (error): logger.warn('send threw', { error })
-        if !ok:
-            logger.warn('send failed', { text })
-            if !isFailureBubble(text):
-                queue.unshift('消息发送失败')
-    pumping = false
+onSendFailed(text):
+    logger.warn('send failed', { text })
+    if closed: return
+    if isFailureBubble(text): return
+    sendText('[发送失败] 消息未送达。')
 ```
 
-- 所有 A/B/C/E/D/N、命令回复、错误文本都走同一发送链；不并发调用 `send`。
-- footer 在入队前已经渲染；发送链只负责顺序和失败日志。
-- 失败气泡插到当前队首；失败气泡自身失败只记日志。
-- 核心不对 `send` 计时，不加自己的超时；不重放、不重试。
+- 所有 A/B/C/E/D/N、命令回复、错误文本、插话成功/`/esc` 确认/压缩摘要等状态提示
+  都直接调用 `imi_backend_send`；核心不维护发送队列，也不等待上一条 `send`。
+- `send` 允许并发；backend 内部 FIFO 保证物理气泡顺序 == `send` 调用顺序。
+- footer 在调用 `send` 前已经渲染。
+- 失败气泡作为一次新的 `send` 发出，可能排在之后已发出的输出后面；不保证紧邻原消息。
+- 失败气泡自身失败只记日志；不递归、不重试、不重放。
+- 核心已 closed 时只记日志，不再发失败气泡。
+- 核心不对 `send` 计时，不加自己的超时。
 
 ## 9. 竞态与顺序
 
 - **idle vs 0.5s timer**：idle 先到则取消 timer 并 drain；timer 先到则块已入 FIFO。两种都只产生一个 idle 提示。
 - **interval timer vs idle**：idle 先到则取消 timer 并 flush idle；timer 先到则 flush running，之后 idle 发 D。
 - **turn/start vs idle**：`turn/start` 先到说明还有下一 turn，flush running；idle 随后处理当前 FIFO。
-- **不要 `await` 后再入队**：所有 close/render/push/flush 在同一同步回调里完成。
+- **不要 `await` 后再发送**：所有 close/render/push/flush 在同一同步回调里完成。
 - **B 异常开放**：idle 时 running flush + D + warning；不能拿 idle footer。
 - **D 最后**：只在本轮 A/B/C/E 之后；N 和后续实时输出可以在 D 之后。
 - **异步 N**：只告警/过滤，不影响 A/B/C/D/E 的判定；不保证与 turn 输出的稳定先后。
@@ -399,14 +421,15 @@ async pump():
 6. N 不进 FIFO、不带 footer、不影响 `flushNext`/idle 折叠。
 7. 实时命令不进 FIFO、带自己的 footer、可能插队。
 8. footer status 由 flush 参数决定，不在发送时重读。
-9. 所有发送串行；`send` 调用顺序 = 气泡顺序。
+9. 所有输出直接调用 `send`；`send` 调用顺序 = 气泡顺序，物理顺序由 backend 队列保证。
 10. 查不到 callId 的 result 不产生气泡。
 
 ## 11. 相关文档
 
 - [完整块与输出顺序](../requirements/output-flow.md)：对外行为。
 - [状态与底栏](../requirements/status-footer.md)：footer 与指标。
-- [工具渲染](tool-rendering.md)：工具文本格式。
-- [数据结构](data-structures.md)：块、FIFO、call registry、发送链。
+- [工具与渲染](../requirements/tools-and-rendering.md)：工具文本格式。
+- [需求定义记录](../requirements/definitions.md)：本轮定义、明确不做、审核重点。
 - [事件序列](../research/dsh-agent-event-sequence.md)：核心事件文法。
 - [异步消息](../research/dsh-async-events.md)：job/subagent/inbox 事实。
+- [dsh-tui 输入/会话](../research/dsh-tui-input-sessions.md)：steer、Esc、`/new`、`/resume` 的证据。

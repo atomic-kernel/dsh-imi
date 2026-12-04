@@ -1,12 +1,12 @@
 # dsh-imi 文档
 
 > 文档只描述当前设计和最终行为，不记录废弃方案。
-> 当前迁移进度和实现 TODO 在仓库根 [AGENTS.md](../AGENTS.md)，不写在文档里。
+> 当前迁移进度和实现 TODO 在仓库根 [AGENTS.md](../AGENTS.md)。
 
 ## 怎么读
 
-1. 先看 [需求](requirements/README.md)：用户能看到的行为、命令、输出格式。
-2. 再看 [设计](design/README.md)：模块边界、接口、数据结构、状态机、工具渲染。
+1. 先看 [需求](requirements/README.md)：用户能看到的行为、命令、输出、失败提示。
+2. 再看 [设计](design/README.md)：只保留设计原则/边界、core↔backend API、FIFO/流控。
 3. 需要理解 DSH/dsh-tui 为什么这么设计，再看 [研究](research/README.md)。
 4. fake-tui 的本地服务和协议见 [backends/fake-tui/docs](../backends/fake-tui/docs/README.md)。
 
@@ -15,24 +15,24 @@
 ```text
 docs/
 ├─ README.md                 本索引
-├─ requirements/             对外需求
+├─ requirements/             用户可见的最终行为
 │  ├─ window-and-sessions.md
+│  ├─ input-turn-control.md
+│  ├─ interactions.md
 │  ├─ messages-and-output.md
 │  ├─ output-flow.md
 │  ├─ status-footer.md
 │  ├─ tools-and-rendering.md
-│  └─ commands-and-config.md
-├─ design/                   内部设计
-│  ├─ architecture.md
-│  ├─ backend-contract.md
-│  ├─ core.md
-│  ├─ data-structures.md
-│  ├─ output-flow.md
-│  ├─ tool-rendering.md
-│  └─ open-questions.md
+│  ├─ commands-and-config.md
+│  └─ definitions.md
+├─ design/                   核心设计，只有三块
+│  ├─ architecture.md        设计原则/边界
+│  ├─ backend-contract.md    core↔backend API
+│  └─ output-flow.md         FIFO/流控
 └─ research/                 DSH/dsh-tui 行为研究
    ├─ dsh-agent-event-sequence.md
    ├─ dsh-async-events.md
+   ├─ dsh-tui-input-sessions.md
    ├─ dsh-tui-window-prefs.md
    ├─ dsh-output-channels.md
    ├─ dsh-tui-thinking.md
@@ -45,13 +45,21 @@ docs/
 
 | 类型 | 放什么 | 不放什么 |
 |---|---|---|
-| requirements | 用户可见的窗口/输入/输出/命令/配置/底栏行为；输出/状态类可引用 DSH 事件名作为行为依据 | 内部队列、call registry、timer、数据结构、竞态实现 |
-| design | 模块边界、接口、状态、算法、数据结构、错误处理 | 迁移进度、历史方案、研究过程 |
+| requirements | 用户能看到什么、何时看到、失败看到什么；命令、配置、交互、输出格式 | 事件名、timer、call registry、数据结构、算法 |
+| design | 设计原则/进程边界、core↔backend API、FIFO/流控 | 用户可见格式、迁移进度、历史方案 |
 | research | DSH/dsh-tui 的实测行为、代码证据 | dsh-imi 的最终取舍 |
 | AGENTS.md | 当前目录迁移状态、实现 TODO、阻塞问题 | 长期设计说明 |
+
+## 核心约束
+
+- 一个 dsh 进程 = 一个 bot 账号 = 一个前台窗口 = 一个 backend 实例。
+- 一次用户气泡 = 一次 `imi_core_input()` = 一次 dsh-tui 输入框 Enter 提交。
+- 一次 `/esc` = 按一次 Esc 键：审批/问卷 > 中断 turn > 无动作，分层处理。
+- 用户可见行为默认照 dsh-tui；无法映射到 IM 的行为先记录到需求定义记录，不自行发明。
+- 完整块进入 FIFO 不带 footer；footer 只在发送时生成一次。
 
 ## 输出文档
 
 - 对外行为：[完整块与输出顺序](requirements/output-flow.md)、[状态与底栏](requirements/status-footer.md)。
-- 内部实现：[输出状态机、FIFO 与发送链](design/output-flow.md)、[数据结构](design/data-structures.md)。
-- 事件依据：[DSH 单 Agent 事件序列](research/dsh-agent-event-sequence.md)、[DSH 异步消息](research/dsh-async-events.md)。
+- 内部实现：[输出状态机、FIFO 与发送](design/output-flow.md)。
+- 事件依据：[DSH 单 Agent 事件序列](research/dsh-agent-event-sequence.md)、[DSH 异步消息](research/dsh-async-events.md)、[dsh-tui 输入/会话](research/dsh-tui-input-sessions.md)。

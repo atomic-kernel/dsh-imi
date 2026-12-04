@@ -104,13 +104,17 @@ profile（YAML 不同）。
 预期分别收到帮助、`hello`。第一条**非命令**消息会自动创建会话，不需要先 `/new`。
 
 `/sessions`、`/resume <id|序号>`、`/status`、`/model`、`/reasoning`、`/permission`、
-`/goal ...`、`/plan ...` 均可用。换目录用 `/new <路径>`；停任务用 `/stop`。
+`/goal ...`、`/plan ...` 均可用。换目录用 `/new <路径>`；停当前任务/取消审批/问卷用 `/esc`。
+`/new` 在回合运行中会拒绝；`/resume` 在旧 turn 运行时会先中断旧 turn 再切换，不重放历史。
 
 ## 行为
 
 - 私聊 bot、群里显式 `@dshbot` 都会进入同一个窗口；只引用/回复 bot 但不 `@` 不算输入。
-- 启动是新窗口，不自动恢复上一次会话；已有会话用 `/resume`。
+- 启动是新窗口，不自动恢复上一次会话；已有会话用 `/resume`；`/resume` 不重放历史。
 - 输出发给最后一个有效输入所在的群或私聊。
-- 一个窗口同时只有一个活动会话；`/new` / `/resume` 会 dispose 上一个会话。
+- 一个窗口同时只有一个前台活动会话；`/new` 运行中拒绝，`/resume` 运行中先中断旧 turn 再切换。
+- 回合运行中发普通消息是插话；真正进入当前回合时回一条 `[插话] 已进入当前回合`。
+- 审批/问卷等待时进入模态，只接受合法答案和 `/esc`；`/esc` = 按一次 Esc：
+  审批拒绝、问卷首题取消/后续回上一题、running 中断 turn、空闲无动作。
 - 多个 bot 进程共享 `DSH_HOME` 的 sessions/credentials，`/sessions` 会看到所有 bot 的会话。
 - `~/.dsh-imi` 偏好是用户级共享的；bot A 的 `/model` 会影响 bot B 下一次 `/new` 的默认值。

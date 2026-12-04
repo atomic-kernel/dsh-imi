@@ -1,6 +1,9 @@
 # 命令与配置
 
-## 命令
+> 本文只写用户可用的命令、running 时的行为、配置键和偏好语义。
+> 输入分流、插话、`/esc` 见 [输入、插话与 `/esc`](input-turn-control.md)。
+
+## 1. 命令表
 
 ```text
 /help
@@ -8,12 +11,10 @@
 /resume <序号|id>
 /sessions
 /status
-/whoami
 /model [provider/model]
 /reasoning <effort>
 /permission [名称]
-/stop
-/cancel
+/esc
 /goal ...
 /plan ...
 /compact
@@ -21,16 +22,223 @@
 /show-tools <正则> <参数行数>
 /show-tools-result <正则> <结果行数>
 /show-thinking [on/off] <行数>
+/show-compact [on/off]
+/show-subagent-result [on/off]
 ```
 
-- 命令是否创建会话、`/new` 的延迟创建、`/status` 提示、偏好与 cwd 规则见 [window-and-sessions.md](window-and-sessions.md)。
-- `/goal`、`/plan`、`/compact` 需要活动会话，透传给宿主命令。
-- `/stop` 只停当前任务；`/cancel` 只取消当前审批/问卷。
-- `/output-interval`：`0` 每个完整块立即发送；`>0` 按间隔合并 FIFO，合并后只留一个 footer；用户消息、`turn/start`、idle 有特殊 flush；运行中切到 0 会立即 flush 当前 FIFO，切到 >0 重新计时。见 [output-flow](output-flow.md)。
-- `/show-*`：`-1` 表示不限制；实时生效；见 [tools-and-rendering](tools-and-rendering.md)。
-- 实时命令的回复直接走发送链，不进入 OutputFifo，不等待 A 的 0.5s 窗口。
+- `/stop`、`/cancel`、`/whoami` 已删除。
+- 一次用户气泡最多执行一条命令或一个 skill；命令/skill 不产生 agent user message。
+- 命令/skill 名语法：`/` + 小写字母开头、可含小写字母/数字/`_`/`-`，后面必须是空白或结束。
+- 斜杠输入先查 skills，再查核心命令；命中即执行。都未命中时按普通文本处理：
+  running 时是插话，空闲时是 followup。
+- 前导空白后的 `/status` 不是命令；引用/正文以 `>` 开头也不是命令。
+- 等待审批/问卷时，除 `/esc` 外的命令/skill 无效，不执行，也不当普通消息。
+- 无参数命令（`/help`、`/sessions`、`/status`、`/esc`、`/compact`）忽略多余参数；
+  带参数命令按各自规则解析。
 
-## profile 与 backend 选择
+## 2. running gate
+
+| 命令 | agent 运行中 | 说明 |
+|---|---|---|
+| `/help` | 允许 | 实时输出 |
+| `/new` | **拒绝** | 不停止旧 turn；先 `/esc` |
+| `/resume` | 允许，先中断旧 turn | 失败保留当前会话 |
+| `/sessions` | 允许 | 实时输出 |
+| `/status` | 允许 | 实时输出 |
+| `/model` | **拒绝** | 运行中不切换模型 |
+| `/reasoning` | 允许 | 下一步生效 |
+| `/permission` | 允许 | 立即生效 |
+| `/esc` | 允许 | 分层中断，见 input-turn-control |
+| `/goal` | 按宿主命令 | 无会话时提示先发普通消息 |
+| `/plan` | 按宿主命令 | 无会话时提示先发普通消息 |
+| `/compact` | **拒绝** | 运行中不压缩 |
+| `/output-interval` | 允许 | 实时命令；切换模式可能立即发送 |
+| `/show-*` | 允许 | 影响之后渲染的内容 |
+| `/show-compact` | 允许 | 控制压缩摘要详情；窗口级 |
+| `/show-subagent-result` | 允许 | 控制子 agent 结论通知；窗口级 |
+| 未注册 `/xxx` | 先找 skill；找不到按普通消息 | 不报“未知命令” |
+
+- 命令/skill 优先于插话；被拒绝时回错误，不退化成插话。
+- 等待审批/问卷时，只有 `/esc` 有效；上表不适用。
+
+## 3. 各命令
+
+### `/help`
+
+- 输出固定格式：
+
+```text
+可用命令：
+/help — 显示帮助
+/new [路径] — 准备新会话
+/resume <序号|id> — 恢复会话
+/sessions — 列出最近会话
+/status — 显示窗口和会话状态
+/model [provider/model] — 查看/切换模型
+/reasoning <effort> — 设置推理强度
+/permission [名称] — 查看/切换权限
+/esc — 中断/取消当前交互或回合
+/goal ... — 透传宿主 goal 命令
+/plan ... — 透传宿主 plan 命令
+/compact — 压缩上下文
+/output-interval <秒> — 设置输出聚合间隔
+/show-tools <正则> <行数> — 工具调用过滤/命令行行数
+/show-tools-result <正则> <行数> — 工具结果过滤/行数
+/show-thinking [on/off] <行数> — 思考显示/行数
+/show-compact [on/off] — 压缩摘要详情
+/show-subagent-result [on/off] — 子 agent 结论显示
+```
+
+- 帮助内容按实时命令发送，带 footer；不做额外装饰。
+
+### skills
+
+- `/xxx` 命中已注册 skill 时，执行 skill；`/xxx` 后面的文本作为 skill 参数。
+- skill 的列表/可用性由 DSH 宿主提供；dsh-imi 不维护第二份 skill 配置。
+- skill 成功输出按实时命令气泡显示，带 footer；失败回 `skill 执行失败：<原因>`。
+- skill 执行期间仍可 `/esc` 中断当前 turn；等待审批/问卷时 skill 不生效。
+
+### `/new [路径]`
+
+- 运行中回 `当前回合运行中，先 /esc 中断后再 /new。`
+- 路径不存在回 `目录不存在：<路径>`。
+- 成功回 `已准备新会话，下一条非命令消息将在 <cwd> 新建。`
+- 详见 [窗口与会话](window-and-sessions.md)。
+
+### `/resume <序号|id>`
+
+- 无参数回 `用法：/resume <序号|id>；用 /sessions 查看列表。`
+- 成功回 `已恢复会话 <id>。`
+- 找不到回 `没有找到会话：<参数>。`
+- 被占用回 `会话正被其他窗口或进程使用：<id>。`
+- 其它失败回 `恢复会话失败：<原因>。`；如果旧 turn 刚被中断，后面追加
+  `当前回合已中断。`
+- 运行中先中断旧 turn；不重放历史；详见 [窗口与会话](window-and-sessions.md)。
+
+### `/sessions`
+
+- 最近 10 个，最近使用在前；`*` 标记当前会话。
+- 格式：`* 1. <完整 session id> · <cwd>`；无会话回 `没有可恢复的会话。`
+- 不显示标题/时间/token；详见 [窗口与会话](window-and-sessions.md)。
+
+### `/status`
+
+无会话：
+
+```text
+session: none
+next: 下一条非命令消息将在 <cwd> 新建会话。
+```
+
+有会话：
+
+```text
+session: <id>
+cwd: <cwd>
+model: <provider>/<model>
+effort: <effort>
+permission: <preset>
+status: running|idle
+ctx: 13k/64k (20%)
+```
+
+- 缺失值 `--`；`ctx` 与底栏同一口径（`k` + 整数百分比），算不出来显示 `ctx: --/-- (--%)`。
+- 不显示 bot 身份、backend、token 明细。
+
+### `/model [provider/model]`
+
+- 运行中回 `模型切换仅在空闲时可用。`
+- 无参数回 `model: <provider>/<model>`。
+- 参数必须是 `provider/model`；按第一个 `/` 拆分，provider 和 model 都不能为空。
+  model 本身可含 `/`。
+- 缺少 `/` 回 `用法：/model <provider>/<model>`。
+- 成功回 `model: <provider>/<model>`；失败回 `模型切换失败：<原因>`。
+- 成功后更新窗口和共享偏好；有活动会话（空闲）时应用。
+
+### `/reasoning <effort>`
+
+- 运行中允许；对下一步生效，已准备的步骤不受影响。
+- 无参数回 `effort: <当前值>`。
+- 参数原样交给宿主校验；成功回 `effort: <值>`；失败回 `effort 无效：<值>`。
+- 成功后更新窗口和共享偏好。
+
+### `/permission [名称]`
+
+- 运行中允许；立即生效。
+- 无参数回 `permission: <当前值>`。
+- 参数原样交给宿主校验；成功回 `permission: <值>`；失败回 `permission 无效：<值>`。
+- 成功后更新窗口和共享偏好。
+
+### `/esc`
+
+- 一次 `/esc` = 按一次 Esc 键，分层处理。
+- 审批中 = 拒绝；问卷中 = 首题取消整批、后续题回上一题；running = 中断当前 turn；
+  空闲 = 无动作。
+- 详见 [输入、插话与 `/esc`](input-turn-control.md)。
+
+### `/goal ...`、`/plan ...`、`/compact`
+
+- 无会话统一回 `请先发一条普通消息创建会话。`
+- `/compact` 运行中回 `当前回合运行中，先 /esc 中断后再 /compact。`
+- `/goal`、`/plan` 的 running 行为按宿主命令。
+- 成功/失败输出原样显示宿主结果；没有输出时：
+  - `/compact` 回 `上下文已压缩。`
+  - `/goal`、`/plan` 不额外发气泡。
+
+### `/output-interval <秒>`
+
+- 参数必须是非负数字；否则回 `用法：/output-interval <秒>`。
+- 成功回 `输出间隔：<秒>s`。
+- `0`：每个完整块立即发送；`>0`：按间隔合并。
+- 运行中切换：切到 0 立即发送当前待聚合内容；切到 >0 重新计时。
+- 切到 0 会清掉“用户消息后的立即发送”标记；普通实时命令不消耗它。
+- 只影响当前窗口，不持久化。
+
+### `/show-tools`、`/show-tools-result`、`/show-thinking`
+
+- `/show-tools <正则> <行数>`：工具调用过滤；行数只对 bash 命令行生效。
+  - 默认 `.*`、1 行。
+  - 无参数：显示当前设置，例如 `工具调用过滤：/.*/，命令行最多 1 行。`
+  - 成功回 `工具调用过滤：/<正则>/，命令行最多 <n> 行。`
+- `/show-tools-result <正则> <行数>`：结果过滤/行数。
+  - 默认 `.*`、20 行。
+  - 无参数：显示当前设置，例如 `工具结果过滤：/.*/，最多 20 行。`
+  - 成功回 `工具结果过滤：/<正则>/，最多 <n> 行。`
+- `/show-thinking [on/off] <行数>`：
+  - 默认 `on`、20 行。
+  - 无参数：显示当前状态，例如 `思考：on，最多 20 行。`
+  - 带参数必须是 `<on|off> <n>`；成功回 `思考：<on|off>，最多 <n> 行。`
+  - 参数不完整时回用法错误，保持旧设置。
+- 行数 `-1` = 不限制；`0` = 只显示头部，不显示内容。
+- 正则按 JS 正则语法，区分大小写；语法是“最后一个空格前是正则，最后一段是整数”。
+  没有整数或正则非法时回对应命令的用法（如 `用法：/show-tools <正则> <行数>`），
+  保持旧设置。
+- 只影响之后渲染的内容，不重写已发送气泡；不持久化。
+- 详见 [工具与渲染](tools-and-rendering.md)。
+
+### `/show-compact [on/off]`
+
+- 控制是否显示上下文压缩后的摘要详情；默认 `off`。
+- 无参数：回当前值，例如 `压缩摘要：off`。
+- `on`/`off` 成功回 `压缩摘要：on` / `压缩摘要：off`。
+- `on`：之后每次压缩，显示一条 `[压缩摘要]` + 摘要全文；`off`：不显示摘要详情。
+- 参数不是 `on`/`off` 时回 `用法：/show-compact <on|off>`，保持旧设置。
+- 不改变 `/compact` 本身的 `上下文已压缩。` 回执。
+- 只影响当前窗口，不持久化。
+
+### `/show-subagent-result [on/off]`
+
+- 控制是否显示子 agent 向主 agent 返回的结论；默认 `on`。
+- 无参数：回当前值，例如 `子 agent 结论：on`。
+- `on`/`off` 成功回 `子 agent 结论：on` / `子 agent 结论：off`。
+- `on`：显示 `[子 agent]` + 结论（沿用异步通知格式，最多 20 行）；
+  `off`：不显示 `subagent-settled` 通知。
+- 参数不是 `on`/`off` 时回 `用法：/show-subagent-result <on|off>`，保持旧设置。
+- 主 agent 向子 agent 发送消息、子 agent 工具调用属于 tool/call，不受本开关影响；
+  子 agent 工具的 result 仍按工具规则显示。
+- 只影响当前窗口，不持久化。
+
+## 4. profile 与 backend 选择
 
 ```sh
 dsh plugin add <profile-name> <dsh-imi源码目录>
@@ -38,7 +246,7 @@ dsh plugin add <profile-name> <dsh-imi源码目录>
 
 - 每次创建的是完整、内容相同的 profile。
 - 之后只在各自 `cordis.patch.yml` 里写 `backend: <短名>` 和后端配置。
-- `backend` 是短名，不是包名。
+- `backend` 是短名，不是包名；决定实例化哪个 backend。
 - backend 专用配置和通用配置在同一个 `config` 下扁平排列。
 - 同一 profile 可以用环境变量跑多个 bot 进程；不同 backend 用不同 profile。
 
@@ -49,13 +257,11 @@ dsh plugin add <profile-name> <dsh-imi源码目录>
   name: dsh-imi
   config:
     backend: fake-tui
-    # fake-tui 后端独有配置
     server: 127.0.0.1:7474
     usernameEnv: DSH_IMI_USERNAME
     passwordEnv: DSH_IMI_PASSWORD
     allowedUsers: []
     outboundQuote: none
-    # 通用配置
     provider: deepseek-official
     model: deepseek-chat
     reasoningEffort: high
@@ -66,23 +272,49 @@ dsh plugin add <profile-name> <dsh-imi源码目录>
     interactionTimeoutMs: 300000
 ```
 
-## 配置键
+## 5. 配置键与默认值
 
-| 键 | 归属 | 说明 |
+| 键 | 默认 | 说明 |
 |---|---|---|
-| `backend` | core | backend 短名；决定实例化哪个实现 |
-| `server` | backend | fake-tui：聊天服务地址 |
-| `usernameEnv` | backend | bot 用户名环境变量名 |
-| `passwordEnv` | backend | bot 密码环境变量名 |
-| `allowedUsers` | backend | 允许驱动 bot 的用户名；空 = 不限制 |
-| `outboundQuote` | backend | `none` / `last-input` |
-| `provider` / `model` / `reasoningEffort` | core fallback | 偏好缺失时的默认路由 |
-| `permissionPreset` | core fallback | 偏好缺失时的默认权限 |
-| `toolSettleDelayMs` | core | A/B 吸收窗口，默认 500ms；`0` 表示不等待 |
-| `toolArgMaxChars` | core | 工具参数/命令行截断，默认 100 |
-| `outputIntervalSec` | core | 默认 0；0 立即，>0 聚合 flush |
-| `interactionTimeoutMs` | core | 审批/问卷等待上限 |
+| `backend` | 必填 | backend 短名；缺失/未知时插件加载失败 |
+| `server` | 必填（fake-tui） | fake-tui 聊天服务地址 |
+| `usernameEnv` | `DSH_IMI_USERNAME` | bot 用户名环境变量名 |
+| `passwordEnv` | `DSH_IMI_PASSWORD` | bot 密码环境变量名 |
+| `allowedUsers` | `[]` | 空 = 不限制；否则按用户名白名单 |
+| `outboundQuote` | `none` | `none` / `last-input` |
+| `provider` / `model` | DSH 默认 | 偏好缺失时的默认路由 |
+| `reasoningEffort` | DSH 默认 | 偏好缺失时的默认推理强度 |
+| `permissionPreset` | DSH 默认 | 偏好缺失时的默认权限 |
+| `toolSettleDelayMs` | `500` | 工具合并窗口；`0` = 不等待；必须 >= 0 |
+| `toolArgMaxChars` | `100` | 工具参数/命令行截断；必须 >= 1 |
+| `outputIntervalSec` | `0` | 0 立即；>0 聚合；必须 >= 0 |
+| `interactionTimeoutMs` | `300000` | 审批/问卷等待上限；必须 > 0 |
 
-- 共享偏好文件：`~/.dsh-imi/model.json`、`effort.json`、`permission.json`。
-- 偏好优先级：共享偏好 > profile 配置 > DSH 默认。
+- 未知键忽略；不打印警告。
+- 数值越界/类型错误时插件加载失败，错误信息带键名。
+- backend 只读自己关心的键；core 忽略不认识的键。
+- `/output-interval`、`/show-*` 只影响当前窗口，不持久化。
+- 共享偏好只持久化 model/effort/permission，不持久化 cwd、output-interval、show 配置。
+
+## 6. 共享偏好
+
+```text
+~/.dsh-imi/model.json        { provider, model }
+~/.dsh-imi/effort.json       { reasoningEffort }
+~/.dsh-imi/permission.json   { permissionPreset }
+```
+
+- 用户级共享；多个 bot 进程只共享“下一次新会话的默认值”，不覆盖另一个进程的活动会话。
+- 优先级：共享偏好 > profile 配置 > DSH 默认。
+- `/model`、`/reasoning`、`/permission` 写偏好 + 窗口；有活动会话时按 running gate 应用。
+- `/new` 重新读偏好；`/resume` 会话覆盖显示但不回写偏好。
+- cwd 不落偏好。
+- 偏好文件不写密码、session id、cwd。
+- 偏好文件原子写入；损坏/缺字段时回退，不阻塞启动。
 - 机器人密码只从环境变量读取，不写日志、不写偏好、不写窗口状态。
+
+## 7. 错误与文案
+
+- 命令参数错误、无会话、运行中拒绝、恢复失败、找不到会话等都要回一条实时错误。
+- 除本文给出的固定文案外，不增加额外提示。
+- 命令错误不创建会话、不修改偏好。

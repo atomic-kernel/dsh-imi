@@ -1,37 +1,38 @@
 # 工具与渲染
 
-## 总则
+> 本文只写用户最终看到的工具文本。工具何时单独成泡、何时并入助手气泡见
+> [完整块与输出顺序](output-flow.md)。
 
-- 所有工具调用和结果都要显示；查不到 `callId` 的孤立 result 除外（只记 warning，不发气泡）。
-- 仅 bash、read、write、edit、问卷、子 agent 工具做专门格式；其他工具用通用格式。
-- `tool/call` 是调用展示来源；`assistant/message` 的 tool-call block 只用于预登记 callId/name/args。
-- A 的 0.5s 窗口内，call 及其结果会并入 A；窗口外的 call 各自成为独立块 B；已关闭块的结果成为 C。见 [完整块与输出顺序](output-flow.md)。
-- 参数默认截断前 100 字符（YAML 可配）；输出按行数限制。
-- 结果行数由 `/show-tools-result` 控制；参数行数由 `/show-tools` 控制。
+## 1. 总则
 
-## bash
+- 所有工具调用和结果默认都要显示；`/show-tools*` 过滤见第 8 节。
+  查不到对应调用的孤立结果只记警告，不发气泡。
+- 仅 bash、read、write、edit 做专门格式；其它工具用通用 fallback。
+- 工具调用先显示调用信息；结果到达后显示结果。
+- 已经发出的气泡不原地更新：结果晚到就单独发结果气泡。
+- 参数默认压空白并截断 `toolArgMaxChars`（默认 100）。
+- 结果默认最多 20 行；由 `/show-tools-result` 控制；`-1` 不限制，`0` 只显示头部。
+- 截断标记：行截断追加一行 `…`；单行超过 1000 字符截断并追加 `…`。
+- 输出纯文本，不做 ANSI 颜色；diff 保留 `+/-` 前缀（如果结果文本里有）。
+- 不显示工具时长；不做 stdout/stderr 拆分；不做结构化 diff 渲染。
+
+## 2. bash
 
 ```text
-[bash] (命令第一行，默认截断 100 字符
-命令第二行，默认截断 100 字符
-命令第三行)
+[bash] (命令行 1
+命令行 2)
 <输出>
 ```
 
-- 命令行的行数由 `/show-tools <regex> <行数>` 控制；`-1` 不限制；只对 bash 生效。
-- 输出：
-  - 没有 stdout/stderr：`（无输出）`
-  - 有 stdout、无 stderr：stdout
-  - 有 stderr：stdout + `[stderr]` + stderr
-- 最终状态行只在需要时显示：
-  - `[exit code: N]`（非 0）
-  - `[still running after xxxxms; moved to background job bash-xxxxx]`
-  - `[killed by signal: SIGXXX]`
-- 最终状态行不计入结果行数。
-- bash 结果行数按 `ceil(limit/2)` 分给 stdout 和 stderr；`limit=0` 时只显示最终状态行，并显示 `[exit code: 0]`。
-- A 窗口内返回的 bash 结果并入 A；未吸收的 call 走 B；B 窗口外返回的结果走 C。
+- 命令行来自调用参数；默认显示 1 行，每行截断 `toolArgMaxChars`。
+- 显示行数由 `/show-tools` 控制；`-1` 不限制，`0` 只显示 `[bash]`。
+- 输出直接使用工具结果文本；**不解析、不拆分 stdout/stderr**，也不额外生成
+  `[exit code]` / 后台 / signal 行（宿主文本里有什么就显示什么）。
+- 没有输出文本时显示 `（无输出）`。
+- 结果行数由 `/show-tools-result` 控制；超出时保留前 N 行并追加 `…`。
+- 结果行数 `0` 时只显示头部。
 
-## read / write / edit
+## 3. read / write / edit
 
 ```text
 [read] 文件名
@@ -40,45 +41,130 @@
 
 ```text
 [write] 文件名
-<写入内容>
+<结果文本>
 ```
 
 ```text
 [edit] 文件名
-<修改内容/diff>
+<结果文本>
 ```
 
-- 文件名优先取工具结果的结构化路径，缺失时回退到参数路径。
-- 内容行数由 `/show-tools-result` 控制。
-- read/write/edit 优先使用工具结果的结构化信息（行号、写入内容、diff）；缺失时回退到结果正文。
+- 文件名优先取结果里的路径，缺失时取参数路径；都没有时省略文件名。
+- read 显示结果文本；空结果 `（无输出）`。不额外添加行号（宿主文本已有行号就保留）。
+- write/edit 只显示结果文本；write 空结果 `（已写入）`，edit 空结果 `（已修改）`。
+- 不做专门 diff 渲染；结果文本里有 diff 就原样显示。
+- 结果行数由 `/show-tools-result` 控制。
 
-## 通用工具
+## 4. 通用工具
 
 ```text
-[工具名] (raw 结构化参数)
+[工具名] (raw 参数)
 <工具输出>
 ```
 
-- 参数默认压空白并截断 100 字符；空参数省略括号。
-- 输出取 `tool/result` 的 text block；空输出只显示头部。
-- 错误显示 `[工具失败]` 和 `error.name: code — detail`。
+- 参数压空白、截断 `toolArgMaxChars`；空参数省略括号。
+- 输出取工具结果文本；空输出只显示头部。
+- 错误：
+
+```text
+[工具失败] 工具名(raw 参数)
+<错误文本>
+```
+
+- 错误文本优先用 `name: code — detail` 拼装；字段缺失时用结果文本；
+  结果文本也为空时用 `（未知错误）`。
 - 超时/取消没有独立状态，按错误文本显示。
+- 不显示时长。
 
-## 问卷与子 agent
+## 5. 独立工具结果
 
-- 问卷工具特殊处理；具体展示格式由实现定稿。
-- 子 agent 自身输出屏蔽；主 agent 与子 agent 的交互（list、wait、发消息、收结果）要显示。
-- 具体工具名和格式由实现映射；不要把子 agent 内部 transcript 全部搬进主窗口。
+调用气泡已经发出、或没有可接收的调用气泡时：
 
-## 显示控制命令
+```text
+[工具结果] 工具名
+<结果文本>
+```
+
+- 错误时用 `[工具失败] 工具名`。
+- 不重复参数/调用头；工具名取调用记录，缺失时用 `工具`。
+- 空结果 `（无输出）`；错误文本按第 4 节。
+- 查不到调用记录的孤立结果不发气泡，只记警告。
+
+## 6. 尝试
+
+模型失败/中止/重试时有可见内容：
+
+```text
+[尝试]
+<思考/正文>
+```
+
+- 顺序：思考在前，正文在后；没有内容不发。
+- 不加失败/中止标记；不合并同一 step 的多次尝试；每次一条。
+- 思考显示由 `/show-thinking` 控制；正文不额外截断（交给 backend 分段）。
+- 在聚合模式下作为普通完整块参与合并；不单独改变 idle 规则。
+
+## 7. 思考
+
+```text
+[思考] · 12s
+<思考文本>
+```
+
+- 同一助手消息的多个思考块按顺序用换行连接。
+- 思考时长取整数秒；>= 1s 时显示在 `[思考]` 后（` · 12s`），无法计算时省略。
+- 同一消息有多个思考段时，时长按整段合并后的时长显示。
+- `/show-thinking` 控制是否显示和显示行数；默认 on、20 行。
+- 超出保留前 N 行并追加 `…`；`-1` 不限制；`0` 只显示 `[思考]`。
+- 关闭思考后，只有思考、没有正文/工具的助手消息不发气泡。
+- 思考是助手气泡的一部分，不单独出 footer。
+
+## 8. 异步通知
+
+展示下面六类来源，其它来源忽略：
+
+| source | 标签 |
+|---|---|
+| `tool-jobs` | `[任务]` |
+| `subagent-settled` | `[子 agent]` |
+| `agent-message` | `[agent]` |
+| `team-message` | `[team]` |
+| `webhook` | `[webhook]` |
+| `schedule` | `[schedule]` |
+
+- 格式：`[标签]\n<消息文本>`。
+- 消息文本最多 20 行，超出追加 `…`。
+- `subagent-settled` 受 `/show-subagent-result` 控制；off 时整条不显示。
+- 不做 `tool-jobs` / `subagent-settled` 去重；不做其它来源扩展。
+- 空消息不发；不进聚合队列；不带 footer；可以出现在任意位置。
+
+## 9. 显示控制命令
 
 ```text
 /show-tools <正则> <参数行数>
 /show-tools-result <正则> <结果行数>
 /show-thinking [on/off] <行数>
+/show-compact [on/off]
+/show-subagent-result [on/off]
 ```
 
-- `/show-tools`：过滤显示哪些工具；参数行数只对 bash 多行命令生效；`-1` 不限制。
-- `/show-tools-result`：过滤哪些工具显示结果；结果行数限制；`-1` 不限制。
-- `/show-thinking`：控制是否显示思考；行数限制；`-1` 不限制。
-- 默认值、过滤叠加/持久化语义在实现前统一确认。
+- 默认：`/show-tools` = `.*` + 1 行；`/show-tools-result` = `.*` + 20 行；
+  `/show-thinking` = on + 20 行。
+- 正则按 JS 语法，区分大小写，匹配工具名。
+- 最后一次设置覆盖前一次；只影响之后渲染的内容，不重写历史气泡。
+- 不持久化；重启/新窗口恢复默认。
+- 非法正则或参数错误回错误，保持旧设置。
+- `/show-tools` 只过滤调用气泡；`/show-tools-result` 只过滤结果气泡；两者互不覆盖。
+- `/show-subagent-result [on/off]`：控制 `[子 agent]` 结论通知，默认 on；主 agent 发给子 agent
+  的消息/子 agent 工具调用属于 tool/call，不受此开关影响。
+- `/show-compact [on/off]`：控制 `[压缩摘要]` 详细内容；默认 off。
+- 不提供“只看进度”的开关。
+
+## 10. 不变量
+
+1. 所有工具调用和结果默认显示，孤立结果除外。
+2. 已经发出的气泡不修改；晚到结果单独成泡。
+3. bash 不拆分 stdout/stderr，不解析 exit code。
+4. 工具参数/结果的行数/截断可配置；默认 100 字符 / 20 行。
+5. 问卷不重复普通工具卡；子 agent 内部 transcript 不搬进主窗口。
+6. 过滤只影响之后渲染的内容，不重写历史气泡。
