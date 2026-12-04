@@ -2,6 +2,7 @@
 
 > 适用范围：本机 `@deepseek-ai/dsh@0.2.2-rc.5`，标准 `dsh-base` / `dsh-agent-loop` / `dsh-jobs` / `dsh-tool-jobs`。
 > 本文只记录 DSH 行为事实；dsh-imi 的取舍写在 `docs/design/output-flow.md`。
+> 核心 turn/step/tool 文法见 [事件序列](dsh-agent-event-sequence.md)；本文只讨论文法外的异步 job/subagent/inbox。
 
 ## 1. 结论
 

@@ -7,6 +7,11 @@
 
 - `tool/call`：name、arguments（JSON 字符串）、callId、turn/step；这是工具调用的展示来源。
 - `tool/result`：message.content 的 text block、`isError`、`error`、`meta`。
+- `tool/result.meta` 是工具通过 `presentationMeta` 持久化的结构化 payload；渲染优先用它，缺失时回退到 text/args：
+  - `read`：`path`、`offset`、`lines[{ number, text }]`；可能带 `totalLines`/`lang`。
+  - `write`：`operation`、`path`、`diffs[{ path, oldText, newText }]`。
+  - `edit`：`path`、`diffs[{ path, oldText, newText }]`。
+  - `bash`：只有 `cwd`；**没有结构化 stdout/stderr**。
 - `assistant/message` 的 tool-call block 只用于预登记 `callId → name/args`，不直接渲染。
 - `tool/result` 不带工具名，用 callId 回查。
 - 参数默认压空白并截断 `toolArgMaxChars`（默认 100）。
@@ -36,7 +41,11 @@
 - 结果行数 `L`：stdout/stderr 各 `ceil(L/2)` 行；`L=0` 时只显示最终状态行，并显示 `[exit code: 0]`。
 - 结果行数 `-1` 不限制。
 
-**实现风险**：DSH bash 结果是否保留 stdout/stderr 分离尚未完全确认；如果只有合并文本，`[stderr]` 段需要降级或从原始输出解析。见 [open-questions.md](open-questions.md)。
+**已知限制**：bash 的 durable `meta` 只有 `cwd`，没有结构化 stdout/stderr；模型可见 text 已经是 `stdout + [stderr] + exit markers` 的合并文本。渲染器只能：
+- 保留原文本中的 `[stderr]` 段；或
+- 在需要按 stdout/stderr 分行数时，按 `\n[stderr]\n` marker 启发式拆分；无法可靠拆分时退化为合并输出。
+
+拆分策略仍是未决项，见 [open-questions.md](open-questions.md)。
 
 ### read / write / edit
 
@@ -55,10 +64,12 @@
 <修改内容/diff>
 ```
 
-- 文件名取 `file_path`。
-- read 显示读取正文；write 显示写入内容；edit 显示 old/new diff。
-- 结果行数由 `/show-tools-result` 控制。
-- 是否保留 DSH 的行号/前缀，按最小实现决定。
+- 文件名优先取 `meta.path`，缺失时回退到参数 `file_path`。
+- `read`：优先用 `meta.lines` 的 `number/text` 渲染；缺失时回退到 result text 正文。
+- `write`：优先用 `meta.diffs[].newText` 渲染新增内容；缺失时回退到 result text。
+- `edit`：优先用 `meta.diffs[].oldText/newText` 渲染 old/new diff；缺失时回退到 result text。
+- 结果行数由 `/show-tools-result` 控制；是否保留行号按具体格式定。
+- `meta` 是持久化的 presentation payload；回放和实时路径使用同一份数据。
 
 ### 问卷
 

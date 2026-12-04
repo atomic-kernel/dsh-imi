@@ -118,9 +118,11 @@ dsh-tui 的 `/trace` 口径是 step 级：
 ttft = firstStreamRecordTime - step/start.time
 ```
 
-- dsh-tui 用首条 record（通常 `block-start`）；DSH 官方 sessionStats 用首个非空 delta。
-- dsh-imi 用 `step/start` 作 t0，首个 token 型 record 作 t1。
-- 只在 step 结算后可精确计算；失败 attempt 用 `assistant/attempt.stream`。
+- **dsh-imi 按 dsh-tui**：t1 取该 step 的首条 stream record，通常是 `block-start`，不是首个 token。
+- DSH 官方 sessionStats 用首个非空 delta；dsh-imi 不采用这个口径。
+- `step/start` 是 t0；失败 attempt 用 `assistant/attempt.stream`。
+- 只在 step 结算后可精确计算。
+- 重试的等待会算进 ttft：从 `step/start` 到最终成功 attempt 的首条 stream record。
 
 ## 7. ctx
 
@@ -150,7 +152,7 @@ percent = min(999, used / window * 100)
 | 指标 | 来源 |
 |---|---|
 | tps | `assistant/message.data.usage.outputTokens` + stream 时间 |
-| ttft | `step/start.event.time` + stream 首个 token record 时间 |
+| ttft | `step/start.event.time` + stream 首条 record 时间（通常 `block-start`） |
 | ctx used | `sessionProjections.contextPressure` 或 usage |
 | ctx window | `request/context.data.contextWindow` |
 | status | `agent/status` + 主 agent 过滤 |
@@ -160,7 +162,7 @@ percent = min(999, used / window * 100)
 - 只用 assistant/message 时，拿不到流式过程中的实时 tps/ttft；只在结算后计算。
 - 失败/中止 attempt 需要 `assistant/attempt` 才能算 ttft/半截内容。
 - 压缩后的真实占用依赖投影；只靠 usage 会虚高到下一次请求。
-- 重试的等待会算进 ttft（从 step/start 到最终成功 attempt 的首 token）。
+- 重试的等待会算进 ttft（从 step/start 到最终成功 attempt 的首条 stream record）。
 - 异步 N 不参与指标；它没有 footer。
 - 异步 N 可能让 D 不再是全局最后一条；D 只保证本轮 turn 输出最后。
 

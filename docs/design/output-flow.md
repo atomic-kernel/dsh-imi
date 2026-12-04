@@ -38,11 +38,11 @@ A = {
 
 B = {
   kind: 'tool', callId, name, argsRaw, callTime,
-  resultText, resultTime, isError,
+  resultText, resultTime, isError, meta?,
   deadline, timer, closed,
 }
 
-C = { kind: 'result', callId, name?, argsRaw?, resultText, resultTime, isError, closed: false }
+C = { kind: 'result', callId, name?, argsRaw?, resultText, resultTime, isError, meta?, closed: false }
 
 E = { kind: 'attempt', turn, step, reasoningText, text, closed: false }
 

@@ -3,7 +3,7 @@
 > 研究记录，基于 DSH 0.2.2-rc.5 / dsh-tui 0.20.2。路径缩写见 [README](README.md)。
 > 本文只描述 DSH/dsh-tui 的行为，不是 dsh-imi 的设计；最终设计见 [design](../design/README.md)。
 
-### 1.1 三层状态
+## 1. 三层状态
 
 dsh-tui 没有持久化的“窗口设置对象”，实际分三层：
 
@@ -20,7 +20,7 @@ dsh-tui 没有持久化的“窗口设置对象”，实际分三层：
 - 窗口 A 改 model：改 A 的会话 + 共享偏好；窗口 B 的 live 会话不变，只在下一次新建会话时读到 A 的最后选择。
 - 所以“共享偏好”只会串新会话的默认值，不会覆盖另一个窗口正在跑的会话。
 
-### 1.2 普通启动、resume 和空会话
+## 2. 普通启动、resume 和空会话
 
 - 普通启动 = 新进程 + 新会话；不自动 resume 上一次会话。
 - 只有显式 `--resume` 才恢复；裸 `--resume` 读 `~/.dsh-tui/resume.txt`。
@@ -37,7 +37,7 @@ dsh-tui 没有持久化的“窗口设置对象”，实际分三层：
 
 证据：`DSH/node_modules/@deepseek-ai/dsh-session-persistence-jsonl/src/index.ts:353-380`、`TUI/lib/types/dsh-adapter/fresh-agent.js:169-245`、`TUI/lib/types/sessions/workspaceCounts.js:3-15`。
 
-### 1.3 `/new`、`/resume`、换目录、默认 cwd
+## 3. `/new`、`/resume`、换目录、默认 cwd
 
 - **`/resume`：会话覆盖窗口/偏好。** model 取会话最后 `request/header`，cwd 取 `session.header.cwd`，effort/permission 取会话事件；偏好只 seed 没有记录的会话。
 - **`/new`：继承窗口偏好。** model/effort/permission 从 `~/.dsh-tui` 读，cwd 用当前 `state.cwd`。
@@ -48,7 +48,7 @@ dsh-tui 没有持久化的“窗口设置对象”，实际分三层：
 
 证据：`TUI/lib/types/dsh-adapter/channel/session-resume.js:86-95,138`、`TUI/lib/types/utils/workspaceRoot.js:23-41`、`TUI/lib/types/dsh-adapter/channel/workspace-actions.js:50-70`。
 
-### 1.4 多窗口、profile、DSH_HOME
+## 4. 多窗口、profile、DSH_HOME
 
 - 一个终端进程 = 一个窗口；多窗口 = 多进程。
 - dsh-tui 固定使用一份 `dsh-tui` profile，没有 per-window profile。

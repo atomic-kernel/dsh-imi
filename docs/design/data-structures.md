@@ -52,14 +52,14 @@ AssistantBlock A = {
 ToolBlock B = {
   kind: 'tool',
   callId, name, argsRaw, callTime,
-  resultText, resultTime, isError,
+  resultText, resultTime, isError, meta?,
   deadline, timer, closed,
 }
 
 ResultBlock C = {
   kind: 'result',
   callId, name?, argsRaw?,
-  resultText, resultTime, isError,
+  resultText, resultTime, isError, meta?,
   closed: false,
 }
 
@@ -85,7 +85,7 @@ ToolSegment = {
   kind: 'call' | 'result',
   callId,
   name?, argsRaw?,
-  resultText?, resultTime?, isError?,
+  resultText?, resultTime?, isError?, meta?,
 }
 ```
 
@@ -161,7 +161,8 @@ MetricsSnapshot = {
   ctxUsed, ctxWindow, ctxPercent,
   tps, ttft,
   lastStep, lastTurn,
-  firstTokenTime, lastTokenTime, settlementTime,
+  firstStreamRecordTime,   // ttft: 首条 record（通常 block-start）
+  firstTokenTime, lastTokenTime, settlementTime,  // tps 用首 token
 }
 ```
 

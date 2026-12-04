@@ -2,8 +2,9 @@
 
 > 研究记录，基于 DSH 0.2.2-rc.5 / dsh-tui 0.20.2。路径缩写见 [README](README.md)。
 > 本文只描述 DSH/dsh-tui 的行为，不是 dsh-imi 的设计；最终设计见 [design](../design/README.md)。
+> 核心文法、turn/step/tool 配对见 [事件序列](dsh-agent-event-sequence.md)；本文重点讲 durable 与 live 两条通道及信息差。
 
-### 2.1 durable `session/event`
+## 1. durable `session/event`
 
 与 assistant 输出直接相关的 durable 事件：
 
@@ -22,7 +23,7 @@
 
 证据：`DSH/node_modules/@deepseek-ai/dsh-session/lib/types/types.d.ts:338-355`、`DSH/node_modules/@deepseek-ai/dsh-agent-loop/lib/index.js:903-975`。
 
-### 2.2 live `agent/assistant-stream`
+## 2. live `agent/assistant-stream`
 
 逐 token 的通道是 **`agent/assistant-stream`**，不是 session/event：
 
@@ -45,7 +46,7 @@ end   { attemptId, revision, index, outcome }
 
 证据：`DSH/node_modules/@deepseek-ai/dsh-agent/lib/types/runtime-types.d.ts:132-163,394-406`、`DSH/node_modules/@deepseek-ai/dsh-agent-loop/lib/index.js:886`。
 
-### 2.3 信息差：完整消息 vs 流式
+## 3. 信息差：完整消息 vs 流式
 
 **成功结算的 step：信息基本等价，只是延迟。** `assistant/message` 内嵌 `stream`，text/reasoning/tool-call/usage/block 边界都在；每个 delta 的时间可以用 `stream` 的 `time0 + dt` 重建。缺的是实时性、`attemptId`、start/end 信封。
 
@@ -61,7 +62,7 @@ end   { attemptId, revision, index, outcome }
 
 证据：`DSH/node_modules/@deepseek-ai/dsh-session/lib/types/types.d.ts:330-355`、`DSH/node_modules/@deepseek-ai/dsh-llm/lib/types/assistant-stream.d.ts:11-71`、`DSH/node_modules/@deepseek-ai/dsh-agent-loop/lib/index.js:903-942`。
 
-### 2.4 `assistant/message` 是 per-step，不是 per-turn
+## 4. `assistant/message` 是 per-step，不是 per-turn
 
 一个 step = 一次模型调用；一个 turn 可以包含多个 step。**每条 `assistant/message` 只覆盖它自己的 step**；`stream` 也是这一步的，不是整个 turn 的。
 
@@ -86,7 +87,7 @@ turn 1
 
 证据：`DSH/node_modules/@deepseek-ai/dsh-session/lib/types/types.d.ts:338-347`、`DSH/node_modules/@deepseek-ai/dsh-agent-loop/lib/index.js:962-975`、`TUI/lib/types/dsh-adapter/backend/translate.js:400-419`。
 
-### 2.5 content 形状与空消息
+## 5. content 形状与空消息
 
 `assistant/message` 的 `message.content` 可以是多种形状：
 
@@ -114,7 +115,7 @@ turn 1
 
 证据：`DSH/node_modules/@deepseek-ai/dsh-agent-loop/lib/index.js:931-969`、`DSH/node_modules/@deepseek-ai/dsh-llm/lib/index.js:1142-1145,1179-1186`、`DSH/node_modules/@deepseek-ai/dsh-session/lib/index.js:225-226`、`DSH/node_modules/@deepseek-ai/dsh-llm-deepseek/lib/index.js:2073`、`DSH/node_modules/@deepseek-ai/dsh-llm-pi-ai/lib/index.js:1510-1516`。
 
-### 2.6 工具调用的结算顺序
+## 6. 工具调用的结算顺序
 
 以 `思考 -> bash(echo 1; sleep 10)` 为例：
 
@@ -140,7 +141,7 @@ turn 1
 
 证据：`DSH/node_modules/@deepseek-ai/dsh-agent-loop/lib/index.js:962-981`、`DSH/node_modules/@deepseek-ai/dsh-tools/lib/pipeline.js:185-210,375-410`、`DSH/docs/agent-lifecycle.md:54-68,85`、`DSH/node_modules/@deepseek-ai/dsh-session/lib/index.js:1380-1388`。
 
-### 2.7 一个 `assistant/message` 里能有多少块
+## 7. 一个 `assistant/message` 里能有多少块
 
 一个 `assistant/message` = 一个 step = 一次模型调用；`message.content` 是有序的 `ContentBlock[]`，可以包含多个 block。**不要把“一个 message”等同于“一次思考 + 一次文本”。**
 

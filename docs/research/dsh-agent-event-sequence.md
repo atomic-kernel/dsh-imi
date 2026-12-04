@@ -2,7 +2,7 @@
 
 > 适用范围：本机 `@deepseek-ai/dsh@0.2.2-rc.5`，session format v4，标准 `dsh-agent-loop` + `dsh-tools` 执行器。
 >
-> 本文只讨论**一个 Agent 实例**的**核心事件**：`agent/status`、`turn/*`、`step/*`、`assistant/message`、`tool/call`、`tool/result`。插件自有事件、`agent/inbox/*`、`agent/assistant-stream`、`agent/error`、`agent/turn-stopping` 等不在核心文法内，后文单独说明。
+> 本文只讨论**一个 Agent 实例**的**核心事件**：`agent/status`、`turn/*`、`step/*`、`assistant/attempt`、`assistant/message`、`tool/call`、`tool/result`。插件自有事件、`agent/inbox/*`、`agent/assistant-stream`、`agent/error`、`agent/turn-stopping` 等不在核心文法内；inbox/异步事件见 [异步消息](dsh-async-events.md)，流式通道见 [assistant 输出通道](dsh-output-channels.md)。
 
 ---
 
@@ -46,10 +46,11 @@ run   = 一次 running 区间 = 0..N 个 turn
 只打印白名单事件时，一个 Agent 实例的完整序列可以写成：
 
 ```text
-RUN   := STATUS(running) TURN* STATUS(idle)
-TURN  := turn/start STEP* turn/end
-STEP  := step/start (assistant/message TOOL*)? step/end
-TOOL  := tool/call | tool/result
+RUN     := STATUS(running) TURN* STATUS(idle)
+TURN    := turn/start STEP* turn/end
+STEP    := step/start ATTEMPT* (assistant/message TOOL*)? step/end
+ATTEMPT := assistant/attempt
+TOOL    := tool/call | tool/result
 ```
 
 ### 2.1 约束与例外
@@ -62,6 +63,9 @@ TOOL  := tool/call | tool/result
 - `assistant/message` 可以是 0。
   - 请求失败、stream 在 settlement 前失败/取消，step 可能只有 `assistant/attempt`，甚至什么都没有；
   - 成功 step 最多一条 `assistant/message`；重试产生的是 `assistant/attempt`，不是多条 message。
+- `assistant/attempt` 可以是 0..N。
+  - 每次失败/中止/重试尝试一条；发生在该 step 的 `assistant/message` 之前；
+  - 没有 `message.content`，可见内容只在 `stream` 里。
 - 如果有 `assistant/message`，它一定在该 step 的所有 tool 事件之前。
 - `tool/call` 是在每个 call 启动时记录的（pre-execute/approval 之前）；因此等审批时 `tool/call` 已出现、`tool/result` 未出现，step 仍不结束。
 - `tool/result` 不一定有对应的 `tool/call`。
@@ -206,6 +210,12 @@ ctx.on('session/event', (session, event) => {
       break
     case 'step/start':
       line('step/start', `turn=${event.data.turn} step=${event.data.step}`)
+      break
+    case 'assistant/attempt':
+      line(
+        'assistant/attempt',
+        `turn=${event.data.turn} step=${event.data.step} chunks=${event.data.stream.length}`,
+      )
       break
     case 'assistant/message':
       line(
@@ -555,9 +565,9 @@ emit(name, payload) {
 
 结论：
 
-- `session/event` 的回调顺序 = seq 顺序；异步监听器不被 await，完成顺序不保证；
+- `session/event` 有 seq，回调顺序 = seq 顺序；异步监听器不被 await，完成顺序不保证；
 - `agent/status` 没有 seq，异常被隔离，返回值不被等待；
-- 两者都没有统一 seq，合并时用本地单调计数器/本地 seq，而不是 `Date.now()`。
+- 两条流没有统一的 seq；合并时用本地单调计数器/本地 seq，而不是 `Date.now()`。
 
 ### 4.10 Job 不是“工具还在跑”
 

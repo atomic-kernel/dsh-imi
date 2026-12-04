@@ -28,6 +28,9 @@
 | 通用 fallback 格式 | `TUI/lib/types/components/messages/AssistantToolUseMessage.js:737-762,932-948` |
 | 参数/输出截断 | `TUI/lib/types/components/messages/AssistantToolUseMessage.js:160-174,661-665,950-967`；`TUI/lib/types/channel/transcript.js:3-4,16-18` |
 | 工具结果字段/callId | `DSH/dsh-session/lib/types/types.d.ts:362-395`；`DSH/dsh-llm/lib/types/message.d.ts:153-160` |
+| `tool/result.meta` 持久化 | `DSH/dsh-tools/src/contracts.ts:153-164` |
+| read/write/edit 结构化 meta | `DSH/dsh-tool-fs/lib/index.js:324,594,1400` |
+| bash meta 只有 cwd | `DSH/dsh-tool-bash/lib/index.js:678`；`dsh-tool-bash/src/render.ts:18-39` |
 | 并行结果 model order | `DSH/dsh-tools/lib/types/batch.js:82-89,106-118` |
 | 工具超时/取消 | `DSH/dsh-tool-call-timeout-policy/lib/index.js:93-107`；`DSH/dsh-tools/lib/types/pipeline.js:700-722` |
 | tps 公式 | `TUI/lib/types/channel/projection.js:437-449,619-641,975-993` |

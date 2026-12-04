@@ -79,10 +79,10 @@ AGENTS.md
 
 实现前统一确认，详见 `docs/design/open-questions.md`：
 
-- bash stdout/stderr 是否分离。
+- bash stdout/stderr 拆分为两个 section，还是保留合并文本。
 - `/show-*` 默认值/过滤语义/持久化。
 - 文件工具、问卷、子 agent 的精确格式。
-- tps/ttft 的 step/turn 粒度和 footer 取值。
+- 聚合 footer 的指标取值（最后一块 / turn 级 tps）；ttft 已按 dsh-tui 首条 stream record。
 - YAML 键名与默认值。
 - `assistant/attempt` 的失败标记、截断、同 step 多次 attempt 合并；生命周期固定为独立即时块，>0 进 FIFO。
 - 异步通知：`subagent-settled`/`agent-message` 截断；`tool-jobs` 与 `subagent-settled` 的子 agent job 去重；标签文案与额外 source（goal/subagent-report 等）。

@@ -3,7 +3,7 @@
 > 研究记录，基于 DSH 0.2.2-rc.5 / dsh-tui 0.20.2。路径缩写见 [README](README.md)。
 > 本文只描述 DSH/dsh-tui 的行为，不是 dsh-imi 的设计；最终设计见 [design](../design/README.md)。
 
-### 3.1 reasoning 来源
+## 1. reasoning 来源
 
 1. **live**：`agent/assistant-stream` 的 `reasoning-delta` → dsh-tui 自己的 `assistant.delta { kind: 'reasoning', text }` → 追加到 reasoning 行。
 2. **结算/回放**：`assistant/message` 的 `message.content` 中 `type === 'reasoning'` 的 block；覆盖/重建思考行。
@@ -11,7 +11,7 @@
 
 dsh-tui 的 translator 用 `deltaOf` 只保留 `kind/text`，丢掉 block index；所以同一 step 内多个 reasoning block 在 live 视图里会合并成一行。
 
-### 3.2 思考结束的判定
+## 2. 思考结束的判定
 
 优先级：
 
@@ -27,7 +27,7 @@ dsh-tui 的 translator 用 `deltaOf` 只保留 `kind/text`，丢掉 block index�
 - 跨 step：每个 step 新开一行，`sealedReasoning` 保存本 turn 已封口的行。
 - 同一 step 先 text 后又有 reasoning：会“复活”已封口的行，`reasoningStart = Date.now() - durationMs` 反向回填，时长继续累计，不会开第二行。
 
-### 3.3 思考时长
+## 3. 思考时长
 
 - 起点：`ensureReasoning()` 创建行时 `reasoningStart = Date.now()`；复活时用 `Date.now() - durationMs` 回填。
 - 终点：`settleLiveReasoning()` / `applyAssistantMessage` backstop / `settleStreaming()` 里 `Date.now() - reasoningStart`，写入 `durationMs`。
