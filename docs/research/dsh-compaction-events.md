@@ -67,6 +67,12 @@ compaction/end            // 仅日志，释放锁
 - `dsh-agent/src/runtime-types.ts:224-232`：`runMaintenance()` 在 true idle 阶段运行非 turn 维护任务；public status 保持 `idle`，不产生 `running → idle`。
 - 因此手动 `/compact` 的 `compaction/start.turn` 可以是 `null`，状态机不能依赖 `turn/start`/`turn/end` 来结束它。
 
+### 2.4 自动压缩时机
+
+- 自动压缩注册在 `agent/pre-step`、`agent/request` 和 `agent/request-error` 钩子里，await 完成后才继续（`dsh-compaction-basic/src/index.ts:151-250`）。
+- 手动 `/compact` 的 `compactNow` 走 `agent.runMaintenance()`（idle，见 §2.3）。
+- 因此 `compaction/start..end` 不会跨 `turn/start`：新 turn 的自动压缩发生在其 `turn/start` 之后；`turn/start` 时仍 active 的压缩只可能是缺失 end 的异常状态。
+
 ## 3. inbox 通知
 
 `dsh-agent-loop/README.zh.md:71`：
@@ -74,6 +80,7 @@ compaction/end            // 仅日志，释放锁
 - 普通删除（含取消）带 `outcome: 'canceled'`，并发出 `agent/inbox/discarded { message }`。
 - 领取（claim）是不带 outcome 的纯删除，并发出 `agent/inbox/claimed`。
 - 插入发出 `agent/inbox/inserted { message }`。
+- claim 后如果 pre-step 拒绝或重写导致该消息没有写成 `user/message`，不会再发 `discarded`：拒绝会直接结束 turn（`blocked`，没有 step），重写则由消费 step 的 A 创建或 `turn/end` 按丢失清理。`agent/inbox/claimed` 的 docstring 写明 “neither discarded nor re-emitted as a user/message”（`dsh-agent/src/runtime-types.ts:320-333`、`dsh-agent-loop/src/agent.ts:349-357`）。
 - 消费者要移除消息时，应使用 claimed/discarded 通知，而不是依赖 splice 前的 `session/event` 投影。
 
 payload 见 `dsh-agent/src/runtime-types.ts:329,337`：
@@ -103,7 +110,9 @@ payload 见 `dsh-agent/src/runtime-types.ts:329,337`：
 | 成功压缩顺序 | `dsh-compaction/README.zh.md:95` |
 | 压缩锁/失败闭合 | `dsh-compaction/README.zh.md:73` |
 | 手动压缩 idle task | `dsh-compaction/src/index.ts:142-151` |
+| 自动压缩钩子（pre-step/request/request-error） | `dsh-compaction-basic/src/index.ts:151-250` |
 | `runMaintenance` 保持 idle | `dsh-agent/src/runtime-types.ts:224-232` |
+| claim 后 reject/rewrite 无 discarded | `dsh-agent/src/runtime-types.ts:320-333`；`dsh-agent-loop/src/agent.ts:349-357` |
 | `compact-checkpoint` source | `dsh-compaction/src/checkpoint.ts:30-50` |
 | `compact-checkpoint` 构造 | `dsh-compaction-basic/src/region.ts:412` |
 | inbox claimed/discarded | `dsh-agent-loop/README.zh.md:71`；`dsh-agent/src/runtime-types.ts:329,337`；`dsh-agent-loop/src/inbox.ts:111,225` |

@@ -43,9 +43,11 @@
 | `tool-jobs` 完成通知 | `DSH/node_modules/@deepseek-ai/dsh-tool-jobs/lib/index.js:328-338`；`dsh-tool-jobs/README.zh.md:40-44,95-99` |
 | inbox splice | `DSH/node_modules/@deepseek-ai/dsh-agent-loop/README.zh.md:71`；`dsh-agent/src/types.ts:110`；`dsh-session/src/known-event-types.ts:24` |
 | `agent/inbox/claimed/discarded` | `DSH/node_modules/@deepseek-ai/dsh-agent-loop/README.zh.md:71`；`dsh-agent/src/runtime-types.ts:329,337`；`dsh-agent-loop/src/inbox.ts:111,225` |
+| claim 后 reject/rewrite 无 discarded | `DSH/node_modules/@deepseek-ai/dsh-agent/src/runtime-types.ts:320-333`；`dsh-agent-loop/src/agent.ts:349-357` |
 | compaction 事件 payload | `DSH/node_modules/@deepseek-ai/dsh-compaction/src/types.ts:21-75` |
 | 成功压缩顺序/锁 | `DSH/node_modules/@deepseek-ai/dsh-compaction/README.zh.md:73,95` |
 | 手动压缩 idle / runMaintenance | `DSH/node_modules/@deepseek-ai/dsh-compaction/src/index.ts:142-151`；`dsh-agent/src/runtime-types.ts:224-232` |
+| 自动压缩钩子 | `DSH/node_modules/@deepseek-ai/dsh-compaction-basic/src/index.ts:151-250` |
 | `compact-checkpoint` source | `DSH/node_modules/@deepseek-ai/dsh-compaction/src/checkpoint.ts:30-50`；`dsh-compaction-basic/src/region.ts:412` |
 | `agent/error` payload | `DSH/node_modules/@deepseek-ai/dsh-agent/src/runtime-types.ts:430` |
 | `subagent-settled` source | `DSH/node_modules/@deepseek-ai/dsh-subagent/lib/index.js:486` |

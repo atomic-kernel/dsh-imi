@@ -18,6 +18,13 @@
 - [命令与配置](commands-and-config.md)：命令表、running gate、参数、输出、profile/偏好。
 - [需求定义记录](definitions.md)：本轮定义、明确不做、审核重点。
 
+## 职责边界
+
+- [完整块与输出顺序](output-flow.md)：块生成/flush/临时零间隔/顺序/实时旁路/错误去重；不写 footer 格式、渲染文本、命令语法。
+- [状态与底栏](status-footer.md)：footer 格式、状态显示、指标取值；发送时机关联 output-flow。
+- [工具与渲染](tools-and-rendering.md)：渲染文本、截断、`/show-*` 的渲染效果；可见性/顺序/FIFO 关联 output-flow。
+- [命令与配置](commands-and-config.md)：命令语法、默认值、回复、配置；输出行为关联 output-flow，渲染效果关联 tools-and-rendering。
+
 ## 总原则
 
 - 一个 dsh 进程 = 一个 bot 账号 = 一个前台窗口 = 一个 backend 实例。
@@ -27,5 +34,4 @@
 - 用户可见行为默认照 dsh-tui；无法映射到 IM 的行为先记录到需求定义记录，不自行发明。
 - 模型只看到纯文本；消息来源、聊天框、输出点由 backend 维护。
 - 窗口设置和共享偏好分开：偏好只做下一次新会话的默认值。
-- 输出使用配置值 `outputIntervalSec`（0 立即 / >0 聚合）和临时零间隔（用户消息、每个 `turn/start` 后首条 A 立即；审批/问答期间也临时为 0；idle 强制恢复）；`/output-interval` 修改配置不清除临时零间隔。
-- 异步通知 N 是普通 FIFO 完整块，footer 在 flush 时生成；截断与控制命令见 [工具与渲染](tools-and-rendering.md)。
+- 输出行为（块/flush/临时零间隔/顺序）见 [完整块与输出顺序](output-flow.md)；footer/指标见 [状态与底栏](status-footer.md)；渲染见 [工具与渲染](tools-and-rendering.md)。

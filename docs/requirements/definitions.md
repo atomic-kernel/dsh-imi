@@ -62,7 +62,7 @@
 ### 输出与工具
 
 - A/B 的 0.5s 窗口是需求：`toolSettleDelayMs` 默认 500ms；A 即使没有 tool-call 也启动，B 有自己的窗口，0 表示不等待；C/E 不受窗口影响。详见 [完整块与输出顺序](output-flow.md)。
-- 临时零间隔：用户消息、每个 `turn/start`、审批/问卷展示期间生效 interval 临时 0；用户消息持续到进入 agent 后首条可发送 A，`turn/start` 持续到该 turn 首条 A，审批/问卷持续到交互结束；`idle` 强制恢复；`/output-interval` 修改配置不清除临时零间隔。详见 [完整块与输出顺序](output-flow.md) 3.2。
+- 临时零间隔：用户消息、每个 `turn/start`、审批/问卷展示期间生效 interval 临时 0；用户消息持续到模型可见后首条可发送 A，`turn/start` 持续到该 turn 首条 A，审批/问卷持续到交互结束；`idle` 强制恢复；`/output-interval` 修改配置不清除临时零间隔。详见 [完整块与输出顺序](output-flow.md) 3.2。
 - 独立结果：`[工具结果] <工具名>` + 结果；错误 `[工具失败] <工具名>`。
 - 尝试：`[尝试]` + 思考/正文；无失败标记、不合并。
 - 异步：展示 `tool-jobs` / `subagent-settled` / `agent-message` / `team-message` /

@@ -190,14 +190,8 @@ ctx: 13k/64k (20%)
 
 - 参数必须是非负数字；否则回 `用法：/output-interval <秒>`。
 - 成功回 `输出间隔：<秒>s`。
-- `0`：每个完整块立即发送；`>0`：按间隔合并。
-- 用户消息、每个 `turn/start`、审批/问卷展示期间会把**生效 interval 临时置 0**：
-  - 用户消息：从 `imi_core_input()` 开始，持续到该消息进入 agent 后的第一条可发送 A；
-  - `turn/start`：持续到该 turn 的第一条可发送 A；
-  - 审批/问卷：持续到交互结束（回答/取消/超时/fail-closed）；
-  - `idle` 强制恢复。
-- 修改配置**不清除**临时零间隔；设置后按当前生效 interval 处理 FIFO：生效 0 立即发送当前待聚合内容，生效 >0 在 FIFO 非空时重新计时。
-- 只影响当前窗口，不持久化。临时零间隔、目标 A 与恢复规则见 [完整块与输出顺序](output-flow.md) 3.2。
+- `0` 立即发送；`>0` 按间隔合并。
+- 修改配置**不清除**临时零间隔；只影响当前窗口，不持久化。临时零间隔、目标 A 与 FIFO 处理见 [完整块与输出顺序](output-flow.md) 3.2。
 
 ### `/show-tools`、`/show-tools-result`、`/show-thinking`
 
@@ -205,8 +199,7 @@ ctx: 13k/64k (20%)
   - 默认 `.*`、1 行。
   - 无参数：显示当前设置，例如 `工具调用过滤：/.*/，命令行最多 1 行。`
   - 成功回 `工具调用过滤：/<正则>/，命令行最多 <n> 行。`
-- `/show-tools-result <正则> <行数>`：结果过滤/行数。
-  - 先看对应调用是否通过 `/show-tools`；调用不可见时结果不显示。
+- `/show-tools-result <正则> <行数>`：结果过滤/行数；只在对应调用可见时生效（见 [工具与渲染](tools-and-rendering.md)）。
   - 默认 `.*`、20 行。
   - 无参数：显示当前设置，例如 `工具结果过滤：/.*/，最多 20 行。`
   - 成功回 `工具结果过滤：/<正则>/，最多 <n> 行。`
@@ -227,8 +220,8 @@ ctx: 13k/64k (20%)
 - 控制是否显示压缩摘要块 K_summary；默认 `off`；压缩开始块 K_start 总是显示。
 - 无参数：回当前值，例如 `压缩摘要：off`。
 - `on`/`off` 成功回 `压缩摘要：on` / `压缩摘要：off`。
-- `on`：之后每次压缩，显示一条 `[压缩摘要]` + 摘要全文，作为普通完整块进入 FIFO；`off`：不显示 K_summary。
-- 无论 K_summary 是否显示，`compaction/start` 到 `compaction/end` 之间生效 interval 临时为 0，end 到达后恢复（见 [完整块与输出顺序](output-flow.md) 3.2.2.5）。
+- `on`：之后每次压缩渲染 K_summary；`off`：不渲染。K_start 不受影响。
+- 压缩块的 FIFO/footer/临时零间隔见 [完整块与输出顺序](output-flow.md) 3.2.2.5。
 - 参数不是 `on`/`off` 时回 `用法：/show-compact <on|off>`，保持旧设置。
 - 不改变 `/compact` 本身的 `上下文已压缩。` 回执。
 - 只影响当前窗口，不持久化。
@@ -238,8 +231,7 @@ ctx: 13k/64k (20%)
 - 控制是否显示子 agent 向主 agent 返回的结论；默认 `on`。
 - 无参数：回当前值，例如 `子 agent 结论：on`。
 - `on`/`off` 成功回 `子 agent 结论：on` / `子 agent 结论：off`。
-- `on`：显示 `[子 agent]` + 结论（沿用异步通知格式，最多 20 行）；
-  `off`：不显示 `subagent-settled` 通知。
+- `on`：显示 `[子 agent]` + 结论（格式见 [工具与渲染](tools-and-rendering.md)）；`off`：不显示 `subagent-settled` 通知。
 - 参数不是 `on`/`off` 时回 `用法：/show-subagent-result <on|off>`，保持旧设置。
 - 主 agent 向子 agent 发送消息、子 agent 工具调用属于 tool/call，不受本开关影响；
   子 agent 工具的 result 仍按工具规则显示。
