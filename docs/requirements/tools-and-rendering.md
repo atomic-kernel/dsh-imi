@@ -7,6 +7,7 @@
 
 - 所有工具调用和结果默认都要显示；`/show-tools*` 过滤见第 8 节。
   查不到对应调用的孤立结果只记警告，不发气泡。
+- 可见性顺序：先 `/show-tools` 判断调用；调用不可见时，它的结果也不显示，不能出现只有 result 的气泡。调用可见时，才用 `/show-tools-result` 判断结果。
 - 仅 bash、read、write、edit 做专门格式；其它工具用通用 fallback。
 - 工具调用先显示调用信息；结果到达后显示结果。
 - 已经发出的气泡不原地更新：结果晚到就单独发结果气泡。
@@ -89,6 +90,8 @@
 - 不重复参数/调用头；工具名取调用记录，缺失时用 `工具`。
 - 空结果 `（无输出）`；错误文本按第 4 节。
 - 查不到调用记录的孤立结果不发气泡，只记警告。
+- 独立结果也必须先通过 `/show-tools`：对应调用被 `/show-tools` 过滤掉时，结果不发（即使 `/show-tools-result` 匹配）。
+- 调用已发出/已关闭的独立结果按本节显示；调用名通过 `/show-tools` 且结果通过 `/show-tools-result` 才渲染结果。
 
 ## 6. 尝试
 
@@ -112,7 +115,7 @@
 ```
 
 - 同一助手消息的多个思考块按顺序用换行连接。
-- 思考时长取整数秒；>= 1s 时显示在 `[思考]` 后（` · 12s`），无法计算时省略。
+- 思考时长取整数秒；>= 1s 时显示在 `[思考]` 后（` · 12s`），无法计算时省略。计算口径见 [思考显示与计时](../research/dsh-tui-thinking.md)。
 - 同一消息有多个思考段时，时长按整段合并后的时长显示。
 - `/show-thinking` 控制是否显示和显示行数；默认 on、20 行。
 - 超出保留前 N 行并追加 `…`；`-1` 不限制；`0` 只显示 `[思考]`。
@@ -157,7 +160,7 @@
 - `compaction/start` 产生压缩开始块 `K_start`，总是显示。
 - `compaction/summary` 产生压缩摘要块 `K_summary`；仅 `/show-compact` 为 on 时显示。
 - 两者都是普通完整块，进入 OutputFifo，footer 在 flush 时生成；不是状态提示。
-- `K_start` 是压缩零间隔的第一个块；`K_summary` 是最后一个块，之后恢复 interval。
+- `K_start` 是压缩零间隔的第一个块；`K_summary` 是最后一个块，interval 在 `compaction/end` 恢复。
 - 摘要全文由宿主提供，不截断、不做二次摘要；`/compact` 回执不受 `/show-compact` 影响。
 - `K_summary` 从 `compaction/summary` 渲染；随后的 `compact-checkpoint` user/message 不重复显示。
 
@@ -177,7 +180,9 @@
 - 最后一次设置覆盖前一次；只影响之后渲染的内容，不重写历史气泡。
 - 不持久化；重启/新窗口恢复默认。
 - 非法正则或参数错误回错误，保持旧设置。
-- `/show-tools` 只过滤调用气泡；`/show-tools-result` 只过滤结果气泡；两者互不覆盖。
+- `/show-tools` 先决定调用是否可见；只有调用可见时，`/show-tools-result` 才决定结果是否可见。
+- 调用被 `/show-tools` 过滤掉时，结果也不显示，不能出现只有 result 的气泡；独立结果 C 也必须先通过 `/show-tools`。
+- 两个正则都按工具名匹配；`/show-tools-result` 不覆盖 `/show-tools` 的调用过滤。
 - `/show-subagent-result [on/off]`：控制 `[子 agent]` 结论通知，默认 on；主 agent 发给子 agent
   的消息/子 agent 工具调用属于 tool/call，不受此开关影响。
 - `/show-compact [on/off]`：控制压缩摘要块 K_summary 是否显示；默认 off；K_start 总是显示。
@@ -192,3 +197,4 @@
 5. 问卷不重复普通工具卡；子 agent 内部 transcript 不搬进主窗口。
 6. 过滤只影响之后渲染的内容，不重写历史气泡。
 7. 压缩开始块 K_start 和压缩摘要块 K_summary 都是普通完整块；`/show-compact` 只控制 K_summary。
+8. 工具可见性先 call 后 result；call 被 `/show-tools` 过滤时 result 不可见。

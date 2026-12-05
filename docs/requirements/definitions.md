@@ -70,7 +70,7 @@
   footer 在 flush 时生成。
 - `/show-subagent-result` 默认 on，控制 `[子 agent]` 结论；主 agent→子 agent 的消息/工具调用
   仍是 tool/call，不受影响。
-- `/show-compact` 默认 off；`compaction/start` 的 K_start 总是显示，on 时额外显示 `[压缩摘要]` K_summary；两者都是普通 FIFO 完整块。无论 K_summary 是否显示，`compaction/start` 到 `compaction/summary` 生效 interval 临时为 0，summary 后恢复。
+- `/show-compact` 默认 off；`compaction/start` 的 K_start 总是显示，on 时额外显示 `[压缩摘要]` K_summary；两者都是普通 FIFO 完整块。无论 K_summary 是否显示，`compaction/start` 到 `compaction/end` 生效 interval 临时为 0，end 后恢复。
 - 思考：`[思考] · 12s` + 文本；整数秒、>=1s 显示；默认 on、20 行。
 - bash：结果原样显示；不拆 stdout/stderr、不解析 exit code；默认 20 行。
 - read/write/edit：路径 + 结果文本；不做结构化行号/diff。

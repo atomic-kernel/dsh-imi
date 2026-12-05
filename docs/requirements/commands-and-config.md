@@ -205,6 +205,7 @@ ctx: 13k/64k (20%)
   - 无参数：显示当前设置，例如 `工具调用过滤：/.*/，命令行最多 1 行。`
   - 成功回 `工具调用过滤：/<正则>/，命令行最多 <n> 行。`
 - `/show-tools-result <正则> <行数>`：结果过滤/行数。
+  - 先看对应调用是否通过 `/show-tools`；调用不可见时结果不显示。
   - 默认 `.*`、20 行。
   - 无参数：显示当前设置，例如 `工具结果过滤：/.*/，最多 20 行。`
   - 成功回 `工具结果过滤：/<正则>/，最多 <n> 行。`
@@ -226,7 +227,7 @@ ctx: 13k/64k (20%)
 - 无参数：回当前值，例如 `压缩摘要：off`。
 - `on`/`off` 成功回 `压缩摘要：on` / `压缩摘要：off`。
 - `on`：之后每次压缩，显示一条 `[压缩摘要]` + 摘要全文，作为普通完整块进入 FIFO；`off`：不显示 K_summary。
-- 无论 K_summary 是否显示，`compaction/start` 到 `compaction/summary` 之间生效 interval 临时为 0，summary 到达后恢复（见 [完整块与输出顺序](output-flow.md) 3.2.4）。
+- 无论 K_summary 是否显示，`compaction/start` 到 `compaction/end` 之间生效 interval 临时为 0，end 到达后恢复（见 [完整块与输出顺序](output-flow.md) 3.2.4）。
 - 参数不是 `on`/`off` 时回 `用法：/show-compact <on|off>`，保持旧设置。
 - 不改变 `/compact` 本身的 `上下文已压缩。` 回执。
 - 只影响当前窗口，不持久化。

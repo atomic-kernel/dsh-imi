@@ -11,7 +11,7 @@
   - `docs/research/`：DSH 单 Agent 事件序列、异步 job/subagent/inbox、压缩/inbox/error 事件、dsh-tui 输入/插话/Esc/会话切换、窗口、输出通道、思考、工具、指标/状态研究。
   - `backends/fake-tui/docs/`：fake-tui README 与协议。
 - 旧的 `docs/behavior/` 已拆分进 requirements/design，不再保留。
-- 代码尚未迁移，仍在旧位置：
+- 代码尚未按新设计实现；旧目录仍存在，只作迁移参考：
   - `packages/dsh-imi/src/`（仍含旧 adapter）
   - `apps/chat-server/`、`apps/chat-tui/`
   - `packages/protocol/`
@@ -54,47 +54,65 @@ AGENTS.md
 
 ## 代码重写 TODO
 
-- [ ] 删除 adapter/ChannelAdapter；按 `docs/design/backend-contract.md` 实现 backend 选择与生命周期。
-- [ ] 实现窗口/会话：启动无会话、第一条非命令消息建会话；`/new` 运行中拒绝、空闲延迟创建；`/resume` 运行中先中断旧 turn 再切换；`/resume` 不回写偏好、不重放历史；失败保留当前。
-- [ ] 实现 `/sessions`、`/status` 的固定可读输出。
-- [ ] 实现输入分流：一条用户气泡一次输入；交互模态 > skills > 命令 > 插话 > followup；`/xxx` 先找 skill，找不到才按普通文本。
-- [ ] 实现 `/esc`：审批拒绝、问卷首题取消/后续回上一题、running 中断 turn、空闲无动作；有排队插话时中断 + 丢弃 + 列出。
-- [ ] 实现插话成功气泡：只在消息真正被下一步取走时发 `[插话] 已进入当前回合`；不进 FIFO、无 footer。
-- [ ] 实现审批/问卷模态：普通输入暂停；问卷一题一泡、选项/自定义/多选逗号；无效重问；只有 `/esc` 可用。
+> 代码尚未按新设计实现；以下按 `docs/` 重写，不按旧代码推断。
+
+### 核心/输入/会话
+
+- [ ] 删除 adapter/ChannelAdapter；按 backend-contract 实现 backend 选择、start/stop/send 生命周期。
+- [ ] 实现窗口/会话：启动无会话、首条非命令消息建会话；`/new` 运行中拒绝、空闲延迟创建；`/resume` 运行中先校验目标、再中断旧 turn 切换；失败保留当前；不回写偏好、不重放历史。
+- [ ] 实现 `/sessions`、`/status` 固定输出。
+- [ ] 实现输入分流：一条用户气泡一次输入；交互模态 > skills > 命令 > running 插话 > followup；`/xxx` 先 skills 再命令，未命中按普通文本。
+- [ ] 实现 `/esc` 分层：审批拒绝、问卷首题取消/后续回上一题、running 中断 turn、空闲无动作；有排队插话时中断 + 丢弃 + 列出。
+- [ ] 实现插话成功气泡：真正被下一步取走时才发 `[插话] 已进入当前回合`；实时旁路、无 footer。
+- [ ] 实现审批/问卷模态：普通输入暂停；合法答案 + `/esc`；问卷一题一泡、选项/自定义/多选逗号；无效重问。
 - [ ] 实现命令 running gate：`/new`、`/model`、`/compact` 运行中拒绝；`/reasoning`、`/permission` 可改；skills/命令优先于插话。
 - [ ] 实现共享偏好 `~/.dsh-imi`、`/new` 重读、`/resume` 不回写、cwd git root。
-- [ ] 实现 `assistant/message` A 块：多个 reasoning/text block 同泡，只取正文；tool-call 仅预登记。
-- [ ] 实现 `assistant/attempt` E 块：独立即时补充块，不参与 0.5s；0 模式不参与 idle 折叠，>0 作为普通完整块进 FIFO。
-- [ ] 实现 A 的 0.5s 窗口：吸收本 step 的 `tool/call`/`tool/result`；idle、step/start、turn/start 提前关闭；`toolSettleDelayMs`。
-- [ ] 实现 B/C：窗口外 call 独立成块，晚到 result 独立成块；孤立 result 只告警不发气泡。
-- [ ] 实现 OutputFifo：完整块无指标 footer 入队；生效 0 立即 flush；>0 一次性 interval timer 合并，flush 时加一个 footer。
-- [ ] 实现临时零间隔：`configuredSec`/`effectiveSec`；用户消息从 `imi_core_input` 开始，锚点为 `user/message`，目标 A 发送后恢复；每个 `turn/start` 触发；审批/问卷展示期间触发、交互结束恢复；`idle` 强制恢复；`/output-interval` 不清除临时状态。
-- [ ] 实现目标 A/锚点：pending anchors、generation、`targetGeneration`；旧目标失效不恢复；空目标跳过；`/new`/`/resume` 清理。
-- [ ] 实现特殊 flush：用户消息/turn/start/交互开始激活 flush 不恢复；`step/start` 生效 0 flush、>0 确保 timer；idle 折 footer 或 D。
-- [ ] 实现实时命令旁路：不进 FIFO、带自己的 footer、不 flush FIFO、不恢复临时零间隔、不消耗目标 A。
-- [ ] 实现异步 N：`user/message` 白名单 source，绕过 FIFO，末尾 status-only `running` footer（无指标），不恢复临时零间隔；`job/settled` 不显示；`subagent-settled` 受 `/show-subagent-result` 控制（默认 on）。
-- [ ] 实现以下沉/恢复：`/new`/`/resume` reset 清空 mainAgent pin、FIFO、开放块、锚点和交互原因；首次创建只 pin 不 reset；reset/idle 后旧交互 token 失效；不重放 resume 历史。
-- [ ] 实现工具渲染：bash/read/write/edit/问卷/子 agent + 通用 fallback；bash 结果原样显示（不拆 stdout/stderr、不解析 exit code）、行数/截断；压缩摘要受 `/show-compact` 控制。
+
+### 输出状态机
+
+- [ ] 实现 A：取 reasoning/text；多 reasoning 合并 + `thinkingMs`（按 dsh-tui 口径累计 reasoning 段，从 `stream` 重建；算不出省略）；tool-call 只预登记 `callId → name/args`；A 吸收用 `tool/call` 自身的 `turn/step`；0.5s 窗口（`now = Date.now()`；`toolSettleDelayMs = 0` 时立即关闭），在超时/idle/`step/start`/`turn/start` 关闭；空块按 render trim 丢弃；整条 A 一个 footer。
+- [ ] 实现 E：`assistant/attempt.stream`；独立完整块、不参与 0.5s、不吸收工具；普通 FIFO 块，参与 idle 聚合；0 立即、>0 聚合。
+- [ ] 实现 B/C：未被 A 吸收的 call 独立 B（`toolSettleDelayMs = 0` 时立即关闭）；晚到/已关闭 result C；孤立 result 只告警；result 按 `callId → owner.blockId` 回填；`/show-tools` 先过滤 call，call 不可见时 result 也不可见。
+- [ ] 实现 K：K_start 总是显示；K_summary 仅 active `compactionId` 匹配、`/show-compact` on 且摘要非空时显示；compactionZero 从 start 到 end；idle 手动压缩 K footer 取当前 status（通常 idle）但不是 idle 标记、不发 D；空闲 `/esc` 不取消手动压缩；无 active start 的 summary/end 忽略。
+- [ ] 实现 N：`user/message` 白名单 source；普通 FIFO 完整块，footer 在 flush 时生成；不绕过 FIFO、不恢复临时零间隔、不消耗目标 A；`job/settled` 不显示；`compact-checkpoint` 忽略；`subagent-settled` 受 `/show-subagent-result` 控制（默认 on）。
+- [ ] 实现实时旁路：命令/skill、审批/问卷提示、错误、状态提示、发送失败不进 FIFO、**不带 footer**；`/output-interval` 与交互/压缩的 apply 是例外。
+- [ ] 实现错误：同一 `turn/step` 先到先发，后到忽略；`agent/error` 立即实时发送，不缓存/不兜底；错误无 footer。
+
+### FIFO/临时零间隔/reset
+
+- [ ] 实现 OutputFifo：完整块无 footer 入队；生效 0 立即 flush；>0 一次性 timer 合并；flush 时一个 footer；最后一块指标 + 当前 ctx/status。
+- [ ] 实现四类临时零间隔：userInputZero（`imi_core_input` 注册；pending/claimed/visible 锚点；目标 A 为所有等待输入可见或移除后的首条可发送 A）、turnZero（每个 `turn/start`，本 turn 首条可发送 A）、interactionZero（审批/问卷）、compactionZero（start→end）。
+- [ ] 实现 targetGenerations/generation：旧目标失效不恢复；空目标跳过；claimed 遇 `turn/end` 按丢失移除，pending 保留；`/new`/`/resume`/idle 清理。
+- [ ] 实现特殊 flush：用户输入/`turn/start`/interaction/compaction 激活 flush 不恢复；`step/start` 生效 0 flush、>0 ensure timer；idle 先 reset 再 drain，FIFO 非空折 idle footer，空发 D；异常开放 B → running flush + D。
+- [ ] 实现发送链：单消费者按入队顺序 await `send`；失败插队首 `[发送失败] 消息未送达。`，不重试不递归；`closed` 后不再 send。
+- [ ] 实现 reset：`/new`/`/resume`/agent 替换清 FIFO、开放块、四类原因、锚点/目标、call registry、metrics、lastError、interaction token；旧 timer/closed 防污染；SendChain 已入队旧消息先发完；agent 替换优先于压缩。
+
+### 状态/渲染/测试
+
+- [ ] 实现状态缓存、无 `[状态变更] running`、idle 提示、异常开放 B 告警、手动压缩 K 不算 idle 标记；idle 提示只保证本轮最后。
+- [ ] 实现工具渲染：bash/read/write/edit + 通用 fallback；问卷工具不重复普通工具卡；bash 结果原样（不拆 stdout/stderr、不解析 exit code）、行数/截断；异步 N 的标签/20 行截断；`/show-tools` 只影响 render，`/show-tools-result` 在 call 可见后才生效；过滤不改块创建/窗口/目标/FIFO。
 - [ ] 实现 `/show-tools`、`/show-tools-result`、`/show-thinking`、`/show-compact`、`/show-subagent-result`、`/output-interval`。
-- [ ] 实现状态缓存、无 running 气泡、idle 只折聚合 footer、异常 B 告警、D 仅本轮最后。
-- [ ] 实现发送：所有输出直接调用 `send`、不等待上一条；失败气泡不重放/不递归；异步 N/D 也直接 `send`。
-- [ ] 实现 tps/ttft/ctx 计算与底栏（需 `step/start`、`turn/end`、usage、stream、contextWindow）。
-- [ ] 全量工具显示：所有调用/结果都显示，不再提供“只看进度”的开关；孤立 result 只告警。
-- [ ] 更新 fake-tui backend/app/protocol 的路径和引用。
-- [ ] 重写测试：核心/fake-tui 分开；覆盖一气泡一输入、命令/插话/followup 分流、插话成功气泡、`/esc` 分层、`/new` 运行中拒绝、`/resume` 中断旧 turn/不重放、审批/问卷模态、`/show-compact`、`/show-subagent-result`、A/B/C/E/D/N、0.5s、0/>0 FIFO、临时零间隔/目标 A、用户锚点/插话延迟、审批问答临时 0、idle 强制恢复、N status-only/不恢复、并发 send/backend FIFO/失败气泡、工具格式、footer 指标。
+- [ ] 实现 tps/ttft/ctx 与底栏（`step/start`、`turn/end`、usage、stream、contextWindow）。
+- [ ] 更新 fake-tui backend/app/protocol 路径和引用。
+- [ ] 重写测试：核心/fake-tui 分开；覆盖一气泡一输入、命令/插话/followup 分流、插话成功气泡、`/esc` 分层、`/new` 运行中拒绝、`/resume` 中断旧 turn/不重放、审批/问卷模态、A/B/C/E/K/N/D、0.5s/0（`toolSettleDelayMs`）、0/>0 FIFO、四类临时零间隔/目标 A、pending/claimed/visible、claimed 遇 `turn/end`、idle 手动压缩、K_summary active start、`/show-*` render-only + call→result、窗口 `Date.now()`、thinkingMs、错误先到先发/不重发、并发 send/backend FIFO/失败气泡、工具格式、footer 指标。
 - [ ] 跑 `npm test` 并更新验证记录。
 
 ## 需求定义
 
 - 本轮已按 dsh-tui + 简单优先把用户可见需求定义完，见 `docs/requirements/definitions.md`。
 - 无用户可见行为未定；待补黄金验收样例（建议 `docs/requirements/acceptance.md`）。
-- 审核重点：`/xxx` 先 skills 再命令；`/esc` 问卷后续题回上一题；`/resume` 运行中先中断旧 turn；审批只允许/拒绝；问卷不支持混合多选；异步展示六类；`/show-compact` 默认 off、`/show-subagent-result` 默认 on；footer 固定格式；A/B 的 0.5s 窗口（`toolSettleDelayMs`，默认 500ms）是需求，C/E 不受窗口影响。
+- 审核重点：`/xxx` 先 skills 再命令；`/esc` 问卷后续题回上一题；`/resume` 运行中先校验目标、再中断旧 turn；审批只允许/拒绝；问卷不支持混合多选；异步展示六类；`/show-compact` 默认 off、`/show-subagent-result` 默认 on；footer 固定格式；A/B 的 0.5s 窗口（`toolSettleDelayMs`，默认 500ms）是需求，C/E 不受窗口影响。
+- 输出边界：N/K 是普通 FIFO 完整块；实时命令/提示/错误无 footer；`/show-tools-result` 先过 `/show-tools`；窗口用处理时 `Date.now()`；空闲手动压缩 K 不算 idle 标记。
+- 锚点边界：pending/claimed/visible；claimed 遇 `turn/end` 按丢失移除，pending 保留；claimed 未可见不能作为目标 A。
 
 ## 变更记录
 
 - 2026-12-03：文档拆分为 requirements/design/research；补 AGENTS 迁移与重写 TODO。
 - 2026-12-04：输出文档按 A/B/C/E/D、0.5s 窗口、idle 折叠、发送模型拆分到 requirements/design；移除 behavior。
-- 2026-12-04：补 OutputFifo、0/>0 特殊 flush、turn/start flush、异步 N 旁路与 job/subagent 通知研究。
+- 2026-12-04：补 OutputFifo、0/>0 特殊 flush、turn/start flush、异步 job/subagent 通知研究（异步 N 后来收敛为普通 FIFO 块）。
 - 2026-12-04：文档重排：design 只留原则/API/FIFO；其余改为 requirements；新增输入/插话/`/esc`、审批/问卷、需求定义记录；删除 `/stop`、`/cancel`、`/whoami`；补 dsh-tui 输入/会话调研；完成剩余需求定义。
-- 2026-12-05：同步临时零间隔、目标 A/锚点、审批问答临时 0、idle 强制恢复、N status-only footer；发送采用 backend FIFO 保序（核心不维护发送队列）；非状态机内容引用现有 requirements/design 文档。
-- 2026-12-05：输出流控边界收敛：claimed 遇 `turn/end` 按丢失、idle 异常 B 不变量、idle 标记改为按触发事件、空闲手动压缩不被 `/esc` 取消、K_summary 只认 active start、CallRecord 预登记 `turn/step`、`/show-*` 仅影响 render、窗口用事件时间、thinkingMs 从 stream 计算；补 `dsh-compaction-events.md` 研究。
+- 2026-12-05：同步临时零间隔、目标 A/锚点、审批问答临时 0、idle 强制恢复；异步 N 为普通 FIFO 完整块；发送使用核心单消费者发送链按入队顺序 await send（backend 仍保序）；非状态机内容引用现有 requirements/design 文档。
+- 2026-12-05：输出流控边界收敛：claimed 遇 `turn/end` 按丢失、idle 异常 B 不变量、idle 标记改为按触发事件、空闲手动压缩不被 `/esc` 取消、K_summary 只认 active start、A 吸收直接用 `tool/call` 的 `turn/step`（CallRecord 不含坐标）、`/show-*` 仅影响 render（result 先过 `/show-tools`）、窗口用处理时 `Date.now()`、thinkingMs 按 dsh-tui 口径从 stream 重建；补 `dsh-compaction-events.md` 研究。
+- 2026-12-05：AGENTS 实现 TODO 对照需求/设计重写；移除异步 N 旁路/status-only footer、实时旁路带 footer、并发 send 不等上一条、E 不参与 idle 折叠等旧描述。
+- 2026-12-05：错误文本简化为同一 `turn/step` 先到先发；删除 `pendingError` 缓存和 `turn/start`/idle 兜底。
+- 2026-12-05：压缩收尾统一到 `compaction/end`；summary 只显示 K_summary，不恢复 interval，end 才恢复。

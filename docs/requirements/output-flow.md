@@ -37,11 +37,11 @@ DSH 事件是需求语言的一部分，研究文档中出现的事件、概念�
 
 - 取 `assistant/message` 的 reasoning/text。
 - 同一 message 的多个 reasoning block 合并为一个思考段，并带一个思考时长；多个 text block 按顺序合并为正文。
-  思考时长取 `assistant/message.stream` 中第一条 reasoning 记录到其后第一条 text/tool-call 记录的时间；没有该边界时取到最后一条 stream 记录；无法计算时省略。多个 reasoning 段按这条首段规则只计一次。
+  思考时长按 dsh-tui 口径计算（见 [思考显示与计时](../research/dsh-tui-thinking.md)），无法计算时省略。
 - 展示顺序：思考段在前，正文在后，被吸收的工具段按 **call 顺序**追加在正文后。
 - 被吸收的工具段按 `callId` 配对成 `call + result` 单元：同一 call 的调用信息和结果一起渲染；结果未到时只显示调用信息，已关闭/晚到结果按 C 发送。
-- `assistant/message` 里的 tool-call block **不直接渲染**，只用于预登记 `callId → name/args/turn/step`。
-- A 创建时启动 0.5s 窗口（`toolSettleDelayMs`，默认 500ms）；即使没有 tool-call 也启动。窗口判定用 session event 的 `time`（append 时间），缺失时用 `Date.now()`。
+- `assistant/message` 里的 tool-call block **不直接渲染**，只用于预登记 `callId → name/args`。
+- A 创建时启动 0.5s 窗口（`toolSettleDelayMs`，默认 500ms）；即使没有 tool-call 也启动。窗口判定用处理时的当前时间（`Date.now()`）；事件循环延迟造成的 0.x 秒偏差可接受。
 - 窗口内到达的、同一 turn/step 的 `tool/call` 及其 `tool/result` 追加到 A。
 - A 在以下任一情况关闭：
   - `running → idle`
@@ -50,13 +50,15 @@ DSH 事件是需求语言的一部分，研究文档中出现的事件、概念�
   - 0.5s 超时
 - `turn/end` 不触发提前关闭。
 - `toolSettleDelayMs = 0`：A 不等待，立即关闭；随后 `tool/call` 创建 B，B 也立即关闭；该 call 的 `tool/result` 到达时没有开放 B，按 C 发送。
-- A 渲染后 trim 为空（应用 `/show-thinking` 等过滤后没有可见文本）时不发送；是否吸收过工具段不影响空判定。
+- A 渲染后 trim 为空（应用 `/show-*` 过滤后没有可见 reasoning/text/工具段）时不发送；空判定只看 render，是否发生过吸收不影响。
 - A 内可以包含工具段，但整条 A 只有一个 footer（在 flush 时生成）。
 - `/show-*` 只影响 render，不改变 A/B/C 的创建、0.5s 窗口、目标归属或 FIFO 入队；render 为空的块按空块丢弃。
+- 工具段可见性先 `/show-tools` 后 `/show-tools-result`：call 不可见时整个 `call + result` 段不渲染；call 可见但 result 被过滤时只渲染调用头。
 
 ### 2.2 B：独立工具调用块
 
 - 未被 A 吸收的 `tool/call` 各自成为 B；多个 B 可以同时开放，每个 B 独立。
+- B 的调用头也先过 `/show-tools`；call 不可见时 B render 为空，按空块丢弃。
 - B 创建时启动自己的 0.5s 窗口（时间源同 A）；对应结果在窗口内返回则并入 B，B 立即关闭。
 - 窗口到期仍无结果：B 只带调用信息关闭；结果之后按 C 发送。
 - 多个 B 按 `tool/call` 发生顺序输出；每个 call 独立成块。
@@ -68,6 +70,7 @@ DSH 事件是需求语言的一部分，研究文档中出现的事件、概念�
 
 - C 是“`callId` 有记录，但没有可接收的开放 A/B”的 `tool/result`；包括对应 A/B 已关闭，以及预登记后从未启动。
 - C 立即成为完整块；结果文本 trim 后为空时渲染 `（无输出）`。
+- C 也先看 call 可见性：调用被 `/show-tools` 过滤时结果不渲染；调用可见但结果被 `/show-tools-result` 过滤时也不渲染。
 - **孤立 result**：`callId` 查不到记录，或 result 没有 `callId` 时，不发送气泡，只记录 warning。
 - 孤立 result 不会触发 A 的提前关闭。
 
@@ -166,7 +169,7 @@ DSH 事件是需求语言的一部分，研究文档中出现的事件、概念�
 - 触发前已在 FIFO 或仍在 0.5s 窗口里的 A 不算目标；它们会因临时零间隔立即发送，但不结束本原因。
 - 新的用户输入会使之前尚未发送的 A 不再作为本原因的目标；旧 A 即使后来发送，也不结束本原因。
 - 目标 A 被某次 flush 包含（单独或与其他块聚合）即算发送；本原因在该 flush 入发送链之后清除。
-- A 渲染后 trim 为空：清掉本次目标，在同一 turn 内继续等下一 A；本原因不结束。若到 `turn/end` 仍没有目标 A，按 `turn/end` 规则结束。
+- A 渲染后 trim 为空（无可见 reasoning/text/工具段）：清掉本次目标，在同一 turn 内继续等下一 A；本原因不结束。若到 `turn/end` 仍没有目标 A，按 `turn/end` 规则结束。
 
 结束条件：
 
@@ -226,7 +229,6 @@ DSH 事件是需求语言的一部分，研究文档中出现的事件、概念�
 #### 3.2.3 审批/问答期间
 
 - 审批或用户提问请求真正需要用户输入时，交互原因进入 active；FIFO 按上面的**生效 interval 统一行为**处理。交互提示本身仍走实时输出，不进入 FIFO、不带 footer。
-- 交互提示是实时输出，**不强制关闭仍开放的 A/B**；提示可能排在 A 的正文/工具段之前，A 仍按 2.1 的条件关闭。这是实时旁路的取舍。
 - 自动允许、不需要用户输入的审批不进入交互零间隔。
 - 该原因不设置目标 A，也不依赖 `assistant/message`。
 - 交互结束（回答、取消、超时、fail-closed）后：
@@ -243,28 +245,28 @@ DSH 事件是需求语言的一部分，研究文档中出现的事件、概念�
 - 交互期间用户消息/`turn/start` 目标 A 仍未发送时，交互结束不恢复，继续 0 到目标 A。
 - 目标 A 在交互期间发送后，目标原因清除，但交互原因继续 0 到交互结束。
 - `/output-interval` 在临时零间隔期间修改配置，不清除临时零间隔；结束后使用新配置值。
-- 审批/问答开始时 A 仍在 0.5s 窗口：提示先发、A 后发，不视为异常。
+
+补充说明（不是新增需求）：A/B 仍在 0.5s 窗口时不在 FIFO；交互提示走实时输出，所以提示可能先于 A 出现。这是 0.5s 窗口 + 临时零间隔的自然结果。
 
 #### 3.2.4 压缩期间
 
 - 生效：`compaction/start` 到达时，压缩期间临时零间隔生效（相关原因进入 active）；FIFO 按“生效 interval 统一行为”处理。
-- 结束：同一 active `compactionId` 的 `compaction/summary` 到达时，压缩期间临时零间隔结束；FIFO 按统一行为处理。
-  `K_summary` 作为零间隔下最后一个块，在它入发送链后结束压缩期间临时零间隔；K_summary 被屏蔽/为空时
-  仍然结束。
-- `compaction/end` 只在 summary 未到时兜底结束压缩期间临时零间隔；不产生气泡。
+- 结束：同一 active `compactionId` 的 `compaction/end` 到达时，压缩期间临时零间隔结束；FIFO 按统一行为处理。
+  `compaction/summary` 只产生 K_summary，不结束压缩期间临时零间隔；K_summary 在生效 0 下立即发送，interval 继续保持 0 到 `compaction/end`。
+- `compaction/end` 统一结束压缩期间临时零间隔；summary 未到也由 end 结束；不产生气泡。
 - 压缩期间临时零间隔不设置目标 A。
 - 手动 `/compact` 可以在 idle 运行（`compaction/start.turn = null`）：没有 turn 目标，K_start/K_summary 仍按普通完整块 flush；footer 取当时 status（通常 `idle`），但**不构成 idle 标记**、不触发 D。
 - K_summary 只在对应 `compaction/start` 的 `compactionId` 仍 active 时显示；没有匹配 start 的 summary 忽略（late attach 也不补显示）。
-- 空闲手动压缩不受 `/esc` 影响；`/esc` 只通过中断 running turn -> idle/reset 间接清除压缩零间隔。压缩零间隔的主动结束是 summary/end 或 reset。
+- 空闲手动压缩不受 `/esc` 影响；`/esc` 只通过中断 running turn -> idle/reset 间接清除压缩零间隔。压缩零间隔的主动结束是 end 或 reset。
 - 压缩被中断或退出时（idle、`/new`、`/resume`、主 agent 替换；running 中 `/esc` 经 idle 间接清除）强制清除压缩期间临时零间隔。
 
 验收至少覆盖：
 
-- `compaction/start` 后进入 0，`compaction/summary` 后恢复；
-- `/show-compact off` 或摘要为空时，没有 K_summary 但仍然恢复；
-- summary 未到、只有 `compaction/end(error)` 时，end 兜底恢复；
+- `compaction/start` 后进入 0，`compaction/end` 后恢复；
+- `/show-compact off` 或摘要为空时，没有 K_summary 但仍然在 end 后恢复；
+- summary 未到、只有 `compaction/end(error)` 时，end 恢复；
 - 与其它原因叠加时只清除压缩期间临时零间隔。
-- 手动 `/compact` 在 idle：K_start/K_summary 带 idle footer 但不是 idle 标记，不发 D；`/esc` 不清除压缩零间隔，summary/end 或 reset 才清除。
+- 手动 `/compact` 在 idle：K_start/K_summary 带 idle footer 但不是 idle 标记，不发 D；`/esc` 不清除压缩零间隔，end 或 reset 才清除。
 - 没有 active start 的 summary 不显示；同一 id 的 summary 只处理一次。
 
 ### 3.3 `turn/start`
@@ -306,16 +308,16 @@ DSH 事件是需求语言的一部分，研究文档中出现的事件、概念�
 - 实时输出**不带 footer**；不生成指标 footer，也不构成 idle 标记。
 - 实时输出不 flush 待聚合 FIFO；它可能插到待聚合正文前面。例外：`/output-interval` 会按生效 interval 处理 FIFO（见 3.2.1）；审批/问答提示按 3.2.3 进入交互临时零间隔。
 - 实时命令不触发、不恢复 3.2.2 的临时零间隔，也不消耗任何原因的目标 A；审批/问答提示按 3.2.3 单独处理。
-- 错误文本每个失败只显示一次：`agent/error` 和 `turn/end` 的 error 文本如果属于同一 `turn/step`，只发送一条；优先使用 `turn/end` 的结构化错误文本，`agent/error` 只在该 `turn/step` 没有对应 `turn/end` 错误时显示。
+- 错误文本每个失败只显示一次：同一 `turn/step` 的 `agent/error` 和 `turn/end` error **先到先发**，后到的忽略。
+- `agent/error` 立即实时发送；不缓存、不等待 `turn/end`，也不需要在 `turn/start`/idle 兜底。
 - `turn/end` 只有 `error` 原因发一条 `[错误] <文本>`；不带 footer；文本为空时用 `[错误] 当前回合失败。`；`aborted`、`max-tokens`、`blocked` 不额外发气泡。
-- `agent/error` 没有对应 `turn/end` 错误时，在下一个 `turn/start` 或 idle 前兜底发送；同一 `turn/step` 只保留一条。
-- 同一 `turn/step` 的多个 `agent/error` 保留第一条；`turn/end` 的结构化错误覆盖它。
-- `turn/start`/idle 的兜底错误在边界 flush 之前发送，可能排在待聚合正文之前；这是实时旁路的取舍。
+- 同一 `turn/step` 的多个 `agent/error` 只发第一条。
 
 验收至少覆盖：
 
-- 同一 `turn/step` 两个 `agent/error`：只发第一条；`turn/end` 结构化错误覆盖。
-- 没有 `turn/end` 时，在下一个 `turn/start` 或 idle 的边界 flush 之前兜底发送。
+- 同一 `turn/step` 先到 `agent/error`、后到 `turn/end` error：只发 `agent/error` 文本。
+- 同一 `turn/step` 先到 `turn/end` error、后到 `agent/error`：只发结构化文本。
+- `agent/error` 没有对应 `turn/end`：已经立即发送，不需要额外兜底。
 
 ### 3.6 状态提示与发送失败
 
