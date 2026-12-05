@@ -12,13 +12,13 @@
 
 | 事件 | 用途 |
 |---|---|
-| `session/event` `assistant/message` | 创建 A；清掉已接纳但未可见的输入；按需标记用户输入/回合开始目标；用 `data.stream`/`data.usage` 记录该 step 指标 |
+| `session/event` `assistant/message` | 创建 A；清掉已 claim 但未可见的输入；按需标记用户输入/`turnZero` 目标；用 `data.stream`/`data.usage` 记录该 step 指标 |
 | `session/event` `assistant/attempt` | 创建 E；从 `stream` 取 reasoning/text |
 | `session/event` `tool/call` | 吸收进 A，或创建 B；按 callId 记录 block 归属 |
 | `session/event` `tool/result` | 按 callId 找到对应 A/B；没有可接收块时创建 C；预登记未启动时先关来源 A 再 C |
 | `session/event` `step/start` | drain A/B；生效 0 时 flush，>0 时确保 timer；ttft 的 t0 |
 | `session/event` `turn/start` | 触发 turnZero；drain + flush 上一 turn；清 call registry；清缺失 end 的 compactionZero |
-| `session/event` `turn/end` | 不 flush；清掉本轮不可能再产生目标的用户输入/回合开始原因；错误按 turn 去重（`turn/end` 无 step） |
+| `session/event` `turn/end` | 不 flush；清掉本轮不可能再产生目标的用户输入/`turnZero` 原因；错误按 turn 去重（`turn/end` 无 step） |
 | `session/event` `request/context` | ctx/window 指标 |
 | `agent/status` `running → idle` | 强制重置全部 interval 原因；关闭 A/B；flush idle 或发 D |
 | `agent/status` `idle → running` | 只更新 status，不发气泡 |
@@ -51,9 +51,9 @@
 - `compaction/start.turn = null` 表示 idle 手动压缩：没有 `turnZero`；K 块 footer 取当前 status（通常 `idle`），但不构成 idle 标记、不发 D。
 - `compaction/summary` 只显示 K_summary，不清除 `compactionZero`；`compaction/end` 负责清除并重算 interval。两者不做 id 配对，按 live 事件顺序处理。
 - `compaction/end` 只在 `compactionZero == true` 时清除并 apply；无 active 的 end 直接忽略，避免无谓取消/重启 FIFO timer。
-- `agent/inbox/claimed` 只把消息从“未接纳”移到“已接纳、待可见”；它不直接满足目标条件。只有同一 id 的 `user/message` 出现，才认为模型可见。
-- 已接纳但在该 step 的 `assistant/message` 之前没有 `user/message` 的消息，视为不会产生目标 A：创建 A 时移除；到 `turn/end` 仍未出现的也移除。
-- 一个 A 可以同时是“用户输入原因”和“回合开始原因”的目标，因此 A/FifoItem 用 `targetGenerations` 保存多个目标 generation。
+- `agent/inbox/claimed` 只把消息从“未 claim”移到“已 claim、待可见”；它不直接满足目标条件。只有同一 id 的 `user/message` 出现，才认为模型可见。
+- 已 claim 但在该 step 的 `assistant/message` 之前没有 `user/message` 的消息，视为不会产生目标 A：创建 A 时移除；到 `turn/end` 仍未出现的也移除。
+- 一个 A 可以同时是 `userInputZero` 和 `turnZero` 的目标，因此 A/FifoItem 用 `targetGenerations` 保存多个目标 generation。
 
 ### 1.2 Core 触发接口
 
@@ -136,12 +136,12 @@ IntervalState = {
   generationCounter,          // 单调递增，用于目标 A 失效
   userInputZero: {
     generation,
-    pendingAnchors: Set<MessageId>,  // 已登记，尚未被 agent 接纳
-    claimedAnchors: Set<MessageId>,  // 已接纳，尚未写成 user/message
+    pendingAnchors: Set<MessageId>,  // 已登记，尚未被 agent claim
+    claimedAnchors: Set<MessageId>,  // 已 claim，尚未写成 user/message
     visibleAnchors: Set<MessageId>,  // 已成为 user/message，尚未等到目标 A
     targetAId: string | null,
   } | null,
-  turnZero: {
+  turnZero: {                 // turn/start 原因
     generation,
     targetAId: string | null,
     open: boolean,             // turn/end 后为 false；空目标若此时关闭则直接结束
@@ -194,7 +194,7 @@ CallRecord = {
 - `tool/call` 到达时按 callId 找记录；没有就创建（name/args 取 `tool/call`）；创建 A/B 时把 owner 写成 `{ kind, blockId }`。是否吸收进 A 直接用 `tool/call` 自己的 `turn/step` 与 A 比较，不依赖记录。
 - `tool/result` 用 `data.message.source.callId ?? data.message.toolCallId` 查记录；再用 owner.blockId 找到具体开放块。
 - 多个 B 可以同时开放；result 必须绑定到 owner.blockId，不能按“当前 B”或块类型猜测。
-- 记录保留到本轮结束（idle 或 `turn/start`），用于识别晚到结果；之后清理。
+- 记录保留到下一个 `turn/start` 或 idle，用于识别晚到结果；之后清理。
 - 没有 callId 或查不到记录：孤立 result，只 `logger.warn`，不产生气泡。
 - 查不到记录的孤立 result 不影响 A 的窗口，也不触发 A 提前关闭。
 - owner 为 null（预登记但 call 从未启动）的 result：若 `sourceAId` 对应的 A 仍开放，先 `pushComplete(close(sourceA))` 再 `pushComplete(createC(rec, result))`，保证 A 在 C 前；来源 A 已关闭/不存在则直接入队 C。
@@ -210,7 +210,7 @@ A = createAssistantBlock(data)       // data: { turn, step, message, stream, usa
 openBlocks.push(A)
 A.targetGenerations = {}
 
-// 已接纳但到 A 仍没有 user/message 的输入，不会产生目标 A
+// 已 claim 但到 A 仍没有 user/message 的输入，不会产生目标 A
 if interval.userInputZero != null
    && interval.userInputZero.claimedAnchors.size > 0:
     interval.userInputZero.claimedAnchors.clear()
@@ -225,7 +225,7 @@ if interval.userInputZero != null
     A.targetGenerations.userInput = interval.userInputZero.generation
     interval.userInputZero.targetAId = A.id
 
-// 回合开始原因：与本 turn 的用户消息可见性无关
+// `turnZero`：与本 turn 的用户消息可见性无关
 if interval.turnZero != null
    && interval.turnZero.targetAId == null:
     A.targetGenerations.turn = interval.turnZero.generation
@@ -244,7 +244,7 @@ else:
 - A 在 idle、下一个 `step/start`、下一个 `turn/start`、窗口超时、或本 A 预登记但从未启动的 result 到达时关闭；`turn/end` 不提前关闭。
 - A 渲染为空（`/show-*` 后无可见内容）时关闭阶段丢弃；`/show-*` 只影响 render，不改变创建/窗口/目标/入队；工具段先 `/show-tools` 后 `/show-tools-result`。
 - 用户输入目标只在 pending/claimed 为空、visible 非空、尚无目标时选；claimed 后没有 `user/message` 由 A 创建或 `turn/end` 按丢失清理（pre-step reject/rewrite 无 discarded，见 [压缩、inbox 与错误事件](../research/dsh-compaction-events.md) §3）。
-- 回合开始目标独立选；同一个 A 可带两个 generation；目标变空时清 `targetAId`、等下一 A，不恢复 interval；旧 generation 的目标晚发不会恢复原因。
+- `turnZero` 目标独立选；同一个 A 可带两个 generation；目标变空时清 `targetAId`、等下一 A，不恢复 interval；旧 generation 的目标晚发不会恢复原因。
 - A 的 `metrics` 取该 step 的 ttft/tps，没有则 footer 显示 `--`。
 
 ### 4.2 tool/call
@@ -389,7 +389,7 @@ effectiveSec():
 ```
 
 - 原因集合可以叠加；集合非空时生效 interval 为 0，最后一个原因清除后恢复 `configuredSec`。
-- 同一类原因重复触发只更新自身状态（用户输入的 generation/anchors/target，回合开始的 generation/target，交互的 token，压缩的置位），不新增计数。
+- 同一类原因重复触发只更新自身状态（用户输入的 generation/anchors/target，`turnZero` 的 generation/target，交互的 token，压缩的置位），不新增计数。
 - `configuredSec` 只由 `/output-interval` 修改；`onUserInput`、`turn/start`、交互开始/结束、压缩开始/结束、idle 都不改配置值。
 
 ```text
@@ -429,7 +429,7 @@ activateTurnZero():
 - 每次用户输入只推进 `userInputZero.generation`；每个 `turn/start` 只推进 `turnZero.generation` 并置 `open = true`。两者互不覆盖。
 - `pendingAnchors`/`claimedAnchors` 在 active 状态下保留；新的用户输入不会丢掉尚未可见的消息。
 - `clearUserInputZero()`：仅清除用户输入原因；其它原因不受影响。
-- `clearTurnZero()`：仅清除回合开始原因；其它原因不受影响。
+- `clearTurnZero()`：仅清除 `turnZero`；其它原因不受影响。
 - `clearCompactionZero()`：`compactionZero = false`；仅清除压缩期间临时零间隔，其它原因不受影响。
 - `resetIntervalReasons()`：清空四个原因（`userInputZero = null`、`turnZero = null`、`interactionZero = false`、`compactionZero = false`）、`interactionGeneration++`、取消 output timer；不改 `configuredSec`。
 
@@ -471,9 +471,9 @@ settleUserInputReason():
 ```
 
 - `agent/inbox/claimed` 只把消息从 `pendingAnchors` 移到 `claimedAnchors`，不直接满足目标；同一 id 的 `user/message` 只对已登记 id 生效，移入 `visibleAnchors` 才表示模型可见。
-- 已接纳但到该 step 的 `assistant/message` 前仍没有 `user/message` 的输入，不会产生目标 A：创建 A 时清掉 `claimedAnchors`；如果还有 `visibleAnchors`，用户输入原因继续等 A；只有三者都空且没有目标时才结束。
+- 已 claim 但到该 step 的 `assistant/message` 前仍没有 `user/message` 的输入，不会产生目标 A：创建 A 时清掉 `claimedAnchors`；如果还有 `visibleAnchors`，用户输入原因继续等 A；只有三者都空且没有目标时才结束。
 - `turn/end` 时仍未出现的 `claimedAnchors` 和 `visibleAnchors` 都清除：本轮不能再选新的目标 A。如果已有目标 A（`targetAId` 非空），保留该目标等它发送/变空；`pendingAnchors` 可留到下一个 turn。
-- 消息在接纳前被移除时由 `agent/inbox/discarded` 清理；core 投递失败时由 `onUserAnchorDiscarded` 清理；只有确实移除了某个 pending/claimed id 时才调用 `settleUserInputReason()`，无关的 discarded 不能清掉仍在等待 A 的用户输入原因。
+- 消息在 claim 前被移除时由 `agent/inbox/discarded` 清理；core 投递失败时由 `onUserAnchorDiscarded` 清理；只有确实移除了某个 pending/claimed id 时才调用 `settleUserInputReason()`，无关的 discarded 不能清掉仍在等待 A 的用户输入原因。
 - 用户输入原因的目标 A 只在 `pendingAnchors` 和 `claimedAnchors` 都为空、且 `visibleAnchors` 非空时选；多个用户消息时，等所有仍等待的消息都可见或移除。
 - `settleUserInputReason()` 只在 `pendingAnchors`、`claimedAnchors`、`visibleAnchors` 都为空且没有 `targetAId` 时清除；只要还有已可见输入在等 A，就保持用户输入原因。
 - 目标 A 发送后整个 `userInputZero` 清除，`visibleAnchors` 随之丢弃；可见输入和丢失输入同时存在时，丢失清理不能误清可见输入的等待状态。
@@ -598,9 +598,9 @@ on step/start:
 
 - `step/start` 在生效 >0 时也必须确保 FIFO 有 timer；否则 drain 进来的块会一直等。
 - 生效 0 时边界块立即 flush，不允许跨 step 聚合。
-- 目标 A 可能在 drain 批次中；flush 时按 `targetGenerations` 分别判定用户输入/回合开始原因。
+- 目标 A 可能在 drain 批次中；flush 时按 `targetGenerations` 分别判定用户输入/`turnZero` 原因。
 - 目标 A 渲染为空时清对应原因的目标；用户输入原因若仍有 `visibleAnchors`，下一 A 可再成为目标；若 `visibleAnchors` 已因 `turn/end` 清空，`settleUserInputReason()` 会结束已无等待的用户输入原因。
-- 回合开始原因在 `turn/end` 后标记 `open = false`；如果目标 A 之后才渲染为空，`close()` 直接清 `turnZero`，不再等下一 A。
+- `turnZero` 在 `turn/end` 后标记 `open = false`；如果目标 A 之后才渲染为空，`close()` 直接清 `turnZero`，不再等下一 A。
 - A/B 的 timer 取消，块按创建顺序进入 FIFO。
 - 一次 `drainOpenBlocks` 关闭多个 A/B 时，它们按创建顺序进入 FIFO；`step/start` 在生效 0 时一次 flush，生效 >0 时 ensure timer。`turn/start`/idle 的边界规则见 5.5/5.7。正常最多一个 A，多个 B 是异常。
 - `step/start` / `turn/start` 时仍有开放 B 属于异常：`warnIfOpenB()` 记录 warning，随后按创建顺序关闭；边界 flush 的 footer 是 `running`。
@@ -618,7 +618,7 @@ onUserInput(messageId):
 - 临时零间隔从 `imi_core_input()` 判定为非命令消息时开始，不是从 claim/可见开始。
 - 激活时先推进 generation、清空旧目标，再 apply flush；不关闭 A/B。
 - 用户消息 id 由 core 在投递前传入；不能投递后补注册。
-- 接纳后 pre-step reject/rewrite 导致没有 `user/message`：在该 step 的 A 或 `turn/end` 按丢失处理；已丢弃的消息不追溯已产生的 A，之后的第一个满足条件的 A 重新成为目标。
+- claim 后 pre-step reject/rewrite 导致没有 `user/message`：在该 step 的 A 或 `turn/end` 按丢失处理；已丢弃的消息不追溯已产生的 A，之后的第一个满足条件的 A 重新成为目标。
 - 如果 core 只能传纯文本，需改成先创建 `UserMessage` 拿 id 再投递；会话创建/投递失败时 core 调 `onUserAnchorDiscarded`，失败后无 agent 则 `resetOutputState`。
 
 ### 5.5 `turn/start`
@@ -659,10 +659,10 @@ on turn/end:
 - 不关闭 A，不 flush，不发气泡。
 - 如果后面是 `turn/start`，由它 drain + flush。
 - 如果后面是 idle，由 idle 折 footer。
-- 清掉本轮已接纳但没有变成 `user/message` 的输入，并清掉 `visibleAnchors`：本轮不能再选新的目标 A。
-- claimed 未可见按丢失移除；pending 保留到下一 turn；与需求 3.2.2.2 的本轮结束规则一致。
+- 清掉本轮已 claim 但没有变成 `user/message` 的输入，并清掉 `visibleAnchors`：本轮不能再选新的目标 A。
+- claimed 未可见按丢失移除；pending 保留到下一 turn；与需求 3.2.2.2 的 `turn/end` 规则一致。
 - 如果已有目标 A（`targetAId` 非空），保留该目标，等它发送或变空；目标 A 发送后清除用户输入原因，目标 A 变空则由 `close()` 清目标并 `settleUserInputReason()`（没有 pending/claimed/visible 时结束）。
-- `pendingAnchors` 没有变动，可以留到下一个 turn；它们尚未被 agent 接纳。
+- `pendingAnchors` 没有变动，可以留到下一个 turn；它们尚未被 agent claim。
 - 如果 `turnZero.targetAId == null`，本轮已不可能再产生目标 A，结束 `turnZero`；目标 A 已产生（openBlocks/FIFO 中）时保留并标记 `open = false`，等它发送；如果它随后渲染为空，`close()` 直接结束 `turnZero`。
 - 先按第 7 节处理 `turn/end` error：同一个 turn 只发一条固定错误气泡；`turn/end` 没有 `step`，错误去重按 turn；`agent/error` 已实时发送，不需要缓存/兜底。
 
@@ -782,8 +782,8 @@ on session/event compaction/end:
 - 压缩事件不做 `compactionId` 配对：DSH 保证 start 先于 summary、end 最后；唯一例外是插件在压缩中途晚加载（错过 start），此时按 live 事件显示 K_summary，不补 K_start，也不设置 `compactionZero`，随后的 end 不清除任何原因。
 - 压缩期间临时零间隔不设置目标 A。
 - `compaction/start.turn = null` 是 idle 手动压缩：没有 `turnZero`，K 块 footer 取当前 status（通常 `idle`），但不构成 idle 标记、不发 D。
-- 空闲手动压缩可被 `/esc` 取消：core abort `/compact` 的命令 signal，DSH 以 `compaction/end(error)` 关闭；状态机只按 end 清理，K 块保留。正常结束也是 end；缺失 end 时由下一条 `turn/start`、`running → idle` 或 reset 清除。
-- 压缩零间隔的恢复点：`compaction/end`、下一条主 agent `turn/start`、`running → idle`、reset 类（`/new`、`/resume`、主 agent 替换）。需求里的“中断/退出”对应：running 中 `/esc` 走 `running → idle`（或已到达的 end），空闲手动压缩 `/esc` 走 abort 后的 `compaction/end(error)`；插件退出/进程结束不再有输出，backend 断连不改变输出状态机；缺失 end 时靠下一条 `turn/start`、`running → idle` 或 reset。
+- idle 手动压缩可被 `/esc` 取消：core abort `/compact` 的命令 signal，DSH 以 `compaction/end(error)` 关闭；状态机只按 end 清理，K 块保留。正常结束也是 end；缺失 end 时由下一条 `turn/start`、`running → idle` 或 reset 清除。
+- 压缩零间隔的恢复点：`compaction/end`、下一条主 agent `turn/start`、`running → idle`、reset 类（`/new`、`/resume`、主 agent 替换）。需求里的“中断/退出”对应：running 中 `/esc` 走 `running → idle`（或已到达的 end），idle 手动压缩 `/esc` 走 abort 后的 `compaction/end(error)`；插件退出/进程结束不再有输出，backend 断连不改变输出状态机；缺失 end 时靠下一条 `turn/start`、`running → idle` 或 reset。
 
 ### 5.11 会话切换与主 agent 替换
 
@@ -932,7 +932,7 @@ isFailureBubble(text):
 - **目标 A vs interaction 开始/结束**：interaction 不改变 `userInputZero`/`turnZero` 的 generation；flush 若包含目标 A，按 `targetGenerations` 分别清除；interaction 仍 active 时保持 0。
 - **目标 A vs `/output-interval`**：不清除任何原因；如果生效 0，命令 flush 可能发送目标 A；清除后如果还有 interaction 则继续 0，否则用新配置值。
 - **目标 A vs idle**：idle 先 resetIntervalReasons，再 drain/flush；目标 A 只拿到 idle footer，不再恢复。
-- **目标 A vs 空块**：目标 A 渲染为空时清对应原因的 `targetAId`；turn 尚未结束且用户输入原因仍有 `visibleAnchors` 时等下一 A；若已 `turn/end`（用户输入 `visibleAnchors` 已清、回合开始 `open == false`），对应原因直接结束，不跨 turn 等新 A。
+- **目标 A vs 空块**：目标 A 渲染为空时清对应原因的 `targetAId`；turn 尚未结束且用户输入原因仍有 `visibleAnchors` 时等下一 A；若已 `turn/end`（用户输入 `visibleAnchors` 已清、`turnZero.open == false`），对应原因直接结束，不跨 turn 等新 A。
 - **idle vs 0.5s timer**：idle 先到则取消 timer 并 drain；timer 先到则块已入 FIFO。两种都只产生一个 idle 提示。
 - **手动压缩 vs idle 标记**：K 块在 idle 状态 flush 时 footer 为 idle，但它是普通块，不构成 idle 标记、不参与 N 推断。
 - **show 过滤 vs 状态机**：`/show-*` 只影响 render；call/result 仍创建/关闭块，空块在 pushComplete/close 按 trim 丢弃。call 被 `/show-tools` 过滤时 result 也不可见，不能出现 only-result 气泡。
@@ -958,15 +958,15 @@ isFailureBubble(text):
 - **A/B/C 归属**：多个 B 的 result 按 callId/blockId 回到各自块；A 内多 call 按 call 顺序渲染，不按 result 到达顺序；`tool/call` 按自身 `turn/step` 被 A 吸收，不依赖 `CallRecord` 坐标；预登记未启动的 result 在来源 A 仍开放时先关 A 再 C；`toolSettleDelayMs = 0` 时 A/B 立即关、随后 result 走 C；孤立 result 只告警。
 - **窗口与过滤**：A/B 窗口用处理时 `Date.now()`；窗口过期后的 result 走 C；`/show-*` 只影响 render，call 被隐藏时 result 也不可见，空块/空目标按规则丢弃；A/E 只剩隐藏 reasoning 时不发送。
 - **用户输入锚点**：从输入到目标 A 保持 0；未 claim/未可见期间不恢复；可见前产生的 A 不是目标；多条输入须全部可见/移除后才选目标；新输入使旧目标失效，旧 A 晚发/变空不影响新原因。
-- **输入丢失与结束**：可见前丢弃只清该输入；部分丢失不结束仍有可见输入的等待；接纳后 reject/rewrite 或无 `user/message` 在 A/turn-end 清理；无关 discarded 不清原因；目标 A 为空时同 turn 等下一 A，turn-end 后变空则结束。
-- **用户输入 vs 回合开始**：用户输入失败只结束 `userInputZero`，`turnZero` 仍等本 turn 首条 A；两者可命同一个 A；一个原因结束不启动 timer。
-- **回合边界**：`turn/start` 激活 flush 发出上一 turn 的 A，可结束 `userInputZero` 但不消耗本 turn 的 `turnZero` 目标；`turn/end` 时目标 A 已产生未发送不提前结束，之后变空（`open=false`）才结束；多 turn 运行中上一 turn 输出及时发出；`step/start` 在生效 >0 时确保 FIFO timer；边界 drain 多块合并为一次 flush、一个 footer。
+- **输入丢失与结束**：可见前丢弃只清该输入；部分丢失不结束仍有可见输入的等待；claim 后 reject/rewrite 或无 `user/message` 在 A/turn-end 清理；无关 discarded 不清原因；目标 A 为空时同 turn 等下一 A，turn-end 后变空则结束。
+- **用户输入 vs `turnZero`**：用户输入失败只结束 `userInputZero`，`turnZero` 仍等本 turn 首条 A；两者可命同一个 A；一个原因结束不启动 timer。
+- **turn 边界**：`turn/start` 激活 flush 发出上一 turn 的 A，可结束 `userInputZero` 但不消耗本 turn 的 `turnZero` 目标；`turn/end` 时目标 A 已产生未发送不提前结束，之后变空（`open=false`）才结束；多 turn 运行中上一 turn 输出及时发出；`step/start` 在生效 >0 时确保 FIFO timer；边界 drain 多块合并为一次 flush、一个 footer。
 - **idle**：强制清全部原因/锚点/目标；FIFO 非空折 idle footer 不发 D，空则 D；异常开放 B 用 running footer + D；timer 与 idle 先后只产生一个 idle 提示；维护压缩不触发 idle 恢复。
 - **`/output-interval`**：只改配置，不清原因/锚点/目标；0 时 flush 但不强制关闭窗口 A/B；恢复后使用新配置值。
 - **interaction**：开始 flush 并进入 0，结束只清 interaction；与目标 A 交错时继续 0 到目标 A；旧 token 的 end 被忽略，重复 end 幂等。
 - **N**：`step/start` 后入 FIFO，排在更早 A/B 之后；>0 时可在 idle 聚合气泡 footer 上方、不发 D；已 flush 的在 idle 标记前，唤醒型在 idle 标记后；N 在下一个 idle 气泡 M2 里时对 M2 是之前、对上一个 M1 是之后；不恢复原因/不消耗目标；切换时未 flush 丢弃；20 行截断与 `/show-subagent-result` off 生效。
 - **错误**：同一个 turn 先到先发，`agent/error` 无 `turn/end` 也已发送；两个 `agent/error` 或多个来源只发一条。
-- **reset/切换**：`/new` 空闲 reset 后回复无 footer、下一次 footer 用当前 status/`--` 指标、pin seed；`/new` 运行中拒绝且不 reset；`/resume` 先 reset 再 pin（或 reset 后重新 pin）；旧 timer/token/interaction 不污染新会话；晚加载只 seed 不重放。
+- **reset/切换**：`/new` 在 idle 时 reset 后回复无 footer、下一次 footer 用当前 status/`--` 指标、pin seed；`/new` 运行中拒绝且不 reset；`/resume` 先 reset 再 pin（或 reset 后重新 pin）；旧 timer/token/interaction 不污染新会话；晚加载只 seed 不重放。
 - **压缩**：start 进入 0、K_start；summary 只在 on 且 render 非空时显示，不结束 0；active end 才恢复；无 active 的 end 忽略且不动 timer；idle 手动压缩 K 带 idle footer 但不是 idle 标记、不发 D；`/esc` 取消由 end 收尾；缺失 end 由 turn-start/idle/reset 兜底；晚加载 summary 不建立原因；主 agent 替换丢弃旧压缩状态。
 - **发送链与指标**：慢 send 不改变入队顺序；失败气泡插队首且自身失败不递归；`output.closed` 后不再 send；一次 flush 只调用一次 send；footer 只用最后一块 tps/ttft + 当前 ctx/status，D/实时输出/状态提示无 footer。
 - **thinkingMs**：reasoning 始终一块；累计活跃区间；整数秒，缺记录/算不出省略。
