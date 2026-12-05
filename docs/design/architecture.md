@@ -21,8 +21,9 @@ dsh-imi 是 DSH 的**界面/窗口**，不是第二套 agent、工具或配置�
 2. **一个 dsh 进程 = 一个 bot 账号 = 一个前台窗口 = 一个 backend 实例。**
    一个进程只加载一个 backend、只登录一个账号；多个 bot 用多个进程。
 3. **只有文本过界。**
-   核心不知道 sender、message id、群/私聊、输出点和平台能力；backend 不知道
-   DSH 会话、命令、agent 和审批语义。
+   核心不知道平台 message id、sender、群/私聊、输出点和平台能力；backend 不知道
+   DSH 会话、命令、agent 和审批语义。核心只知道自己的 DSH `UserMessage` id，用于
+   输出流控的插话锚点，不把它当作平台身份。
 4. **dsh-tui 是默认行为基线。**
    dsh-imi 的用户可见行为默认照 dsh-tui；无法映射到 IM 的行为（没有输入框、菜单、
    可替换 transcript、dock 等）时，先记录到需求定义记录，不自行发明。
@@ -94,7 +95,7 @@ backend 不负责：创建/恢复会话、解析命令、审批/问答业务语�
 ## 6. 文档
 
 - [backend 合同](backend-contract.md)：core↔backend 的四个函数、过滤、引用、输出点、发送。
-- [输出流控](output-flow.md)：完整块、0.5s 工具窗口、OutputFifo、idle 折叠、发送。
+- [输出流控](output-flow.md)：完整块、0.5s 工具窗口、OutputFifo、临时零间隔/目标 A、idle 折叠、N status-only footer、发送。
 - [需求索引](../requirements/README.md)：窗口/会话、输入/插话/`/esc`、交互、输出、底栏、工具、命令。
 - [研究索引](../research/README.md)：DSH 事件序列、异步消息、dsh-tui 行为证据。
 - [fake-tui backend](../../backends/fake-tui/docs/README.md)：本地聊天环境、配置、验证。

@@ -2,6 +2,7 @@
 
 > 只写用户能看到什么、什么时候看到、失败看到什么。
 > 不写事件名、timer、call registry、数据结构或算法；实现方式由实现者自由决定。
+> 例外：[完整块与输出顺序](output-flow.md) 的临时零间隔/目标 A 需要精确触发时机，允许写时序约束；具体数据结构、timer 和算法仍只在 design。
 > 设计只保留 [原则/边界](../design/architecture.md)、[backend API](../design/backend-contract.md)、
 > [FIFO/流控](../design/output-flow.md)；研究见 [research](../research/README.md)。
 
@@ -11,8 +12,8 @@
 - [输入、插话与 `/esc`](input-turn-control.md)：一气泡一输入、命令/插话/followup 分流、插话成功气泡、`/esc`。
 - [审批与问卷](interactions.md)：模态、选项/自定义答案、多题、超时、`/esc`。
 - [消息与输入](messages-and-output.md)：过滤、`@`、引用拼装、附件、回答引用。
-- [完整块与输出顺序](output-flow.md)：正文/工具/尝试/异步通知/idle 的可见顺序。
-- [状态与底栏](status-footer.md)：footer、tps/ttft/ctx、idle 提示。
+- [完整块与输出顺序](output-flow.md)：正文/工具/尝试/异步通知/idle 的可见顺序、临时零间隔与目标 A。
+- [状态与底栏](status-footer.md)：footer、tps/ttft/ctx、idle 提示、N status-only footer。
 - [工具与渲染](tools-and-rendering.md)：bash/read/write/edit/问卷/子 agent/通用 fallback。
 - [命令与配置](commands-and-config.md)：命令表、running gate、参数、输出、profile/偏好。
 - [需求定义记录](definitions.md)：本轮定义、明确不做、审核重点。
@@ -26,4 +27,5 @@
 - 用户可见行为默认照 dsh-tui；无法映射到 IM 的行为先记录到需求定义记录，不自行发明。
 - 模型只看到纯文本；消息来源、聊天框、输出点由 backend 维护。
 - 窗口设置和共享偏好分开：偏好只做下一次新会话的默认值。
-- 输出支持 `outputIntervalSec = 0`（立即）和 `> 0`（聚合）；异步通知走旁路，不带 footer。
+- 输出使用配置值 `outputIntervalSec`（0 立即 / >0 聚合）和临时零间隔（用户消息、每个 `turn/start` 后首条 A 立即；审批/问答期间也临时为 0；idle 强制恢复）；`/output-interval` 修改配置不清除临时零间隔。
+- 异步通知走旁路，末尾带 status-only `running` footer；去重、截断与控制命令见 [工具与渲染](tools-and-rendering.md)。

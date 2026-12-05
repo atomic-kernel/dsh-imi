@@ -60,12 +60,14 @@
 
 ### 输出与工具
 
-- A/B/C/D 的 0.5s 窗口是需求：`toolSettleDelayMs` 默认 500ms；A 即使没有 tool-call 也启动，B 有自己的窗口，0 表示不等待。详见 [完整块与输出顺序](output-flow.md)。
+- A/B 的 0.5s 窗口是需求：`toolSettleDelayMs` 默认 500ms；A 即使没有 tool-call 也启动，B 有自己的窗口，0 表示不等待；C/E 不受窗口影响。详见 [完整块与输出顺序](output-flow.md)。
+- 临时零间隔：用户消息、每个 `turn/start`、审批/问卷展示期间生效 interval 临时 0；用户消息持续到进入 agent 后首条可发送 A，`turn/start` 持续到该 turn 首条 A，审批/问卷持续到交互结束；`idle` 强制恢复；`/output-interval` 修改配置不清除临时零间隔。详见 [完整块与输出顺序](output-flow.md) 3.2。
 - 独立结果：`[工具结果] <工具名>` + 结果；错误 `[工具失败] <工具名>`。
 - 尝试：`[尝试]` + 思考/正文；无失败标记、不合并。
 - 异步：展示 `tool-jobs` / `subagent-settled` / `agent-message` / `team-message` /
   `webhook` / `schedule`，标签 `[任务]` / `[子 agent]` / `[agent]` / `[team]` /
-  `[webhook]` / `[schedule]`；最多 20 行；不去重、不扩展来源。
+  `[webhook]` / `[schedule]`；最多 20 行；不去重、不扩展来源；末尾带 status-only
+  `running` footer（无指标）。
 - `/show-subagent-result` 默认 on，控制 `[子 agent]` 结论；主 agent→子 agent 的消息/工具调用
   仍是 tool/call，不受影响。
 - `/show-compact` 默认 off；on 时显示 `[压缩摘要]` + 摘要全文，不带 footer，不进聚合队列。
@@ -112,4 +114,4 @@
 6. 异步展示六类，不去重。
 7. footer 固定格式和 `--` 占位。
 8. `/show-compact` 默认 off、`/show-subagent-result` 默认 on。
-9. A/B/C/D 的 0.5s 窗口（`toolSettleDelayMs`，默认 500ms）是需求，不是可删的实现细节。
+9. A/B 的 0.5s 窗口（`toolSettleDelayMs`，默认 500ms）是需求，不是可删的实现细节；C/E 不受窗口影响。

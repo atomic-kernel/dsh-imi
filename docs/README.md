@@ -28,7 +28,7 @@ docs/
 ├─ design/                   核心设计，只有三块
 │  ├─ architecture.md        设计原则/边界
 │  ├─ backend-contract.md    core↔backend API
-│  └─ output-flow.md         FIFO/流控
+│  └─ output-flow.md         FIFO/临时零间隔/异步 N/发送
 └─ research/                 DSH/dsh-tui 行为研究
    ├─ dsh-agent-event-sequence.md
    ├─ dsh-async-events.md
@@ -45,7 +45,7 @@ docs/
 
 | 类型 | 放什么 | 不放什么 |
 |---|---|---|
-| requirements | 用户能看到什么、何时看到、失败看到什么；命令、配置、交互、输出格式 | 事件名、timer、call registry、数据结构、算法 |
+| requirements | 用户能看到什么、何时看到、失败看到什么；命令、配置、交互、输出格式；output-flow 的临时零间隔/目标 A 时序约束 | 事件名、timer、call registry、数据结构、算法（output-flow 例外） |
 | design | 设计原则/进程边界、core↔backend API、FIFO/流控 | 用户可见格式、迁移进度、历史方案 |
 | research | DSH/dsh-tui 的实测行为、代码证据 | dsh-imi 的最终取舍 |
 | AGENTS.md | 当前目录迁移状态、实现 TODO、阻塞问题 | 长期设计说明 |
@@ -56,7 +56,7 @@ docs/
 - 一次用户气泡 = 一次 `imi_core_input()` = 一次 dsh-tui 输入框 Enter 提交。
 - 一次 `/esc` = 按一次 Esc 键：审批/问卷 > 中断 turn > 无动作，分层处理。
 - 用户可见行为默认照 dsh-tui；无法映射到 IM 的行为先记录到需求定义记录，不自行发明。
-- 完整块进入 FIFO 不带 footer；footer 只在发送时生成一次。
+- 完整块进入 FIFO 不带指标 footer；footer 只在发送时生成一次；异步 N 带 status-only `running` footer。
 
 ## 输出文档
 

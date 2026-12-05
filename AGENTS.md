@@ -67,10 +67,13 @@ AGENTS.md
 - [ ] 实现 `assistant/attempt` E 块：独立即时补充块，不参与 0.5s；0 模式不参与 idle 折叠，>0 作为普通完整块进 FIFO。
 - [ ] 实现 A 的 0.5s 窗口：吸收本 step 的 `tool/call`/`tool/result`；idle、step/start、turn/start 提前关闭；`toolSettleDelayMs`。
 - [ ] 实现 B/C：窗口外 call 独立成块，晚到 result 独立成块；孤立 result 只告警不发气泡。
-- [ ] 实现 OutputFifo：完整块无 footer 入队；=0 立即 flush；>0 一次性 interval timer 合并，flush 时加一个 footer。
-- [ ] 实现特殊 flush：用户非命令消息 flush + `flushNext`；`turn/start` flush 上一 turn；`step/start` 在 0 模式 flush；idle 折 footer 或 D。
-- [ ] 实现实时命令旁路：不进 FIFO、带自己的 footer、不 flush FIFO、不消耗 `flushNext`。
-- [ ] 实现异步 N：`user/message` 白名单 source，绕过 FIFO、无 footer；`job/settled` 不显示；`subagent-settled` 受 `/show-subagent-result` 控制（默认 on）。
+- [ ] 实现 OutputFifo：完整块无指标 footer 入队；生效 0 立即 flush；>0 一次性 interval timer 合并，flush 时加一个 footer。
+- [ ] 实现临时零间隔：`configuredSec`/`effectiveSec`；用户消息从 `imi_core_input` 开始，锚点为 `user/message`，目标 A 发送后恢复；每个 `turn/start` 触发；审批/问卷展示期间触发、交互结束恢复；`idle` 强制恢复；`/output-interval` 不清除临时状态。
+- [ ] 实现目标 A/锚点：pending anchors、generation、`targetGeneration`；旧目标失效不恢复；空目标跳过；`/new`/`/resume` 清理。
+- [ ] 实现特殊 flush：用户消息/turn/start/交互开始激活 flush 不恢复；`step/start` 生效 0 flush、>0 确保 timer；idle 折 footer 或 D。
+- [ ] 实现实时命令旁路：不进 FIFO、带自己的 footer、不 flush FIFO、不恢复临时零间隔、不消耗目标 A。
+- [ ] 实现异步 N：`user/message` 白名单 source，绕过 FIFO，末尾 status-only `running` footer（无指标），不恢复临时零间隔；`job/settled` 不显示；`subagent-settled` 受 `/show-subagent-result` 控制（默认 on）。
+- [ ] 实现以下沉/恢复：`/new`/`/resume` reset 清空 mainAgent pin、FIFO、开放块、锚点和交互原因；首次创建只 pin 不 reset；reset/idle 后旧交互 token 失效；不重放 resume 历史。
 - [ ] 实现工具渲染：bash/read/write/edit/问卷/子 agent + 通用 fallback；bash 结果原样显示（不拆 stdout/stderr、不解析 exit code）、行数/截断；压缩摘要受 `/show-compact` 控制。
 - [ ] 实现 `/show-tools`、`/show-tools-result`、`/show-thinking`、`/show-compact`、`/show-subagent-result`、`/output-interval`。
 - [ ] 实现状态缓存、无 running 气泡、idle 只折聚合 footer、异常 B 告警、D 仅本轮最后。
@@ -78,14 +81,14 @@ AGENTS.md
 - [ ] 实现 tps/ttft/ctx 计算与底栏（需 `step/start`、`turn/end`、usage、stream、contextWindow）。
 - [ ] 全量工具显示：所有调用/结果都显示，不再提供“只看进度”的开关；孤立 result 只告警。
 - [ ] 更新 fake-tui backend/app/protocol 的路径和引用。
-- [ ] 重写测试：核心/fake-tui 分开；覆盖一气泡一输入、命令/插话/followup 分流、插话成功气泡、`/esc` 分层、`/new` 运行中拒绝、`/resume` 中断旧 turn/不重放、审批/问卷模态、`/show-compact`、`/show-subagent-result`、A/B/C/E/D/N、0.5s、0/>0 FIFO、用户 flushNext、turn/start flush、idle 折叠/B 告警、异步旁路、孤立 result、并发 send/失败气泡、工具格式、footer 指标。
+- [ ] 重写测试：核心/fake-tui 分开；覆盖一气泡一输入、命令/插话/followup 分流、插话成功气泡、`/esc` 分层、`/new` 运行中拒绝、`/resume` 中断旧 turn/不重放、审批/问卷模态、`/show-compact`、`/show-subagent-result`、A/B/C/E/D/N、0.5s、0/>0 FIFO、临时零间隔/目标 A、用户锚点/插话延迟、审批问答临时 0、idle 强制恢复、N status-only/不恢复、并发 send/backend FIFO/失败气泡、工具格式、footer 指标。
 - [ ] 跑 `npm test` 并更新验证记录。
 
 ## 需求定义
 
 - 本轮已按 dsh-tui + 简单优先把用户可见需求定义完，见 `docs/requirements/definitions.md`。
 - 无用户可见行为未定；待补黄金验收样例（建议 `docs/requirements/acceptance.md`）。
-- 审核重点：`/xxx` 先 skills 再命令；`/esc` 问卷后续题回上一题；`/resume` 运行中先中断旧 turn；审批只允许/拒绝；问卷不支持混合多选；异步展示六类；`/show-compact` 默认 off、`/show-subagent-result` 默认 on；footer 固定格式；A/B/C/D 的 0.5s 窗口（`toolSettleDelayMs`，默认 500ms）是需求。
+- 审核重点：`/xxx` 先 skills 再命令；`/esc` 问卷后续题回上一题；`/resume` 运行中先中断旧 turn；审批只允许/拒绝；问卷不支持混合多选；异步展示六类；`/show-compact` 默认 off、`/show-subagent-result` 默认 on；footer 固定格式；A/B 的 0.5s 窗口（`toolSettleDelayMs`，默认 500ms）是需求，C/E 不受窗口影响。
 
 ## 变更记录
 
@@ -93,3 +96,4 @@ AGENTS.md
 - 2026-12-04：输出文档按 A/B/C/E/D、0.5s 窗口、idle 折叠、发送模型拆分到 requirements/design；移除 behavior。
 - 2026-12-04：补 OutputFifo、0/>0 特殊 flush、turn/start flush、异步 N 旁路与 job/subagent 通知研究。
 - 2026-12-04：文档重排：design 只留原则/API/FIFO；其余改为 requirements；新增输入/插话/`/esc`、审批/问卷、需求定义记录；删除 `/stop`、`/cancel`、`/whoami`；补 dsh-tui 输入/会话调研；完成剩余需求定义。
+- 2026-12-05：同步临时零间隔、目标 A/锚点、审批问答临时 0、idle 强制恢复、N status-only footer；发送采用 backend FIFO 保序（核心不维护发送队列）；非状态机内容引用现有 requirements/design 文档。

@@ -78,7 +78,7 @@ imi_core_input(text)        // backend -> core；一次一条有效气泡
   宿主 logger（核心传 `ctx.logger`）。缺失时 backend 应 fail fast，不能静默用 `console`。
 - **一次用户气泡 = 一次 `imi_core_input()` = 一次 dsh-tui 输入框 Enter 提交。**
   多行、引用、附件仍是一条输入；backend 不得拆分/合并用户气泡。
-- 只有文本过界。核心不知道 message id、发送者、群/私聊、回复目标、输出点和平台能力。
+- 只有文本过界。核心不知道平台 message id、发送者、群/私聊、回复目标、输出点和平台能力；只知道自己的 DSH `UserMessage` id 用于输出流控锚点。
 - backend 不知道 DSH 会话、命令、agent、审批/实现。
 - 一次 `send` = 一条逻辑消息；backend 可以按平台限制拆成多条物理气泡，但必须保序。
 - `send` 返回 boolean；核心不包裹超时、不重放，失败只记日志并发一条失败气泡。
@@ -198,7 +198,7 @@ backends/fake-tui/tests/    fake-tui 测试
 backends/fake-tui/app/      fake chat server/TUI
 backends/<其它 backend>/
 docs/requirements/          对外行为需求
-docs/design/                架构、合同、核心、数据、输出 FIFO/异步、渲染
+docs/design/                架构、backend 合同、输出流控（FIFO/临时零间隔/异步 N）
 docs/research/              DSH/dsh-tui 行为研究
 src/                        核心代码
 tests/                      核心测试

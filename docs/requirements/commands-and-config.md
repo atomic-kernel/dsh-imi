@@ -190,9 +190,13 @@ ctx: 13k/64k (20%)
 - 参数必须是非负数字；否则回 `用法：/output-interval <秒>`。
 - 成功回 `输出间隔：<秒>s`。
 - `0`：每个完整块立即发送；`>0`：按间隔合并。
-- 运行中切换：切到 0 立即发送当前待聚合内容；切到 >0 重新计时。
-- 切到 0 会清掉“用户消息后的立即发送”标记；普通实时命令不消耗它。
-- 只影响当前窗口，不持久化。
+- 用户消息、每个 `turn/start`、审批/问卷展示期间会把**生效 interval 临时置 0**：
+  - 用户消息：从 `imi_core_input()` 开始，持续到该消息进入 agent 后的第一条可发送 A；
+  - `turn/start`：持续到该 turn 的第一条可发送 A；
+  - 审批/问卷：持续到交互结束（回答/取消/超时/fail-closed）；
+  - `idle` 强制恢复。
+- 修改配置**不清除**临时零间隔；设置后按当前生效 interval 处理 FIFO：生效 0 立即发送当前待聚合内容，生效 >0 在 FIFO 非空时重新计时。
+- 只影响当前窗口，不持久化。临时零间隔、目标 A 与恢复规则见 [完整块与输出顺序](output-flow.md) 3.2。
 
 ### `/show-tools`、`/show-tools-result`、`/show-thinking`
 
@@ -287,7 +291,7 @@ dsh plugin add <profile-name> <dsh-imi源码目录>
 | `permissionPreset` | DSH 默认 | 偏好缺失时的默认权限 |
 | `toolSettleDelayMs` | `500` | 工具合并窗口；`0` = 不等待；必须 >= 0 |
 | `toolArgMaxChars` | `100` | 工具参数/命令行截断；必须 >= 1 |
-| `outputIntervalSec` | `0` | 0 立即；>0 聚合；必须 >= 0 |
+| `outputIntervalSec` | `0` | 配置值；0 立即，>0 聚合；临时零间隔期间按 0 生效；必须 >= 0 |
 | `interactionTimeoutMs` | `300000` | 审批/问卷等待上限；必须 > 0 |
 
 - 未知键忽略；不打印警告。
