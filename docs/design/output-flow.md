@@ -645,6 +645,11 @@ on session/event turn/start:
 
 ```text
 on turn/end:
+    // 第 7 节：错误按 turn 去重，仅 reason.kind == 'error' 时兜底；不 return，继续锚点清理
+    if data.reason.kind == 'error' && lastError?.turn != data.turn:
+        sendRealtimeError()
+        lastError = { turn: data.turn }
+
     if interval.userInputZero != null:
         interval.userInputZero.claimedAnchors.clear()  // 本轮没有变成 user/message
         interval.userInputZero.visibleAnchors.clear()  // 本轮不能再选新的目标 A
@@ -664,7 +669,7 @@ on turn/end:
 - 如果已有目标 A（`targetAId` 非空），保留该目标，等它发送或变空；目标 A 发送后清除用户输入原因，目标 A 变空则由 `close()` 清目标并 `settleUserInputReason()`（没有 pending/claimed/visible 时结束）。
 - `pendingAnchors` 没有变动，可以留到下一个 turn；它们尚未被 agent claim。
 - 如果 `turnZero.targetAId == null`，本轮已不可能再产生目标 A，结束 `turnZero`；目标 A 已产生（openBlocks/FIFO 中）时保留并标记 `open = false`，等它发送；如果它随后渲染为空，`close()` 直接结束 `turnZero`。
-- 先按第 7 节处理 `turn/end` error：同一个 turn 只发一条固定错误气泡；`turn/end` 没有 `step`，错误去重按 turn；`agent/error` 已实时发送，不需要缓存/兜底。
+- 先按第 7 节处理 `turn/end` error：只有 `reason.kind == 'error'` 才可能补发固定错误气泡；同一个 turn 只发一条，错误去重按 turn；正常情况下 `agent/error` 已先实时发送，这里只是没有观察到 `agent/error` 时的兜底。错误处理不得 `return`，后面的锚点/原因清理仍要执行。
 
 ### 5.7 idle
 

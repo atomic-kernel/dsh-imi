@@ -84,7 +84,7 @@ imi_core_input(text)        // backend -> core；一次一条有效气泡
 - `send` 允许并发调用；backend 保证并发安全、有限时间返回、物理气泡顺序 == 调用顺序。
   核心必须保证调用顺序；`send` 不得在同一同步栈内调用 `imi_core_input`，入站消息由
   backend 的独立事件回调进入。
-- `send` 返回 boolean；核心不包裹超时、不重放，失败只记日志并发一条
+- `send` 返回 `Promise<boolean>`；核心不包裹超时、不重放，失败只记日志并发一条
   `[发送失败] 消息未送达。`。
 - 完整合同见 [docs/design/backend-contract.md](docs/design/backend-contract.md)。
 
