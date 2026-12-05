@@ -5,6 +5,17 @@
 > footer 格式/指标见 [状态与底栏](status-footer.md)；消息分流、插话成功/未送达见 [输入、插话与 `/esc`](input-turn-control.md)。
 > 事件依据见 [DSH 单 Agent 事件序列](../research/dsh-agent-event-sequence.md)、[DSH 异步消息](../research/dsh-async-events.md)。
 
+## 0. 需求核心目标
+
+让用户知道当前是在运行还是停止。发生状态变更时，用户应能立即观测到（有状态变更气泡），或立即获得可推断的依据（没有状态变更气泡）。
+
+本文的“实时”指：
+
+1. 不经过 `output-interval` 聚合，不等待 FIFO timer；
+2. 不以模型返回推理结果（例如一轮思考结束）为前提；状态事件到达就立即进入发送链。
+
+判断基准是**最后一条状态气泡**所显示的状态；不带状态的气泡不参与判断。running→idle 必须由实时刷出的 idle 标记（idle footer 或 D）表达；idle→running 没有 running 状态变更气泡，由用户自己发送的消息，或新 run 的 running 气泡作为判断依据。发送链/backend 的物理延迟不算违反实时。
+
 ## 1. 状态证据
 
 - **状态气泡**：带 footer 的完整块聚合气泡（footer 为 `running` 或 `idle`），以及 idle 提示 D。
@@ -19,7 +30,7 @@
 - 没有状态气泡、也没有用户消息/异步唤醒证据时，视为未运行。
 - 无状态气泡不改变 footer 状态，但 `[插话]`/未送达等提示会影响“普通消息是否触发 idle→running”的推断，见第 3 节。
 - 例外：普通用户消息可能证明最后一条 idle 属于上一轮、后续还有新 run；见 3.1。否则 idle 标记就是当前状态。
-- idle 标记必须实时发送；它是本轮 run 的最后一条状态气泡，不能等到聚合 interval 才发。“实时”指不等待 output-interval 聚合、立即进入发送链；发送链/backend 的物理延迟不算。
+- idle 标记必须实时发送（定义见第 0 节）；它是本轮 run 的最后一条状态气泡。
 - idle→running 没有 running 状态变更气泡，由用户消息或新 run 的 running 气泡证明。
 
 ```text
