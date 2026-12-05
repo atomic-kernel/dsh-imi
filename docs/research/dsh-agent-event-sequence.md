@@ -53,6 +53,8 @@ ATTEMPT := assistant/attempt
 TOOL    := tool/call | tool/result
 ```
 
+> `user/message` 不在这张白名单文法里。来自 inbox 的用户/异步消息由 `step()` 在 `step/start` 之后、该 step 的 `assistant/message` 之前 append；异步来源的精确位置见 [异步消息](dsh-async-events.md)。
+
 ### 2.1 约束与例外
 
 - `TURN*` 可以是 0。
@@ -62,9 +64,10 @@ TOOL    := tool/call | tool/result
   - `turn/start → turn/end` 直接相邻合法（blocked、空 batch、取消等）。
 - `assistant/message` 可以是 0。
   - 请求失败、stream 在 settlement 前失败/取消，step 可能只有 `assistant/attempt`，甚至什么都没有；
+  - 但如果取消/中断时已经积累了部分内容，会 append 一条 `interrupted: true` 的 `assistant/message`，而不是 `assistant/attempt`；
   - 成功 step 最多一条 `assistant/message`；重试产生的是 `assistant/attempt`，不是多条 message。
 - `assistant/attempt` 可以是 0..N。
-  - 每次失败/中止/重试尝试一条；发生在该 step 的 `assistant/message` 之前；
+  - 非中断的 stream error、无内容的中断、以及 `finish.kind === 'error' | 'aborted'` 的失败各一条；发生在该 step 的 `assistant/message` 之前；
   - 没有 `message.content`，可见内容只在 `stream` 里。
 - 如果有 `assistant/message`，它一定在该 step 的所有 tool 事件之前。
 - `tool/call` 是在每个 call 启动时记录的（pre-execute/approval 之前）；因此等审批时 `tool/call` 已出现、`tool/result` 未出现，step 仍不结束。
@@ -81,7 +84,7 @@ TOOL    := tool/call | tool/result
   - `completed`、`blocked`、`max-tokens`、`aborted`、`error`；
   - `interrupted`、`forked` 只由崩溃恢复 / fork seed 合成，live loop 不发。
 - `step/end` 不携带原因；step 为什么结束要结合后续事件/`turn/end` 推断。
-- `assistant/message` 可能是 `interrupted: true`，也可能内容为空（`max-tokens` 仍记录）。
+- `assistant/message` 可能是 `interrupted: true`（至少有部分内容时才会产生），也可能内容为空（`max-tokens` 仍记录）。
 - 如果某个工具结果带 `concludesTurn`，当前 step 返回 `completed`，turn 可以在这一步之后结束，不再开下一个 step。
 
 ### 2.2 正常多 step 示例
@@ -91,8 +94,8 @@ running
 turn/start 1
   step/start 1 1
     assistant/message 1 1
-    tool/call 1 1 read_file
-    tool/result 1 1 read_file
+    tool/call 1 1 read
+    tool/result 1 1 read
   step/end 1 1
   step/start 1 2
     assistant/message 1 2
@@ -247,7 +250,7 @@ ctx.on('session/event', (session, event) => {
 
 ### 3.4 代码注意事项
 
-- `{ prepend: true }` 让状态监听器尽量早运行，降低“后被其它监听器重入”的概率；如果当前 Cordis 不支持，至少保持 handler 纯打印。
+- `{ prepend: true }` 让状态监听器尽量早运行，降低“后被其它监听器重入”的概率；当前 Cordis 支持该选项，不支持的版本至少保持 handler 纯打印。
 - `attach` / `agent/replaced` / `disposed` 是观察者自己的边界行，不属于第 2 节的核心文法。
 - `main` 重钉时必须重置 `last = agent.status`，否则可能吞掉新实例的第一次 `running`。
 - 如果宿主会替换 Agent 实例（clear/compact），把 `agent/created` 当作显式边界，不要假装是同一个连续流。
@@ -354,6 +357,8 @@ private async kick(): Promise<void> {
 
 `turn/start` 与 `turn/end` 由外层 `try/finally` 配对；`step/start` 与 `step/end` 由内层 `try/finally` 配对：
 
+> 严格说，`turn/start` 的 append 发生在 `turn/end` 的 `try` 之前，`step/start` 的 append 也发生在 `step/end` 的 `try/finally` 之前；若它们自身 append 失败，就不会补对应的 end 事件。正常 append 路径下二者成对。
+
 `.../dsh-agent-loop/src/agent.ts:342`（turn/start）
 `.../dsh-agent-loop/src/agent.ts:367`（step/start）
 `.../dsh-agent-loop/src/agent.ts:392-395`（step/end）
@@ -381,7 +386,7 @@ if (phase.step === 0 && decision.messages.length === 0) {
 
 `step()` 的请求重试循环里：
 
-- 失败/重试：append `assistant/attempt`，然后 `continue`；
+- `finish.kind === 'error' | 'aborted'`：先 append `assistant/attempt`；如果 `agent/request-error` 返回 retry 就 `continue`，否则抛出；
 - 成功：append 一次 `assistant/message`，然后进入工具分支或返回。
 
 `.../dsh-agent-loop/src/agent.ts:549-590`：
@@ -398,6 +403,16 @@ live.settle('assistant/message', () => this.session.append('assistant/message', 
   turn, step, message, ...stream,
 }, { surfaceOp: 'append' }).seq)
 ```
+
+中断还有一条独立分支，位于 `.../dsh-agent-loop/src/agent.ts:505-537`：
+
+- `signal.aborted` 且 `live.interruptedBlocks()` 非空：append 一条 `assistant/message`，带 `interrupted: true`，然后抛出；
+- `signal.aborted` 且没有内容：append `assistant/attempt`；
+- 非中断的 stream error：append `assistant/attempt`。
+
+上述分支只在 stream 已开始后成立；若 `llm.stream` 在 `started` 前就抛错，step 可能没有任何 assistant 事件。
+
+所以“成功 step 最多一条 message”仍成立，但不要把“中止”一概等同于 `assistant/attempt`。
 
 一个 `assistant/message` 可以包含多个 content block；`.../dsh-llm/src/assembler.ts:38-120` 按 stream index 组装，允许一个 message 里有多个 `reasoning` / `text` / `tool-call` 块。
 
@@ -429,7 +444,7 @@ execute(input: ToolBatchInput): Promise<ToolBatchResult>
 
 ### 4.7 并发、barrier、结果顺序与取消
 
-`.../dsh-tools/src/pipeline.ts:96-115`：
+`.../dsh-tools/src/pipeline.ts:106-115`：
 
 ```ts
 executionMode(exec: ToolExecutionInput): ToolExecutionMode {
@@ -444,7 +459,7 @@ executionMode(exec: ToolExecutionInput): ToolExecutionMode {
 }
 ```
 
-`.../dsh-tools/src/contracts.ts:74-84`：
+`.../dsh-tools/src/contracts.ts:71-84`：
 
 ```ts
 /**
@@ -480,7 +495,7 @@ const commitReady = async (): Promise<void> => {
 
 取消时停止补位、drain 已启动的 call、给未启动的 call 补 synthetic 结果：
 
-`.../dsh-tools/src/batch.ts:220-243`：
+`.../dsh-tools/src/batch.ts:219-233`：
 
 ```ts
 } catch (error: unknown) {
@@ -499,7 +514,7 @@ if (aborted) {
 
 ### 4.8 `tool/result` 可能没有对应的 `tool/call`
 
-`.../dsh-session/src/repair.ts:160-220` 的 `ToolCallRecovery.results()`：
+`.../dsh-session/src/repair.ts:157-197` 的 `ToolCallRecovery.results()`：
 
 ```ts
 const started = callSeq !== undefined
@@ -592,17 +607,17 @@ emit(name, payload) {
 | `running` 先发，正常路径 `turn/start` 同步紧随 | `dsh-agent-loop/src/agent.ts:235-257`、`:332-345` |
 | `idle` 在最后一个 `turn/end` 后 | `dsh-agent-loop/src/agent.ts:274-287`、`:425-432` |
 | turn/step 成对，支持空 turn/空 step | `dsh-agent-loop/src/agent.ts:342`、`:354-365`、`:367`、`:392-395` |
-| 成功 step 最多一条 `assistant/message` | `dsh-agent-loop/src/agent.ts:549-590` |
+| 成功 step 最多一条 `assistant/message` | `dsh-agent-loop/src/agent.ts:549-590`；中断分支 `:505-537` |
 | `assistant/message` 后才执行工具 | `dsh-agent-loop/src/agent.ts:580-603` |
 | 工具 batch 未 settle 则 step 不结束 | `dsh-tools/src/executor.ts:73-85` |
-| 默认 exclusive，只有 true 才 parallel | `dsh-tools/src/pipeline.ts:96-115`、`dsh-tools/src/contracts.ts:74-84` |
-| parallel 默认上限 10 | `dsh-agent-loop/src/constants.ts` |
+| 默认 exclusive，只有 true 才 parallel | `dsh-tools/src/pipeline.ts:106-115`、`dsh-tools/src/contracts.ts:71-84` |
+| parallel 默认上限 10 | `dsh-agent-loop/src/constants.ts:6` |
 | 结果按模型顺序提交 | `dsh-tools/src/batch.ts:138-150` |
-| 取消 drain started + 补 synthetic 结果 | `dsh-tools/src/batch.ts:220-243`、`:243-280` |
-| `tool/result` 可无 `tool/call` | `dsh-session/src/repair.ts:160-220` |
+| 取消 drain started + 补 synthetic 结果 | `dsh-tools/src/batch.ts:219-233`、`:243-280` |
+| `tool/result` 可无 `tool/call` | `dsh-session/src/repair.ts:157-197` |
 | `session/event` 同步、post-commit、按 seq | `dsh-session/src/index.ts:66-79`、`:972-992` |
 | `session/event` 禁止重入 append | `dsh-session/src/index.ts:952-963` |
-| `agent/status` 是 emit、无 seq | `dsh-agent/src/dispatch.ts:119-137`、`dsh-agent/src/runtime-types.ts:302-310` |
+| `agent/status` 是 emit、无 seq | `dsh-agent/src/dispatch.ts:119-137`、`dsh-agent/src/runtime-types.ts:130-136,310` |
 | Job 返回值不等于进程结束 | `dsh-tool-bash/src/index.ts:1-7` |
 | 一个 assistant message 可多 block | `dsh-llm/src/assembler.ts:38-120` |
 
@@ -612,11 +627,13 @@ emit(name, payload) {
 
 从本机 `~/.dsh/sessions/**/session.v4.jsonl.zstd` 解码最近 15 个 v4 会话日志，做了只读统计：
 
+> 统计时点在 2026-12-04 之前；日志会被轮转/清理，之后不能保证复现这些数字。复核时本机只剩 7 个 v4 日志（16 turn / 564 step / 1 个 `assistant/attempt`），未发现 turn/step 配对违例。
+
 - 229 个 turn；
 - 1999 个 step；
 - 未发现 turn/step 配对或嵌套违例；
 - 8 个 `assistant/attempt`；
-- 抽样到一个真实片段：
+- 抽样到一个真实片段（`seq 210` 未打印，因为它不在白名单）：
 
 ```text
 seq 201  tool/call      turn=1 step=20
