@@ -31,18 +31,19 @@ DSH 事件是需求语言的一部分，研究文档中出现的事件、概念�
 实时旁路：命令、审批/问卷提示、错误、状态提示、发送失败
         └──────────────────────────────→ 直接进发送链（无 footer）
 
-D 与 idle 标记：见 status-flow.md
+D 与 idle 标记（D 是其中一种）：见 status-flow.md
 ```
 
 - A/B/C/E/N/K_start/K_summary 都是完整块；进入 FIFO 时**不带 footer**。
 - 一次 flush 只生成一个 footer：A/B/C/E/N/K_start/K_summary 的指标 footer 在 flush 时确定。
-- D 是状态气泡，不带 footer，不进入 FIFO；D 与 idle 标记见 [状态显示与转变时序](status-flow.md)。
+- D 是状态气泡，不带 footer，不进入 FIFO；D 与 idle 标记（D 是其中一种）见 [状态显示与转变时序](status-flow.md)。
 - flush 只有三种类型：生效 0 的立即 flush；生效 >0 的 interval timer；idle 的特殊 flush。其他事件不定义新的 flush 类型：它们只改变原因/FIFO，或作为实时输出绕过 FIFO。idle 特殊 flush 的细节见 status-flow.md。
 - `outputIntervalSec` 是 `/output-interval` 设置的配置值；`effectiveOutputIntervalSec` 是实际生效值：临时零间隔期间为 0，否则等于配置值。
 - 生效 interval = 0：每个完整块关闭后立即 flush，正常等价于单元素 FIFO；边界一次关闭多个块时合并为一次 flush（一个气泡、一个 footer），见 3.2.2.3 与 status-flow.md。
 - 生效 interval > 0：FIFO 非空时启动一次性定时器，到点把当前 FIFO 合并成一个气泡发送。
 - 合并按 FIFO 顺序，块之间用空行分隔；空块不入队。
 - 一次 flush 只调用一次 `imi_backend_send()`；footer 在 flush 时生成。
+- 本文区分“入发送链发送”和“送达成功”：目标 A/原因清除以 flush 进入发送链为准；idle 标记、失败提示本身是否可见、fail-closed 等依赖实际送达的语义以 backend `send` 返回 true 为准。
 - 实时命令、审批/问答提示、错误文本不进入 FIFO，直接进发送链，**不带 footer**。
 - 状态提示、`[发送失败]` 也不进入 FIFO，直接进发送链，不带 footer（见 3.3）。
 - A/B/C/E/N/K_start/K_summary 的 footer 状态在 flush 时确定；不修改已经入队的文本。
@@ -68,7 +69,7 @@ D 与 idle 标记：见 status-flow.md
   - `running → idle`（idle 关闭后的 flush/D 处理见 status-flow.md）
   - 下一个 `step/start`
   - 下一个 `turn/start`
-  - 0.5s 超时
+  - 工具窗口超时
 - `turn/end` 不触发提前关闭。
 - `toolSettleDelayMs = 0`：A 不等待，立即关闭；随后 `tool/call` 创建 B，B 也立即关闭；该 call 的 `tool/result` 到达时没有开放 B，按 C 发送。
 - A 渲染后 trim 为空（应用 `/show-*` 过滤后没有可见 reasoning/text/工具段）时不发送；空判定只看 render，是否发生过吸收不影响。
@@ -80,7 +81,7 @@ D 与 idle 标记：见 status-flow.md
 - 未被 A 吸收的 `tool/call` 各自成为 B；多个 B 可以同时开放，每个 B 独立。
 - B 的调用头也先过 `/show-tools`；call 不可见时 B render 为空，按空块丢弃。
 - B 的结果段可见性同 A 的工具段：先 `/show-tools` 后 `/show-tools-result`；call 可见但 result 被过滤时只渲染调用头。
-- B 创建时启动自己的 0.5s 窗口（时间源同 A）；对应结果在窗口内返回则并入 B，B 立即关闭。
+- B 创建时启动自己的工具窗口（`toolSettleDelayMs`，时间源同 A）；对应结果在窗口内返回则并入 B，B 立即关闭。
 - 窗口到期仍无结果：B 只带调用信息关闭；结果之后按 C 发送。
 - 多个 B 按 `tool/call` 发生顺序输出；每个 call 独立成块。
 - 每个 `tool/result` 必须按 `callId` 绑定到对应的开放块；不能只按“当前 B”猜测归属。
@@ -89,7 +90,7 @@ D 与 idle 标记：见 status-flow.md
 ### 2.3 C：独立工具结果
 
 - C 是“`callId` 有记录（记录只来自 `tool/call`），但没有可接收的开放 A/B”的 `tool/result`；包括对应 A/B 已关闭。
-- 结果文本 trim 后为空时渲染 `（无输出）`。
+- 结果文本 trim 后为空时，非错误结果渲染 `（无输出）`；错误结果按 [工具与渲染](tools-and-rendering.md) 的错误规则。
 - C 也先看 call 可见性：调用被 `/show-tools` 过滤时结果不渲染；调用可见但结果被 `/show-tools-result` 过滤时也不渲染。
 - **孤立 result**：`callId` 查不到记录（包括恢复路径为没有 `tool/call` 的 call 补的合成结果），或 result 没有 `callId` 时，只记录 warning；恢复场景的异常由现有回合级提示（错误气泡、`/esc` 确认等）体现。
 - 查不到记录的孤立 result 不会触发 A 的提前关闭。
@@ -135,7 +136,7 @@ D 与 idle 标记：见 status-flow.md
   - 取消 interval timer；
   - 当前 FIFO 立即 flush，footer 取当时 status；空 FIFO 是 no-op；
   - 之后每个完整块关闭后立即 flush，不启动 interval timer；
-  - 仍在 0.5s 窗口里的 A/B 不强制关闭。
+  - 仍在工具窗口里的 A/B 不强制关闭。
 - 生效值 > 0：
   - 完整块正常进入 FIFO，不立即 flush；
   - FIFO 非空时确保存在一次性 interval timer；已有 timer 不因新块重置。
@@ -181,35 +182,35 @@ D 与 idle 标记：见 status-flow.md
 
 目标 A：
 
-- 在本次触发之后、所有等待中的用户输入都已可见或已被移除之后，产生的第一条**实际发送**的非空 `assistant/message` A 块。
-- 触发前已在 FIFO 的 A 不算目标，会在下一次 flush 中发送；仍在 0.5s 窗口里的 A 也不算目标，关闭后因生效 0 立即发送。两者都不结束本原因。
+- 在本次触发之后、所有等待中的用户输入都已可见或已被移除之后，产生的第一条**进入发送链**的非空 `assistant/message` A 块。
+- 触发前已在 FIFO 的 A 不算目标，会在下一次 flush 中发送；仍在工具窗口里的 A 也不算目标，关闭后因生效 0 立即发送。两者都不结束本原因。
 - 新的用户输入会使之前尚未发送的 A 不再作为本原因的目标；旧 A 即使后来发送，也不结束本原因。
 - 目标 A 被某次 flush 包含（单独或与其他块聚合）即算发送；本原因在该 flush 入发送链之后清除。
 - A 渲染后 trim 为空（无可见 reasoning/text/工具段）：清掉本次目标，同一 turn 内继续等下一 A；本原因不结束。若到 `turn/end` 仍没有目标 A，按 `turn/end` 规则处理；目标 A 在 `turn/end` 之后才变空时，本原因结束（除非仍有未 claim 输入）。
 
 结束条件：
 
-- 目标 A 实际发送后；
+- 目标 A 所在 flush 进入发送链后；
 - 输入在可见前失败、被撤回或投递失败：移除；如果已无等待中的用户输入和待发送目标，本原因立即结束，**不能残留到下一次 A**；
-- 输入已 claim，但在本 turn 应当消费它的 A 之前仍未可见（被拒绝/重写），或到 `turn/end` 仍未可见（可能没有单独的移除通知）：按丢失移除；已可见但本 turn 已不可能再产生目标 A 的输入同样移除。未送达提示见 [输入、插话与 `/esc`](input-turn-control.md)。
+- 输入已 claim，但在本 turn 应当消费它的 A 之前仍未可见（被拒绝/重写），或到 `turn/end` 仍未可见（可能没有单独的移除通知）：按丢失移除并发未送达；已可见但本 turn 已不可能再产生目标 A 的输入只移除锚点，不发未送达。未送达提示见 [输入、插话与 `/esc`](input-turn-control.md)。
 - `turn/end` 时，如果目标 A 已产生但尚未发送，或仍有**未 claim** 的输入（保留到后续 turn），本原因**不结束**；`turn/end` 后不再为已可见输入选新目标，只等已产生的目标 A 发送/变空。否则按上面的丢失规则移除并结算，移除后已无等待输入和目标 A 时本原因结束；
-- `running → idle`、`/new`/`/resume` 或 reset 时强制结束（idle 见 status-flow.md）。
+- `running → idle`、实际切换成功的 `/new`/`/resume` 或 reset 时强制结束（idle 见 status-flow.md）。
 
 ##### 3.2.2.3 `turn/start` 原因
 
 生效：
 
 - 每个 `turn/start` 生效，并替换本原因的目标。激活时按统一 0 行为 flush 当前 FIFO；这次激活 flush 不恢复临时零间隔（原因仍 active）。
-- 本次 `turn/start` 后产生的第一条实际发送的非空 A 是目标；目标 A 为空时，同一 turn 内等下一 A。上一个 turn 产生但尚未发送的 A 会在 `turn/start` 的激活 flush 中发出，不消耗本次 turn 的目标；它仍按自身 `targetGenerations` 清除用户输入原因（如果命中）。
+- 本次 `turn/start` 后产生的第一条进入发送链的非空 A 是目标；目标 A 为空时，同一 turn 内等下一 A。上一个 turn 产生但尚未发送的 A 会在 `turn/start` 的激活 flush 中发出，不消耗本次 turn 的目标；它仍按自身 `targetGenerations` 清除用户输入原因（如果命中）。
 
 结束条件：
 
-- 目标 A 实际发送后；
+- 目标 A 所在 flush 进入发送链后；
 - `turn/end` 且已不可能再产生目标 A；
 - `turn/end` 时目标 A 已产生但尚未发送：不结束，等它发送或 `running → idle`/reset；如果该目标 A 在 `turn/end` 之后才渲染为空，原因结束，不再等下一 A；
-- `running → idle`、`/new`/`/resume` 或 reset 时强制结束。
+- `running → idle`、实际切换成功的 `/new`/`/resume` 或 reset 时强制结束。
 
-`turn/start` 原因不依赖用户输入是否可见；它只关心本 turn 的首条实际发送 A。用户输入原因和 `turn/start` 原因可以同时等待同一个 A：该 A 满足两者时，同时结束两者。
+`turn/start` 原因不依赖用户输入是否可见；它只关心本 turn 的首条进入发送链 A。用户输入原因和 `turn/start` 原因可以同时等待同一个 A：该 A 满足两者时，同时结束两者。
 
 ##### 3.2.2.4 审批/问答期间
 
@@ -231,7 +232,7 @@ D 与 idle 标记：见 status-flow.md
 - 目标 A 在交互期间发送后，目标原因清除，但交互原因继续 0 到交互结束。
 - `/output-interval` 在临时零间隔期间修改配置，不清除临时零间隔；结束后使用新配置值。
 
-补充说明（不是新增需求）：A/B 仍在 0.5s 窗口时不在 FIFO；交互提示走实时输出，所以提示可能先于 A 出现。这是 0.5s 窗口 + 临时零间隔的自然结果。
+补充说明（不是新增需求）：A/B 仍在工具窗口时不在 FIFO；交互提示走实时输出，所以提示可能先于 A 出现。这是工具窗口 + 临时零间隔的自然结果。
 
 ##### 3.2.2.5 压缩期间
 
@@ -241,7 +242,7 @@ D 与 idle 标记：见 status-flow.md
 - 压缩期间临时零间隔不设置目标 A。
 - 手动 `/compact` 可以在 idle 运行：没有 turn 目标，K_start/K_summary 仍按普通完整块 flush；footer 取当时 status（通常 `idle`）；idle 标记判定见 status-flow.md。
 - idle 手动压缩可被 `/esc` 取消；取消和失败一样以 `compaction/end` 收尾。
-- K_start/K_summary 可能先于仍在 0.5s 窗口里的 A/B 出现；`compaction/start` 不强制关闭窗口，这是 0.5s 窗口 + 生效 0 的自然结果。
+- K_start/K_summary 可能先于仍在工具窗口里的 A/B 出现；`compaction/start` 不强制关闭窗口，这是工具窗口 + 生效 0 的自然结果。
 - 压缩异常停止（缺失 `compaction/end`、被中断或进程退出）时，压缩期间的临时零间隔不得残留到后续 turn；具体恢复点（`turn/start`、`running → idle`、reset 等）见设计。idle 手动压缩没有 `running → idle`，仍需 `turn/start`/reset 兜底。
 
 验收至少覆盖：
@@ -262,7 +263,7 @@ D 与 idle 标记：见 status-flow.md
 - 配置值本来就是 0 时，临时零间隔没有额外效果；仍按目标规则清理原因。
 - `/output-interval` 只改配置值，不清除任何原因、锚点或目标；设置后按当前生效 interval 处理 FIFO。
 - `running → idle` 时强制清除所有原因、待处理输入和待发送目标，恢复 `effectiveOutputIntervalSec = outputIntervalSec`；见 status-flow.md。
-- `/new`、`/resume` 或主 agent 替换时清除所有原因、锚点和目标；旧会话未 flush 的完整块和状态丢弃，已进入发送链的气泡先发完，新会话不继承旧状态。
+- `/new` 成功、`/resume` 实际切换成功或主 agent 替换时清除所有原因、锚点和目标；`/resume` 目标=当前/恢复失败不 reset；旧会话未 flush 的完整块和状态丢弃，已进入发送链的气泡先发完，新会话不继承旧状态。切换前已排队、尚未可见的普通消息由 core 发一条通用未送达提示（不要求列内容），不能静默清掉。
 
 ##### 3.2.2.7 验收至少覆盖
 
@@ -313,7 +314,7 @@ N 是核心 turn 文法之外的异步通知，但在输出流水线里是**普�
 - N 有可见文本时按普通完整块进入 FIFO；生效 0 立即发送，>0 参与聚合，footer 随 flush 生成。N 生成时处于 running step，但在 idle 聚合气泡里时 footer 是 `idle`。
 - N 排在更早产生的完整块之后、后续块之前；N 与实时命令没有稳定先后。
 - 运行中的 N 不保证实时性，可能等到下一次 flush；唤醒型 N 由 `turn/start` 的临时零间隔立即发送，带 `running` footer，是 idle→running 的证据（见 status-flow.md §3.2）。
-- N 不改变临时零间隔原因，也不消耗目标 A；`/new`/`/resume` 时未 flush 的 N 随 FIFO 丢弃，已进发送链的不能撤回；N 可以出现在 D 之后（新 run）。
+- N 不改变临时零间隔原因，也不消耗目标 A；`/new`/`/resume` 实际切换时未 flush 的 N 随 FIFO 丢弃，已进发送链的不能撤回；N 可以出现在 D 之后（新 run）。
 - N 与 idle 标记的相对顺序、N 在 idle 聚合气泡内的位置见 status-flow.md §6。
 - N 只从 `user/message` 渲染，不从 splice 的 `inserted` 重复发送。
 

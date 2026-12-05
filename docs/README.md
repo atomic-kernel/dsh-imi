@@ -33,6 +33,7 @@ docs/
 └─ research/                 DSH/dsh-tui 行为研究
    ├─ dsh-agent-event-sequence.md
    ├─ dsh-async-events.md
+   ├─ dsh-compaction-events.md
    ├─ dsh-tui-input-sessions.md
    ├─ dsh-tui-window-prefs.md
    ├─ dsh-output-channels.md

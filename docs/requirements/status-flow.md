@@ -12,16 +12,16 @@
 本文的“实时”指：
 
 1. 不经过 `output-interval` 聚合，不等待 FIFO timer；
-2. 不以模型返回推理结果（例如一轮思考结束）为前提；状态事件到达就立即进入发送链。
+2. 不以模型返回推理结果（例如一轮思考结束）为前提、不依赖可能长时间阻塞性工具调用返回结果（如bash sleep）；状态事件到达就立即进入发送链。
 
 判断基准是**最后一条状态气泡**所显示的状态；不带状态的气泡不参与判断。running→idle 必须由实时刷出的 idle 标记（idle footer 或 D）表达；idle→running 没有 running 状态变更气泡，由用户自己发送的消息，或新 run 的 running 气泡作为判断依据。发送链/backend 的物理延迟不算违反实时。
 
 ## 1. 状态证据
 
-- **状态气泡**：带 footer 的完整块聚合气泡（footer 为 `running` 或 `idle`），以及 idle 提示 D。
+- **状态气泡**：带 footer 的完整块聚合气泡（footer 为 `running` 或 `idle`），以及 D。
 - **run**：一次 running 区间，可包含 0..N 个 turn；每个 run 以 idle 标记收尾。
 - **无状态气泡**：实时命令回复、审批/问卷提示、错误、`[插话]`/`[已中断]`/`[已取消]`/`[发送失败]` 等状态提示。
-- **idle 标记**：带 `idle` footer 的气泡，或 D；它唯一表示 running→idle。可见的 idle 标记也称 idle 提示。
+- **idle 标记**：`running → idle` 的 idle flush 产生的聚合气泡，或 D；它唯一表示 running→idle。可见的 idle 标记也称 idle 提示；手动压缩产生的 K 气泡不是 idle 标记。
 - **running 气泡**：任何带 `running` footer 的状态气泡。
 
 判定规则：
@@ -44,10 +44,10 @@ running ── idle 标记（idle footer 或 D，实时） ──► idle
 
 - idle 标记是该 run 的最后一条状态气泡；该 run 之前产生的所有状态气泡必须排在 idle 标记之前。
 - idle 标记之后、下一次 idle→running 之前，不应再出现 running footer 气泡。否则最后一条状态气泡会显示 running，与已停止矛盾。
-- 如果 idle 后出现 running 气泡，只能解释为该 idle 已被唤醒（新 run 的输出），不能是旧 run 的补发。旧 run 的迟到块（例如 C/N）不能排到 idle 之后；实现必须保证旧 run 的完整块先于 idle 标记进入发送链。
+- 如果 idle 后出现 running 气泡，只能解释为该 idle 已被唤醒（新 run 的输出），不能是旧 run 的补发。旧 run 的迟到块（例如 C）不能排到 idle 之后；实现必须保证旧 run 的完整块先于 idle 标记进入发送链。
 - `[插话] 已进入当前回合` 不带状态，但只属于当前 run：它必须在当前 run 的 idle 标记之前，不能在 idle 之后补发。如果消息在当前 run 结束后（idle 之后）才被取走，它属于新 run，不再算插话成功，不发该气泡。
 - 这里的“取走”指主 agent 领取该消息（下一步会带上它），不等待模型可见；同一 run 的后续 turn 仍算成功；run 已 idle 后领取不算成功（判定见 [输入、插话与 `/esc`](input-turn-control.md) §3.3）。领取后若最终没有进入模型，按未送达处理。
-- 每个 run 恰好一个 idle 提示（发送成功时）：聚合气泡的 `idle` footer 或 D，二选一。
+- 每个 run 恰好一个 idle 标记（发送成功时）：聚合气泡的 `idle` footer 或 D，二选一。
 - 手动压缩的 K 块即使 footer 是 `idle`，也不是 idle 标记、不发 D；它不参与 N 的 idle 推断。
 - 发送失败、reset/agent dispose 时不保证 idle 标记可见。
 
@@ -92,26 +92,26 @@ idle→running 不发 running 气泡；由以下证据之一确认。
 
 ## 4. idle 转变时的输出处理
 
-`running → idle` 到达时，先强制恢复临时零间隔：清除所有原因、待处理输入和待发送目标，恢复配置值；无论 idle flush 是否含目标 A，原因都不恢复。claimed 未可见的输入按 §3.3 发未送达，不能静默清掉。然后：
+`running → idle` 到达时，先强制恢复临时零间隔：清除所有原因、锚点和待发送目标，恢复配置值；无论 idle flush 是否含目标 A，原因都不恢复。投递跟踪跨 idle 保留；claimed 未可见的输入按 §3.3 发一条通用未送达提示，不能静默清掉。然后：
 
-1. 取消 A/B 的 0.5s 窗口定时器。
+1. 取消 A/B 的工具窗口定时器。
 2. 关闭开放的 A/B；完整块进入 FIFO，不自动 flush。
-3. 如果有异常开放的 B：记录 warning；取消 flush 定时器；以 `running` footer flush FIFO；发送 D，结束。
+3. 如果有异常开放的 B：记录 warning；取消 flush 定时器；以 `running` footer flush FIFO；发送 D，结束。如果 B 全被过滤且 FIFO 为空，则只发 D。
 4. 否则取消 flush 定时器，以 `idle` footer flush FIFO。
 5. 如果 FIFO 为空（没有任何块被 flush），发送 D。
 
 - D = `[状态变更] idle`，无 footer。
-- 0.5s 窗口与 idle 的先后：timer 先到则块已入 FIFO；idle 先到则取消 timer、drain；两种都只产生一个 idle 提示。
+- 工具窗口与 idle 的先后：timer 先到则块已入 FIFO；idle 先到则取消 timer、drain；两种都只产生一个 idle 标记。
 - 手动 `/compact` 可以在 idle 运行（没有 `running → idle`）：K_start/K_summary 仍按普通完整块 flush，footer 取当时 status（通常 `idle`）；它们不是 idle 标记、不发 D（见第 2 节）。
-- 压缩异常停止（缺失 `compaction/end`）时，临时零间隔由下一条 `turn/start`、`running → idle` 或 reset 兜底清除。
+- 压缩异常停止（缺失 `compaction/end`）时，临时零间隔由下一条 `turn/start` 或 reset 兜底清除；running 中的压缩还可由 `running → idle` 清除，idle 手动压缩没有这个事件。
 - idle 标记与异步 N 的顺序见第 6 节。
 
 ## 5. `turn/end` 与 idle 折叠
 
 - `turn/end` 本身不 flush；这样最后一个 turn 的 idle 可以折进聚合 footer。
-- 多 turn 连续运行时，上一 turn 的输出在下一 `turn/start` 的激活 flush 中及时发出，footer 为 `running`；turn 之间不产生 idle 提示。
+- 多 turn 连续运行时，上一 turn 的输出在下一 `turn/start` 的激活 flush 中及时发出，footer 为 `running`；turn 之间不产生 idle 标记。
 - `turn/end` 时目标 A 已产生但未发送的处理见 [完整块与输出顺序](output-flow.md) §3.2.2.3；`running → idle` 会强制清除全部原因（第 4 节）。
-- 没有 `turn/start` 的 idle 手动压缩不经过本节；它由第 4 节处理，不发 D。
+- 没有 `turn/start` 的 idle 手动压缩不经过本节，也不触发第 4 节；K 块按普通完整块在生效 0 下 flush，不发 D。
 
 ## 6. 输出顺序与 N/idle 推断
 
@@ -142,23 +142,25 @@ idle→running 不发 running 气泡；由以下证据之一确认。
 1. **N 在最近的 idle 标记之后**：该 idle 对应的睡眠已经结束，N 生成于 running step；唤醒者类型不要求区分。
 2. **N 在某个 idle 标记之前**（含 idle 气泡内、footer 上方）：N 已在该 idle 前被消费；该 idle 后若再醒来，唤醒者是新的 idle 后事件，不是这条 N。
 
-为什么成立：N 在 `user/message` 回调同步入 FIFO；idle 先 drain + flush 再发 D，所以 idle 前产生的 N 只能在该 idle 标记之前，或在该 idle 气泡 footer 上方；idle 后产生的 N 必在后续 run。M2 气泡内的 N 对 M2 是之前、对上一个 idle M1 仍是之后，两条推断对应不同标记，不矛盾。
+为什么成立：N 在 `user/message` 回调同步入 FIFO；idle 先 drain + flush 再发 D，所以 idle 前产生的 N 只能在该 idle 标记之前，或在该 idle 气泡 footer 上方；idle 后产生的 N 必在后续 run。N 的归属按 `user/message` 到达时的 run 判定；DSH 同步广播保证旧 run 的 N 不会晚于 idle 回调。M2 气泡内的 N 对 M2 是之前、对上一个 idle M1 仍是之后，两条推断对应不同标记，不矛盾。
 
 实现必须保持上述顺序（同步入队、idle 先 drain 再发 D、单发送链、状态监听同步、只处理当前会话/主 agent）；具体实现约束见 [输出状态机、FIFO 与发送链](../design/output-flow.md) §9。
 
 ## 7. 验收
 
-- **最后状态**：idle 标记后到下一 run 前没有 running footer；idle 后出现 running 气泡只能来自新 run；旧 run 的 C/N 不能晚于 idle 标记。
+- **最后状态**：idle 标记后到下一 run 前没有 running footer；idle 后出现 running 气泡只能来自新 run；旧 run 的迟到块（例如 C）不能晚于 idle 标记；N 按 `user/message` 到达时的 run 判定。
 - **idle 强制恢复**：即使目标 A 尚未发送，idle 也清除全部原因、锚点、目标；idle flush 含目标 A 也不恢复原因。
-- **turn/end 不 flush**：多 turn 连续运行时，上一 turn 的输出在下一 `turn/start` 的激活 flush 中发出、footer running；turn 之间不产生 idle 提示。
+- **turn/end 不 flush**：多 turn 连续运行时，上一 turn 的输出在下一 `turn/start` 的激活 flush 中发出、footer running；turn 之间不产生 idle 标记。
 - **插话成功顺序**：`[插话] 已进入当前回合` 只出现在当前 run 的 idle 之前；同一 run 的后续 turn claim 仍成功；run 结束后（idle 之后）才取走的消息不发成功气泡，按新 run 处理；claim 后未进入模型按未送达处理。
 - **用户消息证据**：A running → B 普通消息（无插话成功）→ C idle → R2 的 running 或新 idle；C 不是最终停止；B 有插话成功/未送达提示时不产生 R2 推断。
 - **异步唤醒**：idle → job/subagent 完成 → 唤醒型 N 立即发送、footer running，排在 idle 标记之后。
 - **N/idle 顺序**：N 在 idle 前进入 idle 聚合气泡时在 footer 上方、不发 D；已被 timer/用户输入/turn-start 等 flush 时排在 idle 标记之前；N 在下一个 idle 气泡 M2 里时，对 M2 是之前、对上一个 M1 是之后；带 running footer 的块和手动压缩的 idle footer K 块都不是 idle 标记。
-- **手动压缩**：K 带 idle footer 但不是 idle 标记、不发 D；`/esc` 取消后由 `compaction/end` 恢复；缺失 end 由 turn/start/idle/reset 兜底。
-- **0.5s 窗口竞争**：timer 与 idle 先后只产生一个 idle 提示；异常开放 B 用 running footer + D。
+- **手动压缩**：K 带 idle footer 但不是 idle 标记、不发 D；`/esc` 取消后由 `compaction/end` 恢复；缺失 end 由 turn/start/reset 兜底，running 中的压缩由 running→idle 兜底。
+- **工具窗口竞争**：timer 与 idle 先后只产生一个 idle 标记；有可见异常 B 时用 running footer + D；若异常 B 都被 `/show-*` 过滤为空但还有 A 等可见块，仍用 running footer + D；若 drain 后没有可见块（FIFO 为空），只发 D。
 - **发送链延迟**：C 排队时 B 到达并唤醒 R2，C 仍先于 R2 输出；前一条 `send` 未返回时 N 仍在正确发送链位置。
-- **send 失败/reset/dispose**：不保证 idle 提示；成功气泡或未送达提示自身发送失败时，状态推断不保证。
+- **send 失败/reset/dispose**：不保证 idle 标记；成功气泡或未送达提示自身发送失败时，状态推断不保证。
+- **投递异常可感知**：steer/followup 跨 idle 后 claim 再 pre-step reject，必须有一条通用 `[发送失败]`；`/esc`、`/resume` 多条排队也只发一条；已可见输入不发未送达。
+- **交互提示失败**：提示发送失败立即 fail-closed，只发通用 `[发送失败]`，不等到超时。
 
 ## 8. 范围与链接
 

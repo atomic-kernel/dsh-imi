@@ -7,7 +7,7 @@
 
 - [架构与设计原则](architecture.md)：定位、原则、进程/窗口边界、职责、安全与限制。
 - [backend 合同](backend-contract.md)：backend 导出的函数、过滤、引用、输出点、发送语义。
-- [输出流控](output-flow.md)：完整块、0.5s 工具窗口、OutputFifo、临时零间隔/目标 A（含压缩）、idle 折叠、N 与压缩开始/摘要块、单消费者发送链；状态显示/idle 标记的需求见 [status-flow](../requirements/status-flow.md)。
+- [输出流控](output-flow.md)：完整块、工具窗口（默认 500ms）、OutputFifo、临时零间隔/目标 A（含压缩）、idle 折叠、N 与压缩开始/摘要块、单消费者发送链；状态显示/idle 标记的需求见 [status-flow](../requirements/status-flow.md)。
 
 ## 原则
 

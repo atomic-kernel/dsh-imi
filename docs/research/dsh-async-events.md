@@ -103,7 +103,7 @@ seq 221  assistant/message
   4. `step()` 把 claim 到的消息 append 成 `user/message`，随后才是该 step 的 `assistant/message`。
   证据：`dsh-agent-loop/src/inbox.ts:108-111`、`dsh-agent-loop/src/agent.ts:293`、`:367`、`:469-483`。
 - 注意：领取不等于一定落成 `user/message`。如果 `preStep` 被拒绝（`agent/pre-step` 返回 reject），或 step 在 append 前取消，claim 到的消息可能被丢弃；`tool-jobs` 会保留暂存的读取，由 `job_output` 返回。此时不会产生 N，也不会有 `user/message`。
-- 因此这几种来源的异步 `user/message` 不会落在 `turn/start` 与 `step/start` 之间，也不会插在某个 step 的 `assistant/message` 与其工具事件之间；它总在其消费 step 的 `step/start` 之后（对 dsh-imi 的 A/B 来说，也不能插入 A 的 0.5s 窗口）。
+- 因此这几种来源的异步 `user/message` 不会落在 `turn/start` 与 `step/start` 之间，也不会插在某个 step 的 `assistant/message` 与其工具事件之间；它总在其消费 step 的 `step/start` 之后（对 dsh-imi 的 A/B 来说，也不能插入 A 的工具窗口）。
 - `assistant/message` / `tool/result` / `turn/end` / `idle` 的核心顺序仍成立。异步通知可以在 `idle` 之后开启新的 run（`running → turn/start → step/start → user/message`），所以 `idle` / D 不是所有未来输出的绝对终点，但“`tool/result` 早于 `idle`”仍然成立。
 
 ## 5. 对 dsh-imi 的含义

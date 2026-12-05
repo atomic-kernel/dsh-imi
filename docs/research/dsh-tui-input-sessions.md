@@ -101,6 +101,8 @@ Esc 是分层的，按“面板 > 输入框局部层 > turn 中断”处理：
   `TUI/lib/types/dsh-adapter/channel/core/binding-feed.js:95-99`
 - 恢复失败保留当前会话（只 toast/面板报错，不 adopt 候选）。
   `session-resume.js:106-113`、`:180-205`
+- `/new`、`/resume` 在 idle 手动压缩进行中会先 settle 当前前台会话的压缩（提示 `compact-cancelled-switch`），再切换；目标就是当前会话时不切换。
+  `compaction.js:17-35`、`:205-221`；`session-resume.js:311-316`；`session-switch.js:110-115`
 
 ## 5. 运行中修改模型/推理/权限
 
