@@ -80,8 +80,12 @@ imi_core_input(text)        // backend -> core；一次一条有效气泡
   多行、引用、附件仍是一条输入；backend 不得拆分/合并用户气泡。
 - 只有文本过界。核心不知道平台 message id、发送者、群/私聊、回复目标、输出点和平台能力；只知道自己的 DSH `UserMessage` id 用于输出流控锚点。
 - backend 不知道 DSH 会话、命令、agent、审批/实现。
-- 一次 `send` = 一条逻辑消息；backend 可以按平台限制拆成多条物理气泡，但必须保序。
-- `send` 返回 boolean；核心不包裹超时、不重放，失败只记日志并发一条失败气泡。
+- 一次 `send` = 一条逻辑消息；长度不受核心限制，backend 自动按平台限制拆成多条物理气泡。
+- `send` 允许并发调用；backend 保证并发安全、有限时间返回、物理气泡顺序 == 调用顺序。
+  核心必须保证调用顺序；`send` 不得在同一同步栈内调用 `imi_core_input`，入站消息由
+  backend 的独立事件回调进入。
+- `send` 返回 boolean；核心不包裹超时、不重放，失败只记日志并发一条
+  `[发送失败] 消息未送达。`。
 - 完整合同见 [docs/design/backend-contract.md](docs/design/backend-contract.md)。
 
 ## 接入 DSH
