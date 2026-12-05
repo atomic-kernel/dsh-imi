@@ -25,9 +25,9 @@
 | `session/event` `user/message` 异步 source | 创建 N；作为普通完整块进入 FIFO |
 | `session/event` `user/message` source `compact-checkpoint` | 压缩摘要的模型可见副本；已由 K_summary 从 `compaction/summary` 渲染，忽略 |
 | `session/event` `user/message` 其他 source | 忽略 |
-| `session/event` `compaction/start` | 压缩原因 active；取消 timer、flush FIFO、生效 interval 置 0；创建 K_start |
-| `session/event` `compaction/summary` | 按 `/show-compact` 创建 K_summary；随后结束压缩原因并重算 interval |
-| `session/event` `compaction/end` | 兜底：summary 未到时按 compactionId 清除压缩原因并重算；不显示 |
+| `session/event` `compaction/start` | 压缩期间临时零间隔生效（相关原因 active）；取消 timer、flush FIFO、生效 interval 置 0；创建 K_start |
+| `session/event` `compaction/summary` | 按 `/show-compact` 创建 K_summary；随后结束压缩期间临时零间隔并重算 interval |
+| `session/event` `compaction/end` | 兜底：summary 未到时按 compactionId 清除压缩期间临时零间隔并重算；不显示 |
 | `session/event` `compaction/prune` | log-only；不显示 |
 | `session/event` `agent/inbox/spliced` | 不直接显示；诊断/去重；不参与锚点 |
 | `agent` `agent/inbox/discarded` | 移除对应 pending/claimed 锚点；无等待目标时结束用户输入原因 |
@@ -340,7 +340,7 @@ on async user/message:
 
 - N 不创建 timer，不进入 `openBlocks`，不吸收工具，不改变 interval 原因/目标。
 - N 的 footer 在 flush 时生成，状态取 flush 参数。
-- N 在 idle 聚合气泡里时位于 idle footer 上方；D 规则见 5.7。
+- N 在 idle 聚合气泡里时位于 idle footer 上方。
 - N 的 `user/message` 在 `step/start` 之后；此时 `openBlocks` 为空，N 入 FIFO 后排在更早的块之后。
 - N 不恢复 `userInputZero`/`turnZero`/`interaction`/`compactionZero`；不消耗任何原因的目标 A；N 在生效 0 下立即 flush 是普通块行为。
 - N 的实时性：唤醒型 N 依赖 `turn/start` 的临时零间隔；运行中的 N 可能需要等待下一次 flush。
@@ -357,14 +357,13 @@ renderCompactSummary(summary):
 ```
 
 - `compaction/start` 创建 K_start；`compaction/summary` 创建 K_summary。两者都是普通 FifoItem，
-  没有 `targetGenerations`；事件处理顺序见 5.10。
-- 两者按 `session/event` 的 seq 顺序处理；K_start 先入 FIFO，K_summary 后入，顺序不会被回调重排。
+  没有 `targetGenerations`；按 `session/event` 的 seq 顺序处理，K_start 先入 FIFO。
 - K_start 总是生成；K_summary 仅 `showCompact`（`/show-compact`）为 on 且摘要非空时生成。
 - K_summary 从 `compaction/summary.summary` 渲染；不显示随后的 `compact-checkpoint`
   `user/message`，避免同一摘要重复。
 - K_start/K_summary 不创建 timer，不进入 `openBlocks`，不吸收工具，不参与目标 A，不改变 interval 原因。
-- 两者 footer 都在 flush 时生成；在 idle 聚合气泡里时位于 idle footer 上方；D 规则见 5.7。
-- 压缩原因 active 时两者都由 `pushComplete` 立即 flush；K_summary 是压缩零间隔下的最后一个块。
+- 两者 footer 都在 flush 时生成。
+- 压缩期间临时零间隔生效（相关原因进入 active），flush 时机见 5.10。
 - 指标取创建时的当前/最近值；是聚合最后一块时 footer 使用该快照。
 - `compaction/summary` 是 log-only 事件；`compaction/prune` 不显示。
 
@@ -421,9 +420,9 @@ activateTurnZero():
 
 - 每次用户输入只推进 `userInputZero.generation`；每个 `turn/start` 只推进 `turnZero.generation` 并置 `open = true`。两者互不覆盖。
 - `pendingAnchors`/`claimedAnchors` 在 active 状态下保留；新的用户输入不会丢掉尚未可见的消息。
-- `clearUserInputZero()`：清除用户输入原因；回合开始/交互/压缩原因不受影响。
-- `clearTurnZero()`：清除回合开始原因；用户输入/交互/压缩原因不受影响。
-- `clearCompactionZero()`：清除压缩原因；其它原因不受影响。
+- `clearUserInputZero()`：仅清除用户输入原因；其它原因不受影响。
+- `clearTurnZero()`：仅清除回合开始原因；其它原因不受影响。
+- `clearCompactionZero()`：仅清除压缩期间临时零间隔；其它原因不受影响。
 - `resetIntervalReasons()`：清空四个原因（`userInputZero = null`、`turnZero = null`、`interactionZero = false`、`compactionZero = null`）、`interactionGeneration++`、取消 output timer；不改 `configuredSec`。
 
 锚点生命周期：
@@ -691,7 +690,7 @@ on running -> idle:
 - 如果 A+B 都开放（异常）：全部 running 入 FIFO，flush running，再发 D。
 - D 只保证是本轮 turn 输出最后；异步 N 可以出现在 D 之后。
 - 正常的 `running → idle` 且发送成功时，每个 run 恰好一个 idle 提示：`flush('idle')` 成功或 D；reset/agent dispose/send 失败不保证。
-- 维护（compaction）期间 public status 保持 idle，但不发 `running → idle`；因此本状态机不在维护开始时强制恢复。压缩原因由 5.10 的 `compaction/summary` 清除；缺失 summary 时由 `compaction/end`/idle/reset 兜底。
+- 维护（compaction）期间 public status 保持 idle，但不发 `running → idle`；因此本状态机不在维护开始时强制恢复。压缩期间临时零间隔由 5.10 的 `compaction/summary` 清除；缺失 summary 时由 `compaction/end`/idle/reset 兜底。
 
 ### 5.8 `/output-interval`
 
@@ -705,7 +704,7 @@ setOutputInterval(sec):
 - 设置后按当前生效 interval 处理 FIFO：
   - 生效 0：取消 timer，flush 当前 FIFO；仍在 0.5s 窗口的 A/B 不强制关闭。
   - 生效 >0：取消旧 timer；不立即 flush；FIFO 非空时按新间隔启动 timer。
-- 如果生效 0 的 flush 恰好发送了目标 A，按 A 的 `targetGenerations` 清除对应用户输入/回合开始原因；如果 interaction 或 compaction 仍 active，继续保持 0；否则使用新的配置值。
+- 如果生效 0 的 flush 恰好发送了目标 A，按 A 的 `targetGenerations` 清除对应原因；如果还有其它临时零间隔原因 active，继续保持 0；否则使用新的配置值。
 - 命令回复本身走实时输出，进入发送链；不进入 FIFO。命令回复在 `setOutputInterval` 之后入队。
 
 ### 5.9 审批/问答
@@ -727,7 +726,7 @@ onInteractionEnd(token):
 - 审批（含 plan review）/用户提问真正需要用户输入时开始；自动允许的审批不经过这里。
 - 开始时不设置目标 A，也不改 `userInputZero`/`turnZero`；如果 flush 发送了已有目标 A，按 `targetGenerations` 清除对应原因，interaction 仍保持 0。
 - 结束条件：回答、取消、超时、fail-closed。
-- 结束时清除 interaction；如果 `userInputZero`、`turnZero` 或 `compactionZero` 仍 active，继续保持 0，`apply` 会 flush FIFO（可能发送目标 A）；否则恢复配置值，FIFO 非空则启动 timer。
+- 结束时清除 interaction；如果还有其它临时零间隔原因 active，继续保持 0，`apply` 会 flush FIFO（可能发送目标 A）；否则恢复配置值，FIFO 非空则启动 timer。
 - 结束 flush 如果发送了目标 A，目标原因清除后要再次重算生效值。
 - 回答本身不触发 `onUserInput`；它是交互答案，不是新的模型用户消息。
 - 多个原因可叠加：只要 `userInputZero`、`turnZero`、`interactionZero`、`compactionZero` 任一 active，生效值就是 0。
@@ -753,7 +752,7 @@ on session/event compaction/summary:
             pushComplete(K_summary)  // 生效 0，立即 flush
     if interval.compactionZero?.id == data.compactionId:
         clearCompactionZero()
-        applyEffectiveInterval(status)   // summary 是压缩零间隔的结束点
+        applyEffectiveInterval(status)   // summary 是压缩期间临时零间隔的结束点
 
 on session/event compaction/end:
     if interval.compactionZero?.id != data.compactionId: return
@@ -761,15 +760,14 @@ on session/event compaction/end:
     applyEffectiveInterval(status)       // 兜底：summary 未到/失败
 ```
 
-- `compaction/start` 进入压缩原因并产生 K_start；K_start 是零间隔下的第一个块。
-- `compaction/summary` 产生 K_summary（受 `/show-compact` 控制）并结束压缩原因；K_summary 是零间隔下最后一个块。
-  如果 `/show-compact` off 或摘要为空，summary 仍然结束压缩原因。
+- `compaction/start` 使压缩期间临时零间隔生效并产生 K_start；K_start 是零间隔下的第一个块。
+- `compaction/summary` 产生 K_summary（受 `/show-compact` 控制）并结束压缩期间临时零间隔；K_summary 是零间隔下最后一个块。
+  如果 `/show-compact` off 或摘要为空，summary 仍然结束压缩期间临时零间隔。
 - `compaction/end` 只是兜底：正常情况下 summary 已经清除原因，end 不再改 interval；摘要失败、没有 summary 时由 end 清除。
   旧 compactionId 的 summary/end 忽略。
-- 没有 active 压缩原因时到达的 summary 按普通完整块显示（晚加载场景），不改变 interval。
-- 压缩原因不设置目标 A，也不依赖 `assistant/message`；它只控制生效 interval。
-- 压缩原因可以和其他原因叠加；summary/end 只清除压缩原因，仍 active 的用户输入/回合开始/交互原因继续保持 0。
-- `idle`/`resetOutputState` 强制清除压缩原因，避免缺失 summary/end 时残留 0。
+- 没有 active 的压缩期间临时零间隔时，到达的 summary 按普通完整块显示（晚加载场景），不改变 interval。
+- 压缩期间临时零间隔不设置目标 A。
+- 压缩被中断或退出时（例如 idle/reset、`/esc`、`/new`、`/resume`、主 agent 替换）强制清除压缩期间临时零间隔，避免缺失 summary/end 时残留 0。
 
 ### 5.11 会话切换与主 agent 替换
 
@@ -796,7 +794,7 @@ resetOutputState():
 ```
 
 - `/new`、`/resume`、主 agent 替换、插件退出时调用。
-- 旧会话的开放块、FIFO、锚点、目标 A、交互原因、压缩原因、状态和指标全部丢弃，不混进新会话。
+- 旧会话的开放块、FIFO、临时零间隔、锚点/目标、状态和指标全部丢弃，不混进新会话。
 - 旧 A/B 必须先标记 `closed`；旧 output timer 通过 `timerToken` 失效。不能只依赖 `clearTimeout`，否则已排队的旧 callback 可能把旧块塞进新 FIFO，或提前 flush 新会话。
 - `SendChain` 里已经入队的旧气泡不能撤回；按 FIFO 先发完，新会话输出排在其后。严格“切换前先排空发送链”属于 core 的切换流程，不在输出状态机内。
 - `agent/created`：如果已有不同的主 agent，先 `resetOutputState()` 再 pin；`mainAgent` 为空时只 pin，不 reset（首次创建或 `/new`/`/resume` 已由 core reset，避免清掉 `onUserInput` 刚激活的 userInputZero）。
@@ -853,7 +851,6 @@ on async user/message:
 - 生效 0 时 N 立即 flush，带普通 footer；>0 时进入 FIFO，聚合后统一加 footer。
 - N 的 footer 状态是 flush 时的状态，不是 N 生成时的状态；N 生成时一定处于 running step。
 - N 在 idle 聚合气泡中时，footer 是 idle；N 位于 footer 上方。
-- N 按普通完整块参与 idle 聚合；D 规则见 5.7。
 - N 文本为空时不发送，也不单独发送 footer；最多 20 行，超出追加 `…`。
 - N 不改变 interval/FIFO 原因/target；不恢复 `userInputZero`/`turnZero`/`interaction`/`compactionZero`；不消耗目标 A。
 - N 的指标取创建时的当前/最近值；N 是最后一块时 footer 用它；算不出来显示 `--`。
@@ -1009,7 +1006,7 @@ isFailureBubble(text):
 - **D 最后**：只在本轮 A/B/C/E/N/K 之后；N/K 和后续实时输出可以在 D 之后。
 - **N 顺序**：N 在 `step/start` 之后入 FIFO，openBlocks 为空；排在更早块之后。N 在 idle 气泡 footer 上方时对本次 idle 是 before；对上一个 idle 是 after。
 - **N 实时性**：唤醒型 N 由 `turn/start` 临时零间隔立即 flush；运行中的 N 可以等。
-- **压缩与 K**：`compaction/start` 进入压缩零间隔、flush FIFO、K_start 立即 flush；`compaction/summary` 的 K_summary 立即 flush 后清除压缩原因；`compaction/end` 仅在 summary 未到时兜底清除；旧 id 的 summary/end 忽略。
+- **压缩与 K**：`compaction/start` 使压缩期间临时零间隔生效、flush FIFO、K_start 立即 flush；`compaction/summary` 的 K_summary 立即 flush 后清除压缩期间临时零间隔；`compaction/end` 仅在 summary 未到时兜底清除；旧 id 的 summary/end 忽略。
 - **K vs N**：K_start/K_summary 与 N 都是普通 FIFO 完整块，按事件顺序入队；压缩块不消耗目标 A，N 也不消耗目标 A。
 - **指标时点**：FifoItem 在关闭/创建时快照指标；flush 取最后一块 tps/ttft + 当前 ctx/status，不读更晚 step。
 - **错误去重**：`agent/error` 缓存，`turn/end` error 优先；同一 turn/step 只发一条。
@@ -1031,7 +1028,7 @@ isFailureBubble(text):
 9. 每个 turn 的第一条 A 在生效 0 下立即 flush；它只结束 `turnZero`，是否同时结束 `userInputZero` 取决于该 A 是否晚于所有用户可见锚点。
 10. 所有发送串行；`send` 调用顺序 = 气泡顺序。
 11. 查不到 callId 的 result 不产生气泡。
-12. 会话切换/主 agent 替换时丢弃未入发送链的输出状态；新会话输出不继承旧锚点/目标/交互原因/压缩原因/状态/指标。
+12. 会话切换/主 agent 替换时丢弃未入发送链的输出状态；新会话输出不继承旧临时零间隔、锚点/目标、状态或指标。
 13. footer status 由 flush 参数决定；N 没有独立 footer 状态，不在发送时重读。
 14. flush 只有三种类型：生效 0 的立即 flush、生效 >0 的 interval timer、idle 的特殊 flush；其他事件只改变原因/FIFO 或绕过 FIFO，不新增类型。
 15. 交互原因用 `interactionGeneration`/token 标识；reset/idle 使旧 token 失效，重复 end 幂等。
@@ -1050,7 +1047,7 @@ isFailureBubble(text):
 28. `visibleAnchors` 非空表示仍有已可见输入在等目标 A；任何丢失清理都不能把这类用户输入原因结束。
 29. `turn/end` 时若 `turnZero` 已产生未发送目标，标记 `open = false`；该目标之后变空时 `turnZero` 结束，不跨 turn 等新 A。
 30. `output.closed = true` 后发送链不再调用 `send`，剩余队列丢弃；失败气泡固定为 `[发送失败] 消息未送达。`，自身失败不递归。
-31. 压缩原因按 `compactionId` 配对：`compaction/start` 置位，`compaction/summary` 清除，`compaction/end` 只在 summary 未到时兜底；旧 id 的 summary/end 忽略；idle/reset 强制清空。
+31. 压缩期间临时零间隔按 `compactionId` 配对：`compaction/start` 置位，`compaction/summary` 清除，`compaction/end` 只在 summary 未到时兜底；旧 id 的 summary/end 忽略；idle/reset 强制清空。
 32. K_start 来自 `compaction/start`，K_summary 来自 `compaction/summary`；两者都是普通 FIFO 完整块。`compact-checkpoint` user/message 不重复显示。
 
 ## 11. 验证
@@ -1084,7 +1081,7 @@ isFailureBubble(text):
 - N 在 idle 之前已被 timer/用户输入/turn/start 等 flush：N 气泡在 idle 标记之前。
 - N 在 idle 之后（唤醒）：turn/start 临时零间隔使 N 立即 flush，N 气泡在 idle 标记之后。
 - N 在下一个 idle 气泡 M2 里：对 M2 是 before，对上一个 idle M1 是 after。
-- idle 时 FIFO 非空就聚合 idle footer、不发 D（不区分 N/K 等块类型）；带异常开放 B 时 running flush 后发 D。
+- idle 时 FIFO 非空就聚合 idle footer、不发 D；带异常开放 B 时 running flush 后发 D。
 - N 不恢复临时零间隔、不消耗目标 A；N 与 target A 交错时 target 仍按规则清除。
 - N 在会话切换时未 flush 被丢弃；已入发送链的 N 先发完。
 - 实时命令/审批/问答/错误不带 footer；idle 标记只来自 idle flush 气泡和 D。
@@ -1100,8 +1097,8 @@ isFailureBubble(text):
 - `toolSettleDelayMs = 0`：A 立即关；每个 call 的 B 立即关；随后 result 走 C。
 - A 内两个 call：`tool/result` 按 callId 回填，渲染顺序是 call1+result1、call2+result2，不是按 result 到达顺序。
 - 实时命令/审批/问卷/错误、状态提示、`[发送失败]` 都不带 footer；D 不带 footer；压缩块 K_start/K_summary 是普通完整块，footer 在 flush 时生成。
-- `compaction/start` 进入压缩零间隔、flush FIFO、K_start 立即 flush；`compaction/summary` 的 K_summary 立即 flush 后恢复；`compaction/end` 只在 summary 未到时兜底。
-- `/show-compact off` 时没有 K_summary，但 K_start 仍显示，压缩零间隔仍生效并在 summary 结束。
+- `compaction/start` 使压缩期间临时零间隔生效、flush FIFO、K_start 立即 flush；`compaction/summary` 的 K_summary 立即 flush 后恢复；`compaction/end` 只在 summary 未到时兜底。
+- `/show-compact off` 时没有 K_summary，但 K_start 仍显示，压缩期间临时零间隔仍生效并在 summary 结束。
 - `agent/error` 使用 payload 的 turn/step 去重；同一 turn/step 只发一条；没有 turn/end 时在 turn/start/idle 兜底。
 - N 最多 20 行；`/show-subagent-result` off 时 `subagent-settled` 不显示；N 作为普通 FIFO 完整块参与 idle 聚合。
 - `output.closed = true` 后 `send` 不再被调用；失败气泡自身失败不递归。
