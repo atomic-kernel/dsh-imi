@@ -41,15 +41,15 @@ DSH 事件是需求语言的一部分，研究文档中出现的事件、概念�
   思考时长按 dsh-tui 口径计算（见 [思考显示与计时](../research/dsh-tui-thinking.md)），无法计算时省略。
 - 展示顺序：思考段在前，正文在后，被吸收的工具段按 **call 顺序**追加在正文后。
 - 被吸收的工具段按 `callId` 配对成 `call + result` 单元：同一 call 的调用信息和结果一起渲染；结果未到时只显示调用信息，已关闭/晚到结果按 C 发送。
-- `assistant/message` 里的 tool-call block **不直接渲染**，只用于预登记 `callId → name/args`。
+- A 的展示内容由 `assistant/message` 的 reasoning/text 和 `tool/call` 工具段组成；工具调用信息以 `tool/call` 为准（callId/name/arguments），A 的工具段只由窗口内、同一 turn/step 的 `tool/call` 创建。
 - A 创建时启动工具窗口（`toolSettleDelayMs`，默认值见 [命令与配置](commands-and-config.md) §5）；即使没有 tool-call 也启动。窗口判定用处理时的当前时间（`Date.now()`）；事件循环延迟造成的少量偏差可接受。
 - 窗口内到达的、同一 turn/step 的 `tool/call` 及其 `tool/result` 追加到 A。
+- 没有 `tool/call` 的恢复合成结果按孤立 result 处理（见 2.3）。
 - A 在以下任一情况关闭：
   - `running → idle`
   - 下一个 `step/start`
   - 下一个 `turn/start`
   - 0.5s 超时
-  - 本 A 预登记但从未启动的 call 的 `tool/result` 到达（见 2.3）
 - `turn/end` 不触发提前关闭。
 - `toolSettleDelayMs = 0`：A 不等待，立即关闭；随后 `tool/call` 创建 B，B 也立即关闭；该 call 的 `tool/result` 到达时没有开放 B，按 C 发送。
 - A 渲染后 trim 为空（应用 `/show-*` 过滤后没有可见 reasoning/text/工具段）时不发送；空判定只看 render，是否发生过吸收不影响。
@@ -69,11 +69,10 @@ DSH 事件是需求语言的一部分，研究文档中出现的事件、概念�
 
 ### 2.3 C：独立工具结果
 
-- C 是“`callId` 有记录，但没有可接收的开放 A/B”的 `tool/result`；包括对应 A/B 已关闭，以及预登记后从未启动。
-- 预登记后从未启动、且来源 A 仍开放时：先关闭来源 A，再把 C 紧随后放入 FIFO，保证 A 在 C 之前；来源 A 已关闭时 C 直接放入 FIFO。
+- C 是“`callId` 有记录（记录只来自 `tool/call`），但没有可接收的开放 A/B”的 `tool/result`；包括对应 A/B 已关闭。
 - 结果文本 trim 后为空时渲染 `（无输出）`。
 - C 也先看 call 可见性：调用被 `/show-tools` 过滤时结果不渲染；调用可见但结果被 `/show-tools-result` 过滤时也不渲染。
-- **孤立 result**：`callId` 查不到记录，或 result 没有 `callId` 时，不发送气泡，只记录 warning。
+- **孤立 result**：`callId` 查不到记录（包括恢复路径为没有 `tool/call` 的 call 补的合成结果），或 result 没有 `callId` 时，只记录 warning；恢复场景的异常由现有回合级提示（错误气泡、`/esc` 确认等）体现。
 - 查不到记录的孤立 result 不会触发 A 的提前关闭。
 
 ### 2.4 E：assistant/attempt

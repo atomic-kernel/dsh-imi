@@ -15,7 +15,7 @@
 | `session/event` `assistant/message` | 创建 A；清掉已 claim 但未可见的输入；按需标记用户输入/`turnZero` 目标；用 `data.stream`/`data.usage` 记录该 step 指标 |
 | `session/event` `assistant/attempt` | 创建 E；从 `stream` 取 reasoning/text |
 | `session/event` `tool/call` | 吸收进 A，或创建 B；按 callId 记录 block 归属 |
-| `session/event` `tool/result` | 按 callId 找到对应 A/B；没有可接收块时创建 C；预登记未启动时先关来源 A 再 C |
+| `session/event` `tool/result` | 按 callId 找到对应 A/B；没有可接收块时创建 C；查不到记录时按孤立 result 忽略 |
 | `session/event` `step/start` | drain A/B；生效 0 时 flush，>0 时确保 timer；ttft 的 t0 |
 | `session/event` `turn/start` | 触发 turnZero；drain + flush 上一 turn；清 call registry；清缺失 end 的 compactionZero |
 | `session/event` `turn/end` | 不 flush；清掉本轮不可能再产生目标的用户输入/`turnZero` 原因；错误按 turn 去重（`turn/end` 无 step） |
@@ -97,7 +97,7 @@ B = {
   deadline, timer, closed,
 }
 
-C = { kind: 'result', id, callId, name?, argsRaw?, result: ToolResult, metrics: BlockMetrics }
+C = { kind: 'result', id, callId, name, argsRaw, result: ToolResult, metrics: BlockMetrics }
 
 E = { kind: 'attempt', id, reasoningText, text, metrics: BlockMetrics }
 
@@ -112,7 +112,7 @@ BlockMetrics = { ttft?, tps? }
 ToolResult = { text, time, isError, meta? }
 
 ToolSegment = {
-  rec: CallRecord,           // callId/name/args/owner/sourceAId
+  rec: CallRecord,           // callId/name/argsRaw/owner
   result?: ToolResult,       // 晚到/已关闭时不在 A 里，走 C
 }
 
@@ -180,24 +180,21 @@ SendChain = { queue: string[], pumping: boolean }
 - 指标更新：`assistant/message` 用 `data.stream`/`data.usage` 记录该 step 快照；`request/context` 更新 ctx/window；`step/start` 记 ttft 的 t0。计算口径见 [状态与底栏](../requirements/status-footer.md)。
 
 
-## 3. callId 登记
+## 3. 工具调用登记（tool/call）
 
 ```text
 CallRecord = {
   callId, name, argsRaw,
-  owner: { kind: 'A' | 'B', blockId: string } | null,
-  sourceAId?: string,          // 预登记该 call 的 A；用于 owner 仍为 null 时的顺序
+  owner: { kind: 'A' | 'B', blockId: string },
 }
 ```
 
-- `assistant/message` 到达时，从 content 的 tool-call block 预登记 `callId → name/args`，owner 为 null，`sourceAId = A.id`（A 先创建）。
-- `tool/call` 到达时按 callId 找记录；没有就创建（name/args 取 `tool/call`）；创建 A/B 时把 owner 写成 `{ kind, blockId }`。是否吸收进 A 直接用 `tool/call` 自己的 `turn/step` 与 A 比较，不依赖记录。
-- `tool/result` 用 `data.message.source.callId ?? data.message.toolCallId` 查记录；再用 owner.blockId 找到具体开放块。
+- 工具调用只以 `tool/call` 为事实源：到达时按 callId 创建记录，`name`/`argsRaw` 取 `tool/call` 的 `name`/`arguments`，创建时即绑定 owner（A 吸收或 B）。
+- `tool/result` 用 `data.message.source.callId` 查记录；再用 owner.blockId 找到具体开放块。
 - 多个 B 可以同时开放；result 必须绑定到 owner.blockId，不能按“当前 B”或块类型猜测。
 - 记录保留到下一个 `turn/start` 或 idle，用于识别晚到结果；之后清理。
-- 没有 callId 或查不到记录：孤立 result，只 `logger.warn`，不产生气泡。
+- 没有 callId 或查不到记录：孤立 result，只 `logger.warn`，不产生气泡；恢复路径为没有 `tool/call` 的 call 补的合成结果也走这里。
 - 查不到记录的孤立 result 不影响 A 的窗口，也不触发 A 提前关闭。
-- owner 为 null（预登记但 call 从未启动）的 result：若 `sourceAId` 对应的 A 仍开放，先 `pushComplete(close(sourceA))` 再 `pushComplete(createC(rec, result))`，保证 A 在 C 前；来源 A 已关闭/不存在则直接入队 C。
 - owner 指向的块已关闭或不在 `openBlocks`：按 C 发送。
 
 ## 4. 完整块处理
@@ -206,7 +203,6 @@ CallRecord = {
 
 ```text
 A = createAssistantBlock(data)       // data: { turn, step, message, stream, usage?, interrupted? }
-预登记 data.message.content 里的 tool-call callId（sourceAId = A.id）
 openBlocks.push(A)
 A.targetGenerations = {}
 
@@ -239,9 +235,10 @@ else:
 ```
 
 - 内容只取 reasoning/text；全部 reasoning 合并成**一个**思考块，`thinkingMs` 按 [dsh-tui 思考计时](../research/dsh-tui-thinking.md) 口径（累计活跃区间、只用 `data.stream` 重建、算不出省略）；多个 text 按顺序合并。
+- A 的展示内容由 reasoning/text 和 `tool/call` 工具段组成；工具段只由窗口内、同一 turn/step 的 `tool/call` 创建，没有 `tool/call` 的恢复合成结果按孤立 result 丢弃。
 - 渲染顺序：思考、正文、按 call 顺序的 `call + result`；`A.toolSegments` 每个 call 一项，没结果的只渲染调用头，晚到/已关闭走 C。
 - `now = Date.now()`，`deadline = now + toolSettleDelayMs`；即使没有 tool-call 也启动窗口。`toolSettleDelayMs = 0` 时 A/B 立即关、随后 result 走 C。
-- A 在 idle、下一个 `step/start`、下一个 `turn/start`、窗口超时、或本 A 预登记但从未启动的 result 到达时关闭；`turn/end` 不提前关闭。
+- A 在 idle、下一个 `step/start`、下一个 `turn/start`、窗口超时时关闭；`turn/end` 不提前关闭。
 - A 渲染为空（`/show-*` 后无可见内容）时关闭阶段丢弃；`/show-*` 只影响 render，不改变创建/窗口/目标/入队；工具段先 `/show-tools` 后 `/show-tools-result`。
 - 用户输入目标只在 pending/claimed 为空、visible 非空、尚无目标时选；claimed 后没有 `user/message` 由 A 创建或 `turn/end` 按丢失清理（pre-step reject/rewrite 无 discarded，见 [压缩、inbox 与错误事件](../research/dsh-compaction-events.md) §3）。
 - `turnZero` 目标独立选；同一个 A 可带两个 generation；目标变空时清 `targetAId`、等下一 A，不恢复 interval；旧 generation 的目标晚发不会恢复原因。
@@ -250,14 +247,15 @@ else:
 ### 4.2 tool/call
 
 ```text
-rec = registry.get(callId) ?? createRecord(...)
 if A 开放 && data.turn == A.turn && data.step == A.step && now < A.deadline:
-    rec.owner = { kind: 'A', blockId: A.id }
+    rec = createRecord(data, { kind: 'A', blockId: A.id })
+    registry.set(data.callId, rec)
     A.toolSegments.push({ rec, result: null })
 else:
     if A 开放 && now >= A.deadline: pushComplete(close(A))
-    B = createToolBlock(rec)
-    rec.owner = { kind: 'B', blockId: B.id }
+    B = createToolBlock(data)
+    rec = createRecord(data, { kind: 'B', blockId: B.id })
+    registry.set(data.callId, rec)
     openBlocks.push(B)
     if toolSettleDelayMs == 0:
         pushComplete(close(B))
@@ -266,7 +264,7 @@ else:
         B.timer = setTimeout(() => pushComplete(close(B)), toolSettleDelayMs)
 ```
 
-- 吸收判断用 `tool/call` 自己的 `turn/step` + A 的 deadline，不依赖 timer 回调；`CallRecord` 不存坐标。
+- 吸收判断用 `tool/call` 自己的 `turn/step` + A 的 deadline，不依赖 timer 回调；`CallRecord` 创建时即绑定 owner，不存坐标。
 - 窗口外每个 call 独立成 B；多个 B 按创建顺序关闭/FIFO（result 模型顺序 + deadline 单调），不能按 result 到达顺序或“当前 B”重排。
 - B 的 render 先过 `/show-tools`：call 不可见时丢弃；可见时 `/show-tools-result` 只过滤结果段，仍保留调用头。
 - B 的 `now`/deadline/timer 同 A；`toolSettleDelayMs` 不受 interval 原因影响；metrics 关闭时取当前/最近快照。
@@ -277,13 +275,6 @@ else:
 rec = registry.get(callId)
 if rec == null:
     logger.warn('orphan tool/result', { callId, turn, step })
-    return
-
-if rec.owner == null:
-    source = rec.sourceAId == null ? null : findOpenBlock(rec.sourceAId)
-    if source?.kind == 'A':
-        pushComplete(close(source))   // 预登记但从未启动：先关来源 A，保证 A 在 C 前
-    pushComplete(createC(rec, result))
     return
 
 block = findOpenBlock(rec.owner.blockId)
@@ -312,7 +303,7 @@ else:
 
 - A 的 result 在窗口内按 `callId` 回填；A 已关闭/窗口已过/找不到 segment（告警）则走 C。
 - B 的 result 到达即关闭 B；B 已关闭或窗口已过则走 C。
-- `owner == null`（预登记但从未启动）：来源 A 仍开放时先关 A 再入队 C，否则直接 C；孤立 result 只告警。
+- 查不到记录的孤立 result 在开头直接返回；不创建 C，也不影响 A 的窗口/目标。恢复路径为没有 `tool/call` 的 call 补的合成结果也按此处理。
 - C render 先过 `/show-tools`：call 不可见时不渲染（不能只发 `（无输出）`）；call 可见但 result 被过滤时为空；只有 call 可见且结果文本 trim 为空才渲染 `（无输出）`。
 
 ### 4.4 E：assistant/attempt
@@ -930,7 +921,6 @@ isFailureBubble(text):
 - **块只读**：已关闭/进入 FIFO 的块不再修改；A/B 只在开放时吸收 `tool/call`/`tool/result`，晚到结果走 C。
 - **多个 B**：每个 B 有独立 blockId；result 按 `rec.owner.blockId` 回找，不能按“当前 B”或 `owner.kind == 'B'` 猜。B1/B2 同时开放时，B1 的结果只关闭 B1；关闭/FIFO 顺序等于创建顺序（依赖 result 模型顺序与单调 deadline）。
 - **A 内多个工具**：每个 `tool/call` 建一个 `ToolSegment`；result 按 `callId` 回填到对应 segment，渲染按 call 顺序输出 `call + result` 单元，不能按 result 到达顺序重排。
-- **预登记 result vs A**：`owner == null` 的 result 说明 call 从未启动；若 `sourceAId` 的来源 A 仍开放，先 `close(A)` 再入队 C，不能直接入队 C 导致 C 气泡排在 A 前。`sourceAId` 只存 blockId，不存 turn/step 坐标。
 - **锚点 vs claim**：claim 只把消息从 `pendingAnchors` 移到 `claimedAnchors`；同一 id 的 `user/message` 才让消息可见。claimed-but-rejected/rewritten 的消息在该 step 的 A 或 `turn/end` 被当作丢失清除，不会永久阻塞目标 A。
 - **用户输入失败 vs turnZero**：用户输入被丢弃只结束 `userInputZero`；`turnZero` 仍等本 turn 首条 A。没有其他原因时才恢复配置值。
 - **目标 A vs 新触发**：用户输入只推进 `userInputZero.generation`，`turn/start` 只推进 `turnZero.generation`；旧 A 的 `targetGenerations` 不匹配，不能结束新原因。
@@ -940,7 +930,7 @@ isFailureBubble(text):
 - **目标 A vs 空块**：目标 A 渲染为空时清对应原因的 `targetAId`；turn 尚未结束且用户输入原因仍有 `visibleAnchors` 时等下一 A；若已 `turn/end`（用户输入 `visibleAnchors` 已清、`turnZero.open == false`），对应原因直接结束，不跨 turn 等新 A。
 - **idle vs 0.5s timer**：idle 先到则取消 timer 并 drain；timer 先到则块已入 FIFO。两种都只产生一个 idle 提示。
 - **手动压缩 vs idle 标记**：K 块在 idle 状态 flush 时 footer 为 idle，但它是普通块，不构成 idle 标记、不参与 N 推断。
-- **show 过滤 vs 状态机**：`/show-*` 只影响 render；call/result 仍创建/关闭块，空块在 pushComplete/close 按 trim 丢弃。call 被 `/show-tools` 过滤时 result 也不可见，不能出现 only-result 气泡。
+- **show 过滤 vs 状态机**：`/show-*` 只影响 render；有 `callId` 记录的 call/result 仍创建/关闭块，空块在 pushComplete/close 按 trim 丢弃；孤立 result 不创建块。call 被 `/show-tools` 过滤时 result 也不可见，不能出现 only-result 气泡。
 - **窗口时间源**：`now` = `Date.now()`（处理时）；接受事件循环阻塞带来的 0.x 秒偏差，不做事件时间换算。
 - **interval timer vs 原因变化**：interaction 开始/结束、`/output-interval` 先取消 timer，再按新的生效值 flush 或重启 timer；`timerToken` 失效已排队的旧 callback。
 - **不要 `await` 后再入队**：所有 close/render/push/flush 在同一同步回调里完成。
@@ -950,7 +940,7 @@ isFailureBubble(text):
 - **footer 与 flush 类型**：A/B/C/E/N/K 的 footer 只在 flush 生成一次；D、实时输出、状态提示无 footer。flush 只有三型：生效 0 立即、生效 >0 timer、idle 特殊；其他事件不新增 flush 类型。
 - **目标定义**：用户输入目标 A 必须晚于所有等待输入的可见锚点；`turnZero` 目标必须晚于本 turn 的 `turn/start`。激活 flush 只推进 generation、永不恢复原因；目标 A 只清除匹配 generation 的原因。
 - **每个 turn 的首条 A**：生效 0 下立即 flush；只结束 `turnZero`；是否同时结束 `userInputZero` 看它是否晚于所有可见锚点。
-- **CallRecord 与孤立 result**：CallRecord 只存 `callId/name/args/owner/sourceAId`，不存坐标；孤立 result 不产生气泡。
+- **CallRecord 与孤立 result**：CallRecord 只存 `callId/name/argsRaw/owner`，不存坐标，创建时 owner 已绑定；孤立 result（含 recovery 合成结果）不产生气泡，也不影响 A 的窗口/目标。
 - **interaction token / idle 标记**：interaction 用 token 标识，reset/idle 后旧 end 忽略、重复 end 幂等；idle 标记只来自 idle flush 或 D，手动压缩 K 的 idle footer 不是。
 - **output.closed**：置 true 后不再 `send`、队列丢弃；失败气泡固定文案、自身失败不递归。
 - **thinkingMs**：同一 message 只显示一块；按 dsh-tui 口径累计活跃区间；只用 `assistant/message` 的 `data.stream` 重建；算不出省略。
@@ -960,7 +950,7 @@ isFailureBubble(text):
 
 按场景分组，至少覆盖：
 
-- **A/B/C 归属**：多个 B 的 result 按 callId/blockId 回到各自块；A 内多 call 按 call 顺序渲染，不按 result 到达顺序；`tool/call` 按自身 `turn/step` 被 A 吸收，不依赖 `CallRecord` 坐标；预登记未启动的 result 在来源 A 仍开放时先关 A 再 C；`toolSettleDelayMs = 0` 时 A/B 立即关、随后 result 走 C；孤立 result 只告警。
+- **A/B/C 归属**：多个 B 的 result 按 callId/blockId 回到各自块；A 内多 call 按 call 顺序渲染，不按 result 到达顺序；`tool/call` 按自身 `turn/step` 被 A 吸收，不依赖 `CallRecord` 坐标；`toolSettleDelayMs = 0` 时 A/B 立即关、随后 result 走 C；孤立 result 只告警。
 - **窗口与过滤**：A/B 窗口用处理时 `Date.now()`；窗口过期后的 result 走 C；`/show-*` 只影响 render，call 被隐藏时 result 也不可见，空块/空目标按规则丢弃；A/E 只剩隐藏 reasoning 时不发送。
 - **用户输入锚点**：从输入到目标 A 保持 0；未 claim/未可见期间不恢复；可见前产生的 A 不是目标；多条输入须全部可见/移除后才选目标；新输入使旧目标失效，旧 A 晚发/变空不影响新原因。
 - **输入丢失与结束**：可见前丢弃只清该输入；部分丢失不结束仍有可见输入的等待；claim 后 reject/rewrite 或无 `user/message` 在 A/turn-end 清理；无关 discarded 不清原因；目标 A 为空时同 turn 等下一 A，turn-end 后变空则结束。
