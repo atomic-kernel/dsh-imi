@@ -30,19 +30,19 @@ ctx 13k/64k (20%) · running · 12 tps · ttft 0.8s
 - 临时零间隔期间生效 interval 视为 0，不改变配置值。
 - 一个气泡只有一个 footer；助手气泡里吸收的工具段不单独出 footer。
 - idle 提示（`[状态变更] idle`）没有 footer。
-- 异步通知 N 不带指标 footer；末尾固定追加 **status-only footer** `running`（无 ctx/tps/ttft），该状态是 N 生成时的快照。
-- N 的 status-only footer 不参与 OutputFifo/flush；普通完整块的指标 footer 规则不变。
+- 异步通知 N 是普通完整块，和其他块一样进入 OutputFifo；N 的 footer 在 flush 时生成，不是 N 生成时的 status-only footer。
+- N 可以是聚合气泡的最后一块，这时 footer 使用 N 创建时的指标快照；N-only idle 时该聚合气泡就是 idle 提示，不发 D。
 - 目标 A 的 footer 仍按关闭/flush 场景取状态；临时零间隔不改变 footer 口径。
 - 压缩摘要（`[压缩摘要]`）没有 footer。
 - 插话成功/未送达/失败、`/esc` 确认等状态提示没有 footer。
 - `[发送失败] 消息未送达。` 没有 footer。
-- 实时命令/审批/问卷/错误文本有自己的 footer，状态取发送时值。
+- 实时命令/审批/问卷/错误文本**不带 footer**，状态不进入底栏；它们不构成 idle 标记。
 
 ## 2. 状态语义
 
 - 只关注主 agent；子 agent 的运行状态不进入底栏。
 - 不再发送 `[状态变更] running` 气泡。
-- N 的 status-only footer 不是独立的 `[状态变更] running` 气泡，不能替代 idle 提示。
+- N 参与普通完整块聚合；N-only idle 的聚合气泡是 idle 提示，不额外发 D。
 - 每个 run 恰好一个 idle 提示：**聚合 footer = idle** 或 **`[状态变更] idle`**，二选一。
 - 运行中收到 idle 时：
   1. 先关闭待发送的正文/工具内容；
@@ -66,13 +66,13 @@ ctx 13k/64k (20%) · running · 12 tps · ttft 0.8s
 | 独立工具结果 | `running` |
 | 失败/中止的尝试 | `running` |
 | idle 提示 | 无 footer |
-| 异步通知 N | status-only `running`（无指标） |
+| 异步通知 N | flush 时按普通完整块生成 footer |
 
 - 0 模式下每个块立即发送；正常不会把工具/结果留到 idle。
 - 如果 idle 时还有未关闭工具调用，按异常路径处理：全部以 running 刷出，再发 idle 提示；
   助手正文也不折 idle。
 - 临时零间隔期间按生效 0 的规则发送；footer 仍按块/idle 场景取状态，不因临时零间隔改变。
-- 审批/问答开始或结束时因临时零间隔触发的 FIFO flush，footer 取当时状态（通常 running）；交互提示本身走实时输出。
+- 审批/问答开始或结束时因临时零间隔触发的 FIFO flush，footer 取当时状态（通常 running）；交互提示本身走实时输出、不带 footer。
 
 ### 3.2 生效 interval > 0
 
@@ -84,9 +84,9 @@ ctx 13k/64k (20%) · running · 12 tps · ttft 0.8s
 | 临时零间隔期间（用户消息/turn-start/审批问答） | 按块/idle 场景取状态（通常 `running`） |
 | idle 且没有异常未关闭工具 | `idle` |
 | idle 且有异常未关闭工具 | 先以 `running` 发送，再发 idle 提示 |
-| 实时命令/审批/问卷/错误 | 自己的 footer，取发送时状态 |
+| 实时命令/审批/问卷/错误 | 无 footer |
 | idle 提示 | 无 footer |
-| 异步通知 N | status-only `running`（无指标） |
+| 异步通知 N | 与普通完整块相同，flush 时生成 footer |
 
 - 聚合 footer 是气泡级，不是块级；聚合里只有工具/结果/尝试时，idle 也可以成为聚合 footer。
 - 临时零间隔期间按生效 interval = 0 的规则发送；footer 仍按块/idle 场景取状态，不因临时零间隔改变。
@@ -120,7 +120,7 @@ ctx 13k/64k (20%) · running · 12 tps · ttft 0.8s
 
 - 异步通知可以出现在任意位置，包括 idle 提示之后。
 - 临时零间隔只改变发送时机，不改变用户可见顺序；N 与 idle 标记的调用顺序按事件顺序，物理顺序由 backend 保证。
-- N 的 status-only `running` footer 不是 idle 标记；idle 标记仍是 idle footer 或 `[状态变更] idle`。
+- N 在 idle 聚合气泡中位于 footer 上方；带 `running` footer 的 N 不是 idle 标记，N-only idle 的 idle footer 才是。
 
 ## 5. tps
 
@@ -164,17 +164,18 @@ percent = min(999, used / contextWindow * 100)
 
 ## 8. 每个气泡的指标
 
+- 每个完整块在关闭/创建时快照 `BlockMetrics`（turn/step/ttft/tps）；flush 时生成 footer。
 - 生效 interval = 0：
-  - 助手正文使用该 step 的 ttft、当前 turn 级 tps；
-  - 工具/结果/尝试使用当前或最近值；
+  - 助手正文使用该 step 的 ttft/tps 快照；
+  - 工具/结果/尝试/异步 N 使用创建时的当前或最近值；
   - 算不出来显示 `--`。
 - 生效 interval > 0：
-  - 聚合气泡使用当前 turn 级 tps、最近 step 的 ttft、当前 ctx/status；
-  - ttft 取聚合中最后一个块的 step，tps 取 turn 级累计；
+  - 聚合气泡的 tps/ttft 取聚合中**最后一个块**的指标快照；
+  - ctx/status 取 flush 时的当前值；
   - 算不出来显示 `--`。
 - 临时零间隔只改变发送时机，不改变指标口径。
 - 目标 A 按关闭/flush 场景取指标，不因临时零间隔改变。
-- idle 提示没有指标；N 带 status-only `running`（无 ctx/tps/ttft）。
+- idle 提示没有指标；N 是普通完整块，参与 flush 指标，不单独带 status-only footer。
 - 指标缺失时不能伪造。
 
 ## 9. 限制
@@ -182,7 +183,7 @@ percent = min(999, used / contextWindow * 100)
 - 只用结算后的模型消息时，拿不到流式过程中的实时 tps/ttft。
 - 失败/中止的尝试需要单独处理才能显示半截内容和 ttft。
 - 压缩后的真实占用依赖上下文投影；只靠 usage 会虚高到下一次请求。
-- 异步 N 不参与指标；它只带 status-only `running` footer。
+- 异步 N 是普通完整块，参与 flush 指标；它没有独立的 status-only footer。
 - 临时零间隔只改变发送时机，不改变指标口径；`running → idle` 会强制清除临时零间隔原因。
 - 异步通知可能让 idle 提示不再是全局最后一条；idle 只保证本轮 turn 输出最后。
 

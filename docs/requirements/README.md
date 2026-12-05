@@ -13,7 +13,7 @@
 - [审批与问卷](interactions.md)：模态、选项/自定义答案、多题、超时、`/esc`。
 - [消息与输入](messages-and-output.md)：过滤、`@`、引用拼装、附件、回答引用。
 - [完整块与输出顺序](output-flow.md)：正文/工具/尝试/异步通知/idle 的可见顺序、临时零间隔与目标 A。
-- [状态与底栏](status-footer.md)：footer、tps/ttft/ctx、idle 提示、N status-only footer。
+- [状态与底栏](status-footer.md)：footer、tps/ttft/ctx、idle 提示、N 普通完整块指标。
 - [工具与渲染](tools-and-rendering.md)：bash/read/write/edit/问卷/子 agent/通用 fallback。
 - [命令与配置](commands-and-config.md)：命令表、running gate、参数、输出、profile/偏好。
 - [需求定义记录](definitions.md)：本轮定义、明确不做、审核重点。
@@ -28,4 +28,4 @@
 - 模型只看到纯文本；消息来源、聊天框、输出点由 backend 维护。
 - 窗口设置和共享偏好分开：偏好只做下一次新会话的默认值。
 - 输出使用配置值 `outputIntervalSec`（0 立即 / >0 聚合）和临时零间隔（用户消息、每个 `turn/start` 后首条 A 立即；审批/问答期间也临时为 0；idle 强制恢复）；`/output-interval` 修改配置不清除临时零间隔。
-- 异步通知走旁路，末尾带 status-only `running` footer；去重、截断与控制命令见 [工具与渲染](tools-and-rendering.md)。
+- 异步通知 N 是普通 FIFO 完整块，footer 在 flush 时生成；截断与控制命令见 [工具与渲染](tools-and-rendering.md)。

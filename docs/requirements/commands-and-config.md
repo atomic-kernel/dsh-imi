@@ -89,13 +89,13 @@
 /show-subagent-result [on/off] — 子 agent 结论显示
 ```
 
-- 帮助内容按实时命令发送，带 footer；不做额外装饰。
+- 帮助内容按实时命令发送，不带 footer；不做额外装饰。
 
 ### skills
 
 - `/xxx` 命中已注册 skill 时，执行 skill；`/xxx` 后面的文本作为 skill 参数。
 - skill 的列表/可用性由 DSH 宿主提供；dsh-imi 不维护第二份 skill 配置。
-- skill 成功输出按实时命令气泡显示，带 footer；失败回 `skill 执行失败：<原因>`。
+- skill 成功输出按实时命令气泡显示，不带 footer；失败回 `skill 执行失败：<原因>`。
 - skill 执行期间仍可 `/esc` 中断当前 turn；等待审批/问卷时 skill 不生效。
 
 ### `/new [路径]`

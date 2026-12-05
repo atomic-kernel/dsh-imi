@@ -108,8 +108,8 @@ seq 221  assistant/message
 
 ## 5. 对 dsh-imi 的含义
 
-- 异步消息作为独立旁路输出，不进 output-interval FIFO。
-- 异步消息不带 footer；它本身是模型可见输入（会进入某个 step），不是模型输出，所以 footer 的 ctx/status/tps/ttft 对它没有意义。
+- 异步消息 N 在 dsh-imi 中作为普通完整块进入 OutputFifo，和其他完整块一起 flush。
+- 异步消息本身没有 footer；它本身是模型可见输入（会进入某个 step），不是模型输出。dsh-imi 仍在 N 所在气泡上按普通完整块规则加 footer，指标取当前/最近快照。
 - D 只能保证是本轮 turn 输出的最后一条；异步通知可以在 D 之后，以另一个 run 的 `user/message` 出现。
 - 展示源选 `user/message` 的异步 source；不要用 `agent/inbox/spliced.inserted` 再发一次。注意 `user/message` 在领取时才出现；`quiet` 模式下空闲 owner 可能延迟到下一个 step。
 - `job/settled` 不直接展示；展示 `tool-jobs` 通知。

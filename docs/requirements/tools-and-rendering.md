@@ -136,8 +136,8 @@
 - 消息文本最多 20 行，超出追加 `…`。
 - `subagent-settled` 受 `/show-subagent-result` 控制；off 时整条不显示。
 - 不做 `tool-jobs` / `subagent-settled` 去重；不做其它来源扩展。
-- 空消息不发；不进聚合队列；末尾带 status-only `running` footer（无指标）；可以出现在任意位置。
-- 异步通知不恢复临时零间隔；N 的 footer 在生成时确定，不是投递时的实时状态。见 [完整块与输出顺序](output-flow.md) 第 4 节。
+- 空消息不发；N 是普通完整块，进入 OutputFifo，可以和其他块聚合；footer 在 flush 时生成。
+- 异步通知不恢复临时零间隔；N-only idle 时由 idle footer 作为 idle 提示，不额外发 D。见 [完整块与输出顺序](output-flow.md) 第 4 节。
 
 ## 9. 显示控制命令
 

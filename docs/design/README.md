@@ -7,7 +7,7 @@
 
 - [架构与设计原则](architecture.md)：定位、原则、进程/窗口边界、职责、安全与限制。
 - [backend 合同](backend-contract.md)：backend 导出的函数、过滤、引用、输出点、发送语义。
-- [输出流控](output-flow.md)：完整块、0.5s 工具窗口、OutputFifo、临时零间隔/目标 A、idle 折叠、N status-only footer、多生产者发送（backend 保序）。
+- [输出流控](output-flow.md)：完整块、0.5s 工具窗口、OutputFifo、临时零间隔/目标 A、idle 折叠、N 普通 FIFO 完整块、单消费者发送链。
 
 ## 原则
 
@@ -15,6 +15,6 @@
 - 只有文本过界：核心不知道平台 message id、sender、群/私聊、输出点；只知道自己的 DSH `UserMessage` id（输出流控用）；backend 不知道 DSH 会话/命令。
 - 用户可见行为默认照 dsh-tui；无法映射到 IM 的行为先确认，不自行发明。
 - 需求只写最终用户可见行为，不写事件名、timer、数据结构或算法。
-- 输出使用 `assistant/message`（非流式）；完整块进入 FIFO 时不带指标 footer，footer 在 flush 时生成一次；异步 N 带 status-only `running` footer。
-- 所有输出直接调用 `send`；`send` 调用顺序 = 气泡顺序，物理顺序由 backend 队列保证。
+- 输出使用 `assistant/message`（非流式）；完整块进入 FIFO 时不带指标 footer，footer 在 flush 时生成一次；异步 N 是普通完整块。
+- 所有输出走同一个单消费者发送链；`send` 调用顺序 = 气泡顺序，物理顺序由 backend 队列保证。
 - 事件文法以 [DSH 单 Agent 事件序列](../research/dsh-agent-event-sequence.md) 为准。

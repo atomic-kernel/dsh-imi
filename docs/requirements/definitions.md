@@ -66,8 +66,8 @@
 - 尝试：`[尝试]` + 思考/正文；无失败标记、不合并。
 - 异步：展示 `tool-jobs` / `subagent-settled` / `agent-message` / `team-message` /
   `webhook` / `schedule`，标签 `[任务]` / `[子 agent]` / `[agent]` / `[team]` /
-  `[webhook]` / `[schedule]`；最多 20 行；不去重、不扩展来源；末尾带 status-only
-  `running` footer（无指标）。
+  `[webhook]` / `[schedule]`；最多 20 行；不去重、不扩展来源；N 是普通 FIFO 完整块，
+  footer 在 flush 时生成。
 - `/show-subagent-result` 默认 on，控制 `[子 agent]` 结论；主 agent→子 agent 的消息/工具调用
   仍是 tool/call，不受影响。
 - `/show-compact` 默认 off；on 时显示 `[压缩摘要]` + 摘要全文，不带 footer，不进聚合队列。
