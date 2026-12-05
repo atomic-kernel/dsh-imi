@@ -250,24 +250,24 @@ DSH 事件是需求语言的一部分，研究文档中出现的事件、概念�
 
 #### 3.2.4 压缩期间
 
-- 生效：`compaction/start` 到达时，压缩期间临时零间隔生效（相关原因进入 active）；FIFO 按“生效 interval 统一行为”处理。
-- 结束：同一 active `compactionId` 的 `compaction/end` 到达时，压缩期间临时零间隔结束；FIFO 按统一行为处理。
-  `compaction/summary` 只产生 K_summary，不结束压缩期间临时零间隔；K_summary 在生效 0 下立即发送，interval 继续保持 0 到 `compaction/end`。
-- `compaction/end` 统一结束压缩期间临时零间隔；summary 未到也由 end 结束；不产生气泡。
+- 生效：压缩开始时，压缩期间临时零间隔生效（相关原因进入 active）；FIFO 按“生效 interval 统一行为”处理。
+- 结束：`compaction/end` 到达时，压缩期间临时零间隔结束；FIFO 按统一行为处理。
+  压缩摘要只产生 K_summary，不结束压缩期间临时零间隔；K_summary 在生效 0 下立即发送，interval 继续保持 0 到压缩结束。
+- `compaction/end` 统一结束压缩期间临时零间隔；摘要未到也由它结束；不产生气泡。
 - 压缩期间临时零间隔不设置目标 A。
-- 手动 `/compact` 可以在 idle 运行（`compaction/start.turn = null`）：没有 turn 目标，K_start/K_summary 仍按普通完整块 flush；footer 取当时 status（通常 `idle`），但**不构成 idle 标记**、不触发 D。
-- K_summary 只在对应 `compaction/start` 的 `compactionId` 仍 active 时显示；没有匹配 start 的 summary 忽略（late attach 也不补显示）。
-- 空闲手动压缩不受 `/esc` 影响；`/esc` 只通过中断 running turn -> idle/reset 间接清除压缩零间隔。压缩零间隔的主动结束是 end 或 reset。
-- 压缩被中断或退出时（idle、`/new`、`/resume`、主 agent 替换；running 中 `/esc` 经 idle 间接清除）强制清除压缩期间临时零间隔。
+- 手动 `/compact` 可以在空闲运行：没有 turn 目标，K_start/K_summary 仍按普通完整块 flush；footer 取当时 status（通常 `idle`），但**不构成 idle 标记**、不触发 D。
+- K_summary 只在压缩仍未结束时显示；迟到的摘要不补显示。
+- 空闲手动压缩不受 `/esc` 影响；`/esc` 只在 running 中中断 turn，不取消空闲手动压缩。
+- 压缩零间隔的恢复点：`compaction/end`；压缩被中断或退出时（如 `/esc`、进程退出、出错）也应清除，缺失 `end` 不得把 0 留到后续 turn。
 
 验收至少覆盖：
 
 - `compaction/start` 后进入 0，`compaction/end` 后恢复；
-- `/show-compact off` 或摘要为空时，没有 K_summary 但仍然在 end 后恢复；
-- summary 未到、只有 `compaction/end(error)` 时，end 恢复；
+- `/show-compact off` 或摘要为空时，没有 K_summary 但仍然在结束时恢复；
+- 摘要未到、只有 `compaction/end(error)` 时，也恢复；
 - 与其它原因叠加时只清除压缩期间临时零间隔。
-- 手动 `/compact` 在 idle：K_start/K_summary 带 idle footer 但不是 idle 标记，不发 D；`/esc` 不清除压缩零间隔，end 或 reset 才清除。
-- 没有 active start 的 summary 不显示；同一 id 的 summary 只处理一次。
+- 手动 `/compact` 在空闲：K_start/K_summary 带 idle footer 但不是 idle 标记，不发 D；`/esc` 不取消空闲手动压缩；缺失 end（中断/退出/出错）时不把 0 带进后续 turn。
+- 迟到的摘要不补显示。
 
 ### 3.3 `turn/start`
 
@@ -308,15 +308,15 @@ DSH 事件是需求语言的一部分，研究文档中出现的事件、概念�
 - 实时输出**不带 footer**；不生成指标 footer，也不构成 idle 标记。
 - 实时输出不 flush 待聚合 FIFO；它可能插到待聚合正文前面。例外：`/output-interval` 会按生效 interval 处理 FIFO（见 3.2.1）；审批/问答提示按 3.2.3 进入交互临时零间隔。
 - 实时命令不触发、不恢复 3.2.2 的临时零间隔，也不消耗任何原因的目标 A；审批/问答提示按 3.2.3 单独处理。
-- 错误文本每个失败只显示一次：同一 `turn/step` 的 `agent/error` 和 `turn/end` error **先到先发**，后到的忽略。
+- 错误统一显示固定文案 `[错误] 当前回合失败。`，不解析、不回显错误内容；用户只需要知道发生了错误。
+- 每个失败只显示一次：同一 `turn/step` 的 `agent/error` 和 `turn/end` error **先到先发**，后到的忽略；多个 `agent/error` 也只发第一条。
 - `agent/error` 立即实时发送；不缓存、不等待 `turn/end`，也不需要在 `turn/start`/idle 兜底。
-- `turn/end` 只有 `error` 原因发一条 `[错误] <文本>`；不带 footer；文本为空时用 `[错误] 当前回合失败。`；`aborted`、`max-tokens`、`blocked` 不额外发气泡。
-- 同一 `turn/step` 的多个 `agent/error` 只发第一条。
+- `turn/end` 只有 `error` 原因发错误气泡；`aborted`、`max-tokens`、`blocked` 不额外发气泡。
 
 验收至少覆盖：
 
-- 同一 `turn/step` 先到 `agent/error`、后到 `turn/end` error：只发 `agent/error` 文本。
-- 同一 `turn/step` 先到 `turn/end` error、后到 `agent/error`：只发结构化文本。
+- 同一 `turn/step` 先到 `agent/error`、后到 `turn/end` error：只发一条固定错误气泡。
+- 同一 `turn/step` 先到 `turn/end` error、后到 `agent/error`：同样只发一条。
 - `agent/error` 没有对应 `turn/end`：已经立即发送，不需要额外兜底。
 
 ### 3.6 状态提示与发送失败

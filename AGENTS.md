@@ -70,13 +70,13 @@ AGENTS.md
 
 ### 输出状态机
 
-- [ ] 实现 A：取 reasoning/text；多 reasoning 合并 + `thinkingMs`（按 dsh-tui 口径累计 reasoning 段，从 `stream` 重建；算不出省略）；tool-call 只预登记 `callId → name/args`；A 吸收用 `tool/call` 自身的 `turn/step`；0.5s 窗口（`now = Date.now()`；`toolSettleDelayMs = 0` 时立即关闭），在超时/idle/`step/start`/`turn/start` 关闭；空块按 render trim 丢弃；整条 A 一个 footer。
+- [ ] 实现 A：取 reasoning/text；多 reasoning 合并为一块 + `thinkingMs`（dsh-tui 口径累计 reasoning 活跃时间，正文间隔不计，从 `stream` 重建；算不出省略）；tool-call 只预登记 `callId → name/args`；A 吸收用 `tool/call` 自身的 `turn/step`；0.5s 窗口（`now = Date.now()`；`toolSettleDelayMs = 0` 时立即关闭），在超时/idle/`step/start`/`turn/start` 关闭；空块按 render trim 丢弃；整条 A 一个 footer。
 - [ ] 实现 E：`assistant/attempt.stream`；独立完整块、不参与 0.5s、不吸收工具；普通 FIFO 块，参与 idle 聚合；0 立即、>0 聚合。
 - [ ] 实现 B/C：未被 A 吸收的 call 独立 B（`toolSettleDelayMs = 0` 时立即关闭）；晚到/已关闭 result C；孤立 result 只告警；result 按 `callId → owner.blockId` 回填；`/show-tools` 先过滤 call，call 不可见时 result 也不可见。
-- [ ] 实现 K：K_start 总是显示；K_summary 仅 active `compactionId` 匹配、`/show-compact` on 且摘要非空时显示；compactionZero 从 start 到 end；idle 手动压缩 K footer 取当前 status（通常 idle）但不是 idle 标记、不发 D；空闲 `/esc` 不取消手动压缩；无 active start 的 summary/end 忽略。
+- [ ] 实现 K：K_start 总是显示；K_summary 仅 active `compactionId` 匹配、`/show-compact` on 且摘要非空时显示；compactionZero 从 start 到 end；idle 手动压缩 K footer 取当前 status（通常 idle）但不是 idle 标记、不发 D；空闲 `/esc` 不取消手动压缩；无 active start 的 summary/end 忽略；缺失 end 时下一条 `turn/start` 或 reset 兜底。
 - [ ] 实现 N：`user/message` 白名单 source；普通 FIFO 完整块，footer 在 flush 时生成；不绕过 FIFO、不恢复临时零间隔、不消耗目标 A；`job/settled` 不显示；`compact-checkpoint` 忽略；`subagent-settled` 受 `/show-subagent-result` 控制（默认 on）。
 - [ ] 实现实时旁路：命令/skill、审批/问卷提示、错误、状态提示、发送失败不进 FIFO、**不带 footer**；`/output-interval` 与交互/压缩的 apply 是例外。
-- [ ] 实现错误：同一 `turn/step` 先到先发，后到忽略；`agent/error` 立即实时发送，不缓存/不兜底；错误无 footer。
+- [ ] 实现错误：统一固定文案 `[错误] 当前回合失败。`，不解析错误内容；同一 `turn/step` 先到先发，后到忽略；`agent/error` 立即实时发送，不缓存/不兜底；无 footer。
 
 ### FIFO/临时零间隔/reset
 
@@ -94,7 +94,7 @@ AGENTS.md
 - [ ] 实现 `/show-tools`、`/show-tools-result`、`/show-thinking`、`/show-compact`、`/show-subagent-result`、`/output-interval`。
 - [ ] 实现 tps/ttft/ctx 与底栏（`step/start`、`turn/end`、usage、stream、contextWindow）。
 - [ ] 更新 fake-tui backend/app/protocol 路径和引用。
-- [ ] 重写测试：核心/fake-tui 分开；覆盖一气泡一输入、命令/插话/followup 分流、插话成功气泡、`/esc` 分层、`/new` 运行中拒绝、`/resume` 中断旧 turn/不重放、审批/问卷模态、A/B/C/E/K/N/D、0.5s/0（`toolSettleDelayMs`）、0/>0 FIFO、四类临时零间隔/目标 A、pending/claimed/visible、claimed 遇 `turn/end`、idle 手动压缩、K_summary active start、`/show-*` render-only + call→result、窗口 `Date.now()`、thinkingMs、错误先到先发/不重发、并发 send/backend FIFO/失败气泡、工具格式、footer 指标。
+- [ ] 重写测试：核心/fake-tui 分开；覆盖一气泡一输入、命令/插话/followup 分流、插话成功气泡、`/esc` 分层、`/new` 运行中拒绝、`/resume` 中断旧 turn/不重放、审批/问卷模态、A/B/C/E/K/N/D、0.5s/0（`toolSettleDelayMs`）、0/>0 FIFO、四类临时零间隔/目标 A、pending/claimed/visible、claimed 遇 `turn/end`、idle 手动压缩/缺失 end 后 `turn/start` 清除、K_summary active start、`/show-*` render-only + call→result、窗口 `Date.now()`、thinkingMs、错误先到先发/不重发、并发 send/backend FIFO/失败气泡、工具格式、footer 指标。
 - [ ] 跑 `npm test` 并更新验证记录。
 
 ## 需求定义
@@ -116,3 +116,9 @@ AGENTS.md
 - 2026-12-05：AGENTS 实现 TODO 对照需求/设计重写；移除异步 N 旁路/status-only footer、实时旁路带 footer、并发 send 不等上一条、E 不参与 idle 折叠等旧描述。
 - 2026-12-05：错误文本简化为同一 `turn/step` 先到先发；删除 `pendingError` 缓存和 `turn/start`/idle 兜底。
 - 2026-12-05：压缩收尾统一到 `compaction/end`；summary 只显示 K_summary，不恢复 interval，end 才恢复。
+- 2026-12-05：summary 去重改为不变量（DSH 保证同一 `compactionId` 至多一条，删除去重需求/状态）；thinkingMs 明确同一 message 的 reasoning 只显示一块，时长累计 reasoning 活跃区间（正文间隔不计，末段到最后一条 delta），只用 `assistant/message.stream` 的 `time0/dt` 重建。
+- 2026-12-05：手动 idle 压缩缺失 end 的恢复点补齐：下一条主 agent `turn/start` 清残留 `compactionZero`（纯 idle 压缩没有 `running → idle`，idle 兜底不成立）；需求/设计/不变量/验收同步。
+- 2026-12-05：需求 3.2.4 的压缩恢复点改为抽象描述（`compaction/end`，或压缩被中断/退出：`/esc`、进程退出、出错），具体事件触发点（`turn/start`/idle/reset）只留在设计。
+- 2026-12-05：补主 agent 识别：主 agent = 当前会话的 agent（一个进程只维护一个当前会话，旧会话切换后 dispose）；`agent/created` 只接受 `origin !== 'subagent'`，事件按 agent/session 身份过滤；子 agent 的 created 不触发 reset。
+- 2026-12-05：明确“不做后台会话”：任何会话切换前必须停止当前会话（`/new` 运行中拒绝、`/resume` 先中断旧 turn），旧会话 dispose；记为与 dsh-tui park 行为的有意差异（需求/架构/定义记录同步）。
+- 2026-12-05：错误文本简化为固定文案 `[错误] 当前回合失败。`，不解析 `error`/`reason`；删除 `formatAgentError`/`formatTurnError` 和空文本兜底分支，只保留 `turn/step` 先到先发去重。

@@ -58,6 +58,7 @@ compaction/end            // 仅日志，释放锁
 - 替换位于锁的起止范围内；`start` 与 `end` 之间崩溃会留下未匹配的 start。
 - 失败路径是 `compaction/start` → `compaction/end { error }`，没有 `compaction/summary`。
 - `compaction/summary` 后的 `user/message` 使用 `compactCheckpointSource`，`source.kind === 'compact-checkpoint'`；证据：`dsh-compaction/src/checkpoint.ts:30-50`、`dsh-compaction-basic/src/region.ts:412`。
+- 同一 `compactionId` 的 `compaction/summary` 最多一条：事务在 `compaction/start` 后只 append 一次 summary，且会话格式校验把重复 summary 判为 `compaction/summary repeats` 格式错误（`dsh-compaction-basic/src/region.ts:204-251`、`dsh-session-format-v0-to-v1/src/relationships.ts:295-300`）。消费端不需要去重状态。
 - `compaction/prune` 是 log-only，不产生 `compaction/summary`；没有表层摘要可展示。
 
 ### 2.3 手动压缩与 idle

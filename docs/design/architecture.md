@@ -64,8 +64,9 @@ IM 客户端 ── IM 协议 ── IM 服务器/网关
 └──────────────────────────────────────────────────────────────┘
 ```
 
-- 一个窗口只有一个**前台**活动会话；`/new`、`/resume` 切换后旧会话不再向前台输出。
-- `/resume` 在旧 turn 运行时先中断旧 turn，再切换；dsh-imi 不保留后台会话视图。
+- 一个窗口只维护一个当前会话；`/new`、`/resume` 切换后旧会话 dispose，不并存。dsh-imi 只使用这一个会话，**主 agent 就是该会话的 agent**；子 agent 的子会话是 DSH 内部会话，不属于窗口会话，不进入输出。
+- `/resume` 在旧 turn 运行时先中断旧 turn，再切换；旧会话 dispose，不存在后台会话。
+- dsh-imi 与 dsh-tui 的少数有意差异：dsh-tui 会把旧会话 park 到后台继续跑，dsh-imi 一律先停止当前会话再切换/新建，旧会话 dispose。
 - 后端生命周期与插件/窗口一致：启动一次 `start`，退出一次 `stop`；运行中只重复调用
   `send` 和 `imi_core_input`。
 
@@ -88,7 +89,7 @@ backend 不负责：创建/恢复会话、解析命令、审批/问答业务语�
 - 审批策略来自窗口 `permissionPreset`；`workspace-write` 会要求聊天内批准，
   `danger-full-access` 不询问。
 - 机器人密码只从 backend 配置的环境变量读取，不写日志、不写偏好、不写窗口状态。
-- 一个窗口只有一个前台会话；不保留后台会话视图。
+- 一个窗口只维护一个当前会话；切换后旧会话 dispose，没有后台会话。
 - 暂不支持线程、图片/文件/富文本、`/preset`。
 - 多个 bot 进程共享 `DSH_HOME` 的 sessions/credentials；`/sessions` 会看到所有 bot 的会话。
 
