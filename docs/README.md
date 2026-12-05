@@ -62,4 +62,4 @@ docs/
 
 - 对外行为：[完整块与输出顺序](requirements/output-flow.md)、[状态与底栏](requirements/status-footer.md)。
 - 内部实现：[输出状态机、FIFO 与发送](design/output-flow.md)。
-- 事件依据：[DSH 单 Agent 事件序列](research/dsh-agent-event-sequence.md)、[DSH 异步消息](research/dsh-async-events.md)、[dsh-tui 输入/会话](research/dsh-tui-input-sessions.md)。
+- 事件依据：[DSH 单 Agent 事件序列](research/dsh-agent-event-sequence.md)、[DSH 异步消息](research/dsh-async-events.md)、[DSH 压缩、inbox 与错误事件](research/dsh-compaction-events.md)、[dsh-tui 输入/会话](research/dsh-tui-input-sessions.md)。

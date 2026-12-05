@@ -8,7 +8,7 @@
 - 文档已按新结构迁移：
   - `docs/requirements/`：窗口/会话、输入/插话/`/esc`、审批/问卷、消息/输入、完整块/输出顺序、状态/底栏、工具/渲染、命令/配置、需求定义记录。
   - `docs/design/`：只保留设计原则/边界（architecture）、core↔backend API（backend-contract）、FIFO/流控（output-flow）。
-  - `docs/research/`：DSH 单 Agent 事件序列、异步 job/subagent/inbox、dsh-tui 输入/插话/Esc/会话切换、窗口、输出通道、思考、工具、指标/状态研究。
+  - `docs/research/`：DSH 单 Agent 事件序列、异步 job/subagent/inbox、压缩/inbox/error 事件、dsh-tui 输入/插话/Esc/会话切换、窗口、输出通道、思考、工具、指标/状态研究。
   - `backends/fake-tui/docs/`：fake-tui README 与协议。
 - 旧的 `docs/behavior/` 已拆分进 requirements/design，不再保留。
 - 代码尚未迁移，仍在旧位置：
@@ -97,3 +97,4 @@ AGENTS.md
 - 2026-12-04：补 OutputFifo、0/>0 特殊 flush、turn/start flush、异步 N 旁路与 job/subagent 通知研究。
 - 2026-12-04：文档重排：design 只留原则/API/FIFO；其余改为 requirements；新增输入/插话/`/esc`、审批/问卷、需求定义记录；删除 `/stop`、`/cancel`、`/whoami`；补 dsh-tui 输入/会话调研；完成剩余需求定义。
 - 2026-12-05：同步临时零间隔、目标 A/锚点、审批问答临时 0、idle 强制恢复、N status-only footer；发送采用 backend FIFO 保序（核心不维护发送队列）；非状态机内容引用现有 requirements/design 文档。
+- 2026-12-05：输出流控边界收敛：claimed 遇 `turn/end` 按丢失、idle 异常 B 不变量、idle 标记改为按触发事件、空闲手动压缩不被 `/esc` 取消、K_summary 只认 active start、CallRecord 预登记 `turn/step`、`/show-*` 仅影响 render、窗口用事件时间、thinkingMs 从 stream 计算；补 `dsh-compaction-events.md` 研究。

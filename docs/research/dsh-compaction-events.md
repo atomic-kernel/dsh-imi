@@ -1,0 +1,109 @@
+# DSH 压缩、inbox 通知与错误事件
+
+> 适用范围：本机 `@deepseek-ai/dsh@0.2.2-rc.5`，session format v4。
+> 本文只记录 DSH 行为事实，dsh-imi 的展示取舍写在
+> [输出流控需求](../requirements/output-flow.md) 和 [输出状态机设计](../design/output-flow.md)。
+
+## 1. 结论
+
+- `compaction/start`、`compaction/summary`、`compaction/end`、`compaction/prune` 都是 **log-only** session 事件；它们不携带 `surfaceOp`，不直接进入模型表层。
+- 一次成功的摘要压缩在日志里的顺序是：
+  `compaction/start` → `compaction/summary` → 一条承载摘要的 `user/message`（source `compact-checkpoint`）→ `compaction/end`。
+- `compaction/summary` 本身带 `summary: ContentBlock[]`；表层替换由紧随其后的 `user/message` 完成。两者不能重复展示。
+- `compaction/start.turn` 可以是 `null`：表示 turn 之间的独立手动压缩。手动 `/compact` 在 idle 维护任务里运行，public status 保持 `idle`，不产生 `running → idle`。
+- `agent/inbox/claimed` / `agent/inbox/discarded` 是逐消息的 live 通知，payload 里带 `message`；`agent/error` 的 payload 带 `{ agent, turn, step, error }`。
+
+## 2. compaction 事件
+
+### 2.1 payload
+
+`dsh-compaction/src/types.ts:21-75`：
+
+```ts
+'compaction/start': {
+  compactionId: CompactionId
+  sourceCommandId?: CommandId
+  turn: number | null          // null = turn 之间的独立手动压缩
+}
+
+'compaction/summary': {
+  compactionId: CompactionId
+  sourceCommandId?: CommandId
+  summary: ContentBlock[]
+  shadowedRange: { start: SessionSeq; end: SessionSeq }
+  // ... provider/model/usage 等元数据
+}
+
+'compaction/end': {
+  compactionId: CompactionId
+  sourceCommandId?: CommandId
+  turn: number | null
+  error?: string               // 失败时记录；成功时必须已有 summary
+}
+
+'compaction/prune': { /* 无 summary 的 prune 事务 */ }
+```
+
+### 2.2 顺序
+
+`dsh-compaction/README.zh.md:95` 给出成功路径：
+
+```text
+compaction/start          // 仅日志，获取锁
+compaction/summary        // 仅日志，记录摘要
+user/message              // source=compact-checkpoint，表层替换
+compaction/end            // 仅日志，释放锁
+```
+
+- 替换位于锁的起止范围内；`start` 与 `end` 之间崩溃会留下未匹配的 start。
+- 失败路径是 `compaction/start` → `compaction/end { error }`，没有 `compaction/summary`。
+- `compaction/summary` 后的 `user/message` 使用 `compactCheckpointSource`，`source.kind === 'compact-checkpoint'`；证据：`dsh-compaction/src/checkpoint.ts:30-50`、`dsh-compaction-basic/src/region.ts:412`。
+- `compaction/prune` 是 log-only，不产生 `compaction/summary`；没有表层摘要可展示。
+
+### 2.3 手动压缩与 idle
+
+- `dsh-compaction/src/index.ts:142-151`：显式压缩会“synchronously start an idle task”，随后 append 一条独立的 `compaction/start`。
+- `dsh-agent/src/runtime-types.ts:224-232`：`runMaintenance()` 在 true idle 阶段运行非 turn 维护任务；public status 保持 `idle`，不产生 `running → idle`。
+- 因此手动 `/compact` 的 `compaction/start.turn` 可以是 `null`，状态机不能依赖 `turn/start`/`turn/end` 来结束它。
+
+## 3. inbox 通知
+
+`dsh-agent-loop/README.zh.md:71`：
+
+- 普通删除（含取消）带 `outcome: 'canceled'`，并发出 `agent/inbox/discarded { message }`。
+- 领取（claim）是不带 outcome 的纯删除，并发出 `agent/inbox/claimed`。
+- 插入发出 `agent/inbox/inserted { message }`。
+- 消费者要移除消息时，应使用 claimed/discarded 通知，而不是依赖 splice 前的 `session/event` 投影。
+
+payload 见 `dsh-agent/src/runtime-types.ts:329,337`：
+
+```ts
+'agent/inbox/claimed'({ agent, message, turn })
+'agent/inbox/discarded'({ agent, message })
+```
+
+发射点见 `dsh-agent-loop/src/inbox.ts:111`（claimed）和 `:225`（discarded）。
+
+## 4. agent/error
+
+`dsh-agent/src/runtime-types.ts:430`：
+
+```ts
+'agent/error'({ agent, turn, step, error })
+```
+
+它与 `turn/end.reason.kind === 'error'` 不是同一个事件；两者可能描述同一个 `turn/step` 的失败。
+
+## 5. 证据
+
+| 事实 | 位置 |
+|---|---|
+| compaction 事件 payload | `dsh-compaction/src/types.ts:21-75` |
+| 成功压缩顺序 | `dsh-compaction/README.zh.md:95` |
+| 压缩锁/失败闭合 | `dsh-compaction/README.zh.md:73` |
+| 手动压缩 idle task | `dsh-compaction/src/index.ts:142-151` |
+| `runMaintenance` 保持 idle | `dsh-agent/src/runtime-types.ts:224-232` |
+| `compact-checkpoint` source | `dsh-compaction/src/checkpoint.ts:30-50` |
+| `compact-checkpoint` 构造 | `dsh-compaction-basic/src/region.ts:412` |
+| inbox claimed/discarded | `dsh-agent-loop/README.zh.md:71`；`dsh-agent/src/runtime-types.ts:329,337`；`dsh-agent-loop/src/inbox.ts:111,225` |
+| agent/error payload | `dsh-agent/src/runtime-types.ts:430` |
