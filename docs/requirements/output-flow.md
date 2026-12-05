@@ -91,7 +91,7 @@ DSH 事件是需求语言的一部分，研究文档中出现的事件、概念�
 
 - 压缩相关有两个普通完整块：
   - `K_start`：`compaction/start` 触发，提示用户已开始压缩；**总是显示**。
-  - `K_summary`：`compaction/summary` 触发；仅对应 `compaction/start` 仍 active 且 `/show-compact` 为 on 时显示压缩摘要。
+  - `K_summary`：`compaction/summary` 触发；`/show-compact` 为 on 且摘要非空时显示压缩摘要。
 - 两者都是普通完整块，进入 OutputFifo，flush 时生成普通 footer；不等待 0.5s、不吸收工具、
   不参与目标 A。
 - `compaction/start` 与 `compaction/summary` 都是 session/event，按 seq 顺序到达；`K_start` 先于
@@ -99,7 +99,6 @@ DSH 事件是需求语言的一部分，研究文档中出现的事件、概念�
 - 压缩期间临时零间隔生效（相关原因进入 active，见 3.2.2.5）。
 - 随后的 `user/message` source `compact-checkpoint` 是同一个摘要的模型可见副本，**忽略不显示**，避免重复。
 - 手动 `/compact` 可以在 idle 运行（`compaction/start.turn = null`）；此时 K_start/K_summary 仍按普通完整块 flush，footer 取当时 status（通常 `idle`），但**不构成 idle 标记**、不触发 D。
-- K_summary 只在对应 `compaction/start` 的 `compactionId` 仍 active 时显示；没有匹配 start 的 summary 忽略（late attach 也不补显示）。
 
 ## 3. OutputFifo 与 flush
 
@@ -143,7 +142,7 @@ DSH 事件是需求语言的一部分，研究文档中出现的事件、概念�
 ##### 3.2.2.1 原因集合与计数
 
 - 有四类独立触发：**用户输入**、**回合开始**、**交互**、**压缩期间临时零间隔**。交互见 3.2.2.4，压缩期间临时零间隔见 3.2.2.5。
-- 每类原因同一时刻只贡献 0/1，不按用户消息条数或 turn 数叠加。同一类原因重复触发只更新它的等待集合/目标（用户输入追加锚点并使旧目标失效；`turn/start` 替换本 turn 目标；交互更新 token；压缩替换 compactionId），**不新增计数**。
+- 每类原因同一时刻只贡献 0/1，不按用户消息条数或 turn 数叠加。同一类原因重复触发只更新它的等待集合/目标（用户输入追加锚点并使旧目标失效；`turn/start` 替换本 turn 目标；交互更新 token；压缩置位），**不新增计数**。
 - `effectiveOutputIntervalSec = 0` 当原因集合非空；最后一个原因清除后才恢复 `outputIntervalSec`。
 - 用户输入原因和回合开始原因是**两个独立原因**，不再合并。这样用户输入失败时只结束用户输入原因，不会误伤仍在等待首条 A 的回合开始原因。
 - 触发只做两件事：对应原因进入 active；用户输入原因保留仍在等待的锚点，回合开始原因替换本 turn 的目标。FIFO 的取消 timer、立即 flush、footer 状态等，全部复用上面的**生效 interval 统一行为**。
@@ -219,15 +218,12 @@ DSH 事件是需求语言的一部分，研究文档中出现的事件、概念�
 
 ##### 3.2.2.5 压缩期间
 
-压缩期间临时零间隔生效（相关原因进入 active）；FIFO 按“生效 interval 统一行为”处理。
-- 生效：压缩开始时
-- 结束：`compaction/end` 到达时，或者compaction非预期终止时（如/esc、进程退出、压缩失败等）
-
-> 压缩摘要只产生 K_summary，不结束压缩期间临时零间隔；K_summary 在生效 0 下立即发送，interval 继续保持 0 到压缩结束。
-> 压缩期间临时零间隔不设置目标 A。
-> 手动 `/compact` 可以在空闲运行：没有 turn 目标，K_start/K_summary 仍按普通完整块 flush；footer 取当时 status（通常 `idle`），但**不构成 idle 标记**、不触发 D。
-- K_summary 只在压缩仍未结束时显示；迟到的摘要不补显示。
-- 空闲手动压缩不受 `/esc` 影响；`/esc` 只在 running 中中断 turn，不取消空闲手动压缩。
+- 压缩期间临时零间隔生效（相关原因进入 active）；FIFO 按“生效 interval 统一行为”处理：
+    生效：压缩开始时，压缩期间临时零间隔生效（相关原因进入 active）；FIFO 按“生效 interval 统一行为”处理。
+    结束：`compaction/end` 到达时（含正常完成、`/esc` 取消、压缩失败），或压缩非预期终止（如进程被杀、end 缺失）
+- 压缩摘要只产生 K_summary，不结束压缩期间临时零间隔；K_summary 在生效 0 下立即发送，interval 继续保持 0 到压缩结束。
+- 压缩期间临时零间隔不设置目标 A。
+- 手动 `/compact` 可以在空闲运行：没有 turn 目标，K_start/K_summary 仍按普通完整块 flush；footer 取当时 status（通常 `idle`），但**不构成 idle 标记**、不触发 D。
 
 验收至少覆盖：
 
@@ -235,8 +231,7 @@ DSH 事件是需求语言的一部分，研究文档中出现的事件、概念�
 - `/show-compact off` 或摘要为空时，没有 K_summary 但仍然在结束时恢复；
 - 摘要未到、只有 `compaction/end(error)` 时，也恢复；
 - 与其它原因叠加时只清除压缩期间临时零间隔。
-- 手动 `/compact` 在空闲：K_start/K_summary 带 idle footer 但不是 idle 标记，不发 D；`/esc` 不取消空闲手动压缩；缺失 end（中断/退出/出错）时不把 0 带进后续 turn。
-- 迟到的摘要不补显示。
+- 手动 `/compact` 在空闲：K_start/K_summary 带 idle footer 但不是 idle 标记，不发 D；`/esc` 取消后由 end 恢复；缺失 end（中断/退出/出错）时不把 0 带进后续 turn。
 
 ##### 3.2.2.6 原因重叠与恢复
 

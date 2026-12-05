@@ -54,7 +54,7 @@ docs/
 
 - 一个 dsh 进程 = 一个 bot 账号 = 一个前台窗口 = 一个 backend 实例。
 - 一次用户气泡 = 一次 `imi_core_input()` = 一次 dsh-tui 输入框 Enter 提交。
-- 一次 `/esc` = 按一次 Esc 键：审批/问卷 > 中断 turn > 无动作，分层处理。
+- 一次 `/esc` = 按一次 Esc 键：审批/问卷 > 中断 turn > 取消空闲手动压缩 > 无动作，分层处理。
 - 用户可见行为默认照 dsh-tui；无法映射到 IM 的行为先记录到需求定义记录，不自行发明。
 - 完整块进入 FIFO 不带指标 footer；footer 只在发送时生成一次；异步 N 与压缩开始/摘要块都是普通 FIFO 完整块；压缩零间隔从 `compaction/start` 到 `compaction/end`。
 

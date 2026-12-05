@@ -66,6 +66,7 @@ Esc 是分层的，按“面板 > 输入框局部层 > turn 中断”处理：
 | running、无 pending | 中断当前 turn；状态栏 `中断中…`，结束后显示“已打断…”行 | `TUI/lib/types/screens/Chat.js:5686-5718`；`TUI/lib/types/screens/StatusLine.js:426-430`；`TUI/lib/types/channel/projection.js:1065-1076` |
 | running、有 pending steer | `interruptAndDock()`：中断 turn、丢弃后端队列、pending 转 dock | `Chat.js:5698-5706`；`TUI/lib/types/dsh-adapter/channel/input-actions.js:123-243` |
 | idle | 清草稿；空草稿时双击 Esc 触发时间回溯；不涉及 turn | `TUI/lib/types/components/PromptInput.js:1985-2038`、`:3233-3277` |
+| idle、手动压缩运行中 | Esc/Ctrl+C = **取消压缩**，显示“压缩已取消”；宿主干净收尾 `compaction/end` | `TUI/lib/types/screens/Chat.js:5728-5735`、`:5772-5777`；`TUI/lib/types/dsh-adapter/channel/compaction.js:18-22,211`；`dsh-command-compact` 转发 `invocation.signal` |
 
 - 审批/问卷面板打开时 composer 被 suspend，不能输入命令。
   `TUI/lib/types/screens/Chat.js:6345-6354`；`PromptInput.js:3302`、`:3965`
