@@ -2,7 +2,7 @@
 
 > 只写用户能看到什么、什么时候看到、失败看到什么。
 > 不写事件名、timer、call registry、数据结构或算法；实现方式由实现者自由决定。
-> 例外：[完整块与输出顺序](output-flow.md) 的临时零间隔/目标 A，以及 [状态显示与转变时序](status-flow.md) 的 running/idle 与 idle 标记时序，需要精确触发时机，允许写时序约束；具体数据结构、timer 和算法仍只在 design。
+> 例外：[完整块与输出顺序](output-flow.md) 和 [状态显示与转变时序](status-flow.md) 可以引用 DSH 事件名、生效 interval 和时序约束；具体数据结构、timer 和算法仍只在 design。
 > 设计只保留 [原则/边界](../design/architecture.md)、[backend API](../design/backend-contract.md)、
 > [FIFO/流控](../design/output-flow.md)；研究见 [research](../research/README.md)。
 
@@ -10,7 +10,7 @@
 
 - [窗口与会话](window-and-sessions.md)：启动、`/new`、`/resume`、`/sessions`、cwd、偏好。
 - [输入、插话与 `/esc`](input-turn-control.md)：一气泡一输入、命令/插话/followup 分流、插话成功气泡、`/esc`。
-- [审批与问卷](interactions.md)：模态、选项/自定义答案、多题、超时、`/esc`。
+- [审批与问卷](interactions.md)：模态、序号/`/reply` 自定义答案、多页、超时、`/esc`。
 - [消息与输入](messages-and-output.md)：过滤、`@`、引用拼装、附件、回答引用。
 - [完整块与输出顺序](output-flow.md)：正文/工具/尝试/异步通知/压缩开始与摘要块的生成、FIFO/flush、临时零间隔（含压缩）与目标 A、实时旁路。
 - [状态显示与转变时序](status-flow.md)：最后状态气泡、idle 标记、running→idle / idle→running、用户消息/异步唤醒证据、D/N/顺序一致性。

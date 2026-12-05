@@ -62,7 +62,7 @@ Esc 是分层的，按“面板 > 输入框局部层 > turn 中断”处理：
 | 场景 | 行为 | 证据 |
 |---|---|---|
 | 审批等待 | Esc/Ctrl+C = **拒绝**，不中断 turn，理由文本丢弃 | `TUI/lib/types/components/approvals/ApprovalPanel.js:158-182` |
-| 问卷等待 | 第一题 Esc = 取消整批；后续题 Esc = 回上一题；Ctrl+C = 取消整批 | `TUI/lib/types/components/questions/AskUserQuestionPanel.js:437-444`；`TUI/lib/types/channel/questions.js:284-307` |
+| 问卷等待 | 第一题 Esc = 取消整批；后续页 Esc = 返回上一页；Ctrl+C = 取消整批 | `TUI/lib/types/components/questions/AskUserQuestionPanel.js:437-444`；`TUI/lib/types/channel/questions.js:284-307` |
 | running、无 pending | 中断当前 turn；状态栏 `中断中…`，结束后显示“已打断…”行 | `TUI/lib/types/screens/Chat.js:5686-5718`；`TUI/lib/types/screens/StatusLine.js:426-430`；`TUI/lib/types/channel/projection.js:1065-1076` |
 | running、有 pending steer | `interruptAndDock()`：中断 turn、丢弃后端队列、pending 转 dock | `Chat.js:5698-5706`；`TUI/lib/types/dsh-adapter/channel/input-actions.js:123-243` |
 | idle | 清草稿；空草稿时双击 Esc 触发时间回溯；不涉及 turn | `TUI/lib/types/components/PromptInput.js:1985-2038`、`:3233-3277` |

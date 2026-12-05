@@ -33,10 +33,12 @@ dsh-imi 是 DSH 的**界面/窗口**，不是第二套 agent、工具或配置�
    也不得把多条用户气泡合并成一次输入。
 6. **一次 `/esc` = 按一次 Esc 键。**
    Esc 是分层的：先取消当前交互面板；没有面板且 agent 在运行时中断当前 turn；
-   没有可中断内容时无动作。`/esc` 不是“同时做所有事”的批量命令。
+   idle 手动压缩中取消压缩；没有可中断内容时无动作。`/esc` 不是“同时做所有事”的批量命令。
 7. **需求与实现分离。**
    `docs/requirements/` 只写用户能看到什么、什么时候看到、失败看到什么，不写事件名、
    timer、call registry、数据结构和算法；实现方式由实现者自由决定。
+   例外：output-flow/status-flow 可以引用 DSH 事件名、生效 interval 和时序约束；具体数据结构、
+   timer、算法仍只写在 design。
 8. **核心设计只保留三份文档。**
    设计原则/边界（本文）、core↔backend API（`backend-contract.md`）、FIFO/流控
    （`output-flow.md`）。其余内容都属于需求或研究，不写成实现设计。

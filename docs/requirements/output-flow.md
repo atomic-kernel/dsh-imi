@@ -28,7 +28,7 @@ DSH 事件是需求语言的一部分，研究文档中出现的事件、概念�
         ▼
    imi_backend_send() → backend 输出点/分段/重试
 
-实时旁路：命令、审批/问卷提示、错误、状态提示、发送失败
+实时旁路：命令、审批/问卷提示、问卷指导气泡、错误、状态提示、发送失败
         └──────────────────────────────→ 直接进发送链（无 footer）
 
 D 与 idle 标记（D 是其中一种）：见 status-flow.md
@@ -52,18 +52,18 @@ D 与 idle 标记（D 是其中一种）：见 status-flow.md
 
 ## 2. 完整块
 
-公共规则：A/B 有工具窗口（`toolSettleDelayMs`），只有 A 能成为目标 A；C/E/N/K 都是普通完整块——创建即入 FIFO，无窗口、不吸收工具、不参与目标 A、不恢复临时零间隔；块关闭/进入发送链后不再修改。所有完整块入 FIFO 时不带 footer，footer 在 flush 时生成；`/show-*` 只影响 render，不改变块创建、窗口、目标归属或非空块的 FIFO 顺序；render 为空按空块丢弃。
+公共规则：A/B 有工具窗口（`toolSettleDelayMs`），只有 A 能成为目标 A；C/E/N/K 都是普通完整块——创建即入 FIFO，无窗口、不吸收工具、不参与目标 A、不恢复临时零间隔；块关闭/进入发送链后不再修改。问卷工具（DSH `ask_user_question`）例外：它的 `tool/call`/`tool/result` 不渲染为工具卡、不创建 A 的工具段/B/C、不参与目标 A 和异常 B 判定；问卷提示按 [审批与问卷](interactions.md) 的专用格式实时输出，不受 `/show-tools`/`/show-tools-result` 影响。所有完整块入 FIFO 时不带 footer，footer 在 flush 时生成；`/show-*` 只影响 render，不改变块创建、窗口、目标归属或非空块的 FIFO 顺序；render 为空按空块丢弃。
 
 ### 2.1 A：assistant 正文块
 
 - 取 `assistant/message` 的 reasoning/text。
 - 同一 message 的多个 reasoning block 合并为一个思考段，并带一个思考时长；多个 text block 按顺序合并为正文。
-  思考时长按 dsh-tui 口径计算（见 [思考显示与计时](../research/dsh-tui-thinking.md)），无法计算时省略。
+  思考时长按 [工具与渲染](tools-and-rendering.md) §7 的 dsh-imi 口径计算（dsh-tui 活跃区间、用 `data.stream` 重建），无法计算时省略。
 - 展示顺序：思考段在前，正文在后，被吸收的工具段按 **call 顺序**追加在正文后。
 - 被吸收的工具段按 `callId` 配对成 `call + result` 单元：同一 call 的调用信息和结果一起渲染；结果未到时只显示调用信息，已关闭/晚到结果按 C 发送。
-- A 的展示内容由 `assistant/message` 的 reasoning/text 和 `tool/call` 工具段组成；工具调用信息以 `tool/call` 为准（callId/name/arguments），A 的工具段只由窗口内、同一 turn/step 的 `tool/call` 创建。
+- A 的展示内容由 `assistant/message` 的 reasoning/text 和 `tool/call` 工具段组成；工具调用信息以 `tool/call` 为准（callId/name/arguments），A 的工具段只由窗口内、同一 turn/step 的非问卷 `tool/call` 创建。
 - A 创建时启动工具窗口（`toolSettleDelayMs`，默认值见 [命令与配置](commands-and-config.md) §5）；即使没有 tool-call 也启动。窗口判定用处理时的当前时间（`Date.now()`）；事件循环延迟造成的少量偏差可接受。
-- 窗口内到达的、同一 turn/step 的 `tool/call` 及其 `tool/result` 追加到 A。
+- 窗口内到达的、同一 turn/step 的非问卷 `tool/call` 及其 `tool/result` 追加到 A。
 - 没有 `tool/call` 的恢复合成结果按孤立 result 处理（见 2.3）。
 - A 在以下任一情况关闭：
   - `running → idle`（idle 关闭后的 flush/D 处理见 status-flow.md）
@@ -71,14 +71,14 @@ D 与 idle 标记（D 是其中一种）：见 status-flow.md
   - 下一个 `turn/start`
   - 工具窗口超时
 - `turn/end` 不触发提前关闭。
-- `toolSettleDelayMs = 0`：A 不等待，立即关闭；随后 `tool/call` 创建 B，B 也立即关闭；该 call 的 `tool/result` 到达时没有开放 B，按 C 发送。
+- `toolSettleDelayMs = 0`：A 不等待，立即关闭；随后非问卷 `tool/call` 创建 B，B 也立即关闭；该 call 的 `tool/result` 到达时没有开放 B，按 C 发送。
 - A 渲染后 trim 为空（应用 `/show-*` 过滤后没有可见 reasoning/text/工具段）时不发送；空判定只看 render，是否发生过吸收不影响。
 - A 内可以包含工具段，但整条 A 只有一个 footer（在 flush 时生成）。
 - 工具段可见性先 `/show-tools` 后 `/show-tools-result`：call 不可见时整个 `call + result` 段不渲染；call 可见但 result 被过滤时只渲染调用头。
 
 ### 2.2 B：独立工具调用块
 
-- 未被 A 吸收的 `tool/call` 各自成为 B；多个 B 可以同时开放，每个 B 独立。
+- 未被 A 吸收的非问卷 `tool/call` 各自成为 B；多个 B 可以同时开放，每个 B 独立。
 - B 的调用头也先过 `/show-tools`；call 不可见时 B render 为空，按空块丢弃。
 - B 的结果段可见性同 A 的工具段：先 `/show-tools` 后 `/show-tools-result`；call 可见但 result 被过滤时只渲染调用头。
 - B 创建时启动自己的工具窗口（`toolSettleDelayMs`，时间源同 A）；对应结果在窗口内返回则并入 B，B 立即关闭。
@@ -89,7 +89,7 @@ D 与 idle 标记（D 是其中一种）：见 status-flow.md
 
 ### 2.3 C：独立工具结果
 
-- C 是“`callId` 有记录（记录只来自 `tool/call`），但没有可接收的开放 A/B”的 `tool/result`；包括对应 A/B 已关闭。
+- 除问卷工具结果外，C 是“`callId` 有记录（记录只来自 `tool/call`），但没有可接收的开放 A/B”的 `tool/result`；包括对应 A/B 已关闭。
 - 结果文本 trim 后为空时，非错误结果渲染 `（无输出）`；错误结果按 [工具与渲染](tools-and-rendering.md) 的错误规则。
 - C 也先看 call 可见性：调用被 `/show-tools` 过滤时结果不渲染；调用可见但结果被 `/show-tools-result` 过滤时也不渲染。
 - **孤立 result**：`callId` 查不到记录（包括恢复路径为没有 `tool/call` 的 call 补的合成结果），或 result 没有 `callId` 时，只记录 warning；恢复场景的异常由现有回合级提示（错误气泡、`/esc` 确认等）体现。
@@ -214,7 +214,7 @@ D 与 idle 标记（D 是其中一种）：见 status-flow.md
 
 ##### 3.2.2.4 审批/问答期间
 
-- 审批或用户提问请求真正需要用户输入时，交互原因进入 active；FIFO 按上面的**生效 interval 统一行为**处理。交互提示本身仍走实时输出，不进入 FIFO、不带 footer。
+- 审批或用户提问请求真正需要用户输入时，交互原因进入 active；FIFO 按上面的**生效 interval 统一行为**处理。交互提示本身仍走实时输出，不进入 FIFO、不带 footer；问卷提示使用 [审批与问卷](interactions.md) 的专用格式，问卷工具的 call/result 按 §2 的例外不显示普通工具卡。
 - 自动允许、不需要用户输入的审批不进入交互零间隔。
 - 该原因不设置目标 A，也不依赖 `assistant/message`。
 - 交互结束（回答、取消、超时、fail-closed）后：
@@ -231,6 +231,7 @@ D 与 idle 标记（D 是其中一种）：见 status-flow.md
 - 交互期间用户消息/`turn/start` 目标 A 仍未发送时，交互结束不恢复，继续 0 到目标 A。
 - 目标 A 在交互期间发送后，目标原因清除，但交互原因继续 0 到交互结束。
 - `/output-interval` 在临时零间隔期间修改配置，不清除临时零间隔；结束后使用新配置值。
+- 问卷：`ask_user_question` 的 call/result 不产生工具卡，不改变目标 A/异常 B；提示不受 `/show-tools`/`/show-tools-result` 影响；只接受序号、`/reply <自定义回答>` 和 `/esc`；无效输入回指导气泡、不重发题目；`/esc` 第一页取消、后续页返回上一页。
 
 补充说明（不是新增需求）：A/B 仍在工具窗口时不在 FIFO；交互提示走实时输出，所以提示可能先于 A 出现。这是工具窗口 + 临时零间隔的自然结果。
 
@@ -279,7 +280,7 @@ D 与 idle 标记（D 是其中一种）：见 status-flow.md
 ### 3.3 实时旁路：命令、错误、状态提示、发送失败
 
 - 实时输出没有 footer，不构成 idle 标记；状态显示与顺序见 status-flow.md。
-- `/status`、审批/问卷提示、错误、`[插话]`/`/esc` 确认等状态提示、`[发送失败]` 都直接进发送链，不进入 FIFO、**不 flush 待聚合 FIFO**、不带 footer、不参与聚合或 idle 标记；可能插到待聚合正文前面。
+- `/status`、审批/问卷提示、问卷指导气泡、错误、`[插话]`/`/esc` 确认等状态提示、`[发送失败]` 都直接进发送链，不进入 FIFO、**不 flush 待聚合 FIFO**、不带 footer、不参与聚合或 idle 标记；可能插到待聚合正文前面。
 - 实时命令不触发、不恢复临时零间隔，也不消耗目标 A；例外见 3.2.1（`/output-interval`）和 3.2.2.4（审批/问答）。
 - 错误固定 `[错误] 当前回合失败。`，不解析内容；同一个 turn 只发一条：`agent/error` 与 `turn/end` error 先到先发，后到忽略；旧 turn 的迟到错误可忽略。`agent/error` 立即发送、不缓存；`turn/end` 只有 `error` 会补发，且只作为没有观察到 `agent/error` 时的兜底；`aborted`、`max-tokens`、`blocked` 不额外发 `[错误]` 气泡。
 - `turn/end` 为 `blocked` 且仍有 pending 投递时，发一条 `[发送失败] 消息可能未送达。`；实时旁路、无 footer，不清理 pending。

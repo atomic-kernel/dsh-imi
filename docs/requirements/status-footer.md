@@ -29,12 +29,13 @@ ctx 13k/64k (20%) · running · 12 tps · ttft 0.8s
 - 目标 A 的 footer 仍按关闭/flush 场景取状态；临时零间隔不改变 footer 口径。
 - 插话成功/未送达/失败、`/esc` 确认等状态提示没有 footer。
 - `[发送失败] 消息未送达。` 没有 footer。
-- 实时命令/审批/问卷/错误文本**不带 footer**，状态不进入底栏；它们不构成 idle 标记。
+- 实时命令/审批/问卷提示、问卷指导气泡、错误文本**不带 footer**，状态不进入底栏；它们不构成 idle 标记。
 
 ## 2. 状态语义
 
 - **D**：`[状态变更] idle`，独立状态气泡，无 footer、无指标、不进 FIFO。
 - **idle 标记**：`running → idle` 的 idle flush 产生的聚合气泡，或 D；由触发事件决定，不由 footer 文本决定；手动压缩产生的 K 气泡不是。
+- 手动压缩的 K 块即使 footer 是 `idle`，也只是普通状态气泡：可以显示当前 idle，但不是 idle 标记、不发 D、不参与每 run 一个 idle 标记的判定。
 - **idle 提示**：发送成功的 idle 标记，可以是带 `idle` footer 的聚合气泡，也可以是 D。
 - 只关注主 agent；子 agent 的运行状态不进入底栏。
 - 不再发送 `[状态变更] running` 气泡。
@@ -75,7 +76,7 @@ footer 只表示该气泡 flush 时的状态；如何从最后一条状态气泡
 | 临时零间隔期间（用户消息/turn-start/审批问答） | 按块/idle 场景取状态（通常 `running`） |
 | idle 且没有异常未关闭工具 | `idle` |
 | idle 且有异常未关闭工具 | 先以 `running` 发送，再发 D；drain 后无可见块时只发 D |
-| 实时命令/审批/问卷/错误 | 无 footer |
+| 实时命令/审批/问卷提示与指导气泡/错误 | 无 footer |
 | D | 无 footer（D 不是完整块） |
 | 异步通知 N | 与普通完整块相同 |
 | 压缩块 K_start/K_summary | 与普通完整块相同 |

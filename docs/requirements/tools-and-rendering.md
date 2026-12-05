@@ -5,8 +5,8 @@
 
 ## 1. 总则
 
-- 所有工具调用和结果默认都要渲染；调用/结果的可见性顺序和孤立结果处理见 [完整块与输出顺序](output-flow.md)。
-- 仅 bash、read、write、edit 做专门格式；其它工具用通用 fallback。
+- 所有工具调用和结果默认都要渲染，但问卷工具例外：按第 11 节专用格式，不显示普通工具卡，也不受 `/show-tools`/`/show-tools-result` 影响。调用/结果的可见性顺序和孤立结果处理见 [完整块与输出顺序](output-flow.md)。
+- 仅 bash、read、write、edit 做专门格式；问卷走专用格式（第 11 节）；其它工具用通用 fallback。
 - 工具调用先显示调用信息；结果到达后显示结果。
 - 参数压空白并截断 `toolArgMaxChars`（默认值见 [命令与配置](commands-and-config.md) §5）。
 - 结果最多 N 行，由 `/show-tools-result` 控制；`-1` 不限制，`0` 只显示头部。
@@ -107,7 +107,7 @@
 ```
 
 - 同一助手消息的多个思考块按顺序用换行连接。
-- 思考时长取整数秒；>= 1s 时显示在 `[思考]` 后（` · 12s`），无法计算时省略。计算口径见 [思考显示与计时](../research/dsh-tui-thinking.md)。
+- 思考时长取整数秒；>= 1s 时显示在 `[思考]` 后（` · 12s`），无法计算时省略。dsh-imi 按 dsh-tui 的“累计活跃区间”口径，用 `assistant/message` 的 `data.stream` 时间重建；与 dsh-tui 的本地 wall clock 可能有少量偏差。见 [思考显示与计时](../research/dsh-tui-thinking.md)。
 - 同一消息有多个思考段时，时长按整段合并后的时长显示。
 - `/show-thinking` 控制是否显示和显示行数。
 - 超出保留前 N 行并追加 `…`；`-1` 不限制；`0` 只显示 `[思考]`。
@@ -163,11 +163,22 @@ source → 标签映射（哪些来源展示见 [完整块与输出顺序](outpu
 - `/show-subagent-result` 控制 `[子 agent]` 结论是否渲染；主 agent→子 agent 的 tool/call 不受影响。
 - 行数 `-1` 不限制，`0` 只显示头部；输出为空时按各节规则。
 - 只影响之后渲染的内容，不重写已发出的气泡；不持久化。
+- 问卷不受 `/show-tools`/`/show-tools-result` 影响；见第 11 节。
 
-## 11. 不变量
+## 11. 问卷
+
+问卷使用专用格式，不走普通工具卡：
+
+- `ask_user_question` 的 `tool/call` 和 `tool/result` 不渲染为工具卡，不出现在 A 的工具段、B 或 C 中；不受 `/show-tools`/`/show-tools-result` 影响。块级隐藏规则见 [完整块与输出顺序](output-flow.md) §2。
+- 问卷提示由核心按 [审批与问卷](interactions.md) §3.1 实时发送，不带 footer，不进入 FIFO、不参与聚合；格式固定为 `[问卷] (<n>/<N>) <问题>` + 选项 + `/reply <自定义回答>`。
+- 问卷答案/工具结果不回显为工具结果；用户只看到提示、指导气泡和后续对话。
+- 问卷不使用 `/show-tools-result` 的行数/过滤；题干和选项由宿主提供，dsh-imi 只加页号和序号。
+
+## 12. 不变量
 
 1. bash 不拆分 stdout/stderr，不解析 exit code。
 2. 工具参数/结果的行数/截断可配置。
-3. 问卷不重复普通工具卡；子 agent 内部 transcript 不搬进主窗口。
+3. 问卷不重复普通工具卡，且不受 `/show-*` 影响；子 agent 内部 transcript 不搬进主窗口。
 4. 过滤只影响之后渲染的内容，不重写已发出的气泡。
 5. 工具可见性先 call 后 result；call 不可见时 result 不渲染（语义见 output-flow）。
+6. 问卷等待时只接受选项序号、`/reply <自定义回答>` 和 `/esc`；其它输入回指导气泡。

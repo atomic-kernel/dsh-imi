@@ -14,13 +14,15 @@
 1. 不经过 `output-interval` 聚合，不等待 FIFO timer；
 2. 不以模型返回推理结果（例如一轮思考结束）为前提、不依赖可能长时间阻塞性工具调用返回结果（如 bash sleep）；状态事件到达就立即进入发送链。
 
-判断基准是**最后一条状态气泡**所显示的状态；不带状态的气泡不参与判断。running→idle 必须由实时刷出的 idle 标记（idle footer 或 D）表达；idle→running 没有 running 状态变更气泡，由用户自己发送的消息，或新 run 的 running 气泡作为判断依据。发送链/backend 的物理延迟不算违反实时。
+判断基准是**最后一条状态气泡**所显示的状态；不带状态的气泡不参与判断。 这里的“可推断的依据”指 §3 的普通用户消息/异步唤醒；审批/问卷提示、指导气泡只作操作指引。running→idle 必须由实时刷出的 idle 标记（idle footer 或 D）表达；idle→running 没有 running 状态变更气泡，由用户自己发送的消息，或新 run 的 running 气泡作为判断依据。发送链/backend 的物理延迟不算违反实时。
 
 ## 1. 状态证据
 
 - **状态气泡**：带 footer 的完整块聚合气泡（footer 为 `running` 或 `idle`），以及 D。
+- 手动压缩的 K 块带 `idle` footer 时也是状态气泡，只能表示当前状态；它不是 idle 标记，不参与 running→idle 转变、每 run 一个 idle 标记和 N/idle 推断。
 - **run**：一次 running 区间，可包含 0..N 个 turn；每个 run 以 idle 标记收尾。
-- **无状态气泡**：实时命令回复、审批/问卷提示、错误、`[插话]`/`[已中断]`/`[已取消]`/`[发送失败]` 等状态提示。
+- **无状态气泡**：实时命令回复、审批/问卷提示、问卷指导气泡、错误、`[插话]`/`[已中断]`/`[已取消]`/`[发送失败]` 等状态提示。
+- 审批/问卷提示和问卷指导气泡只作操作指引，不作为 running 证据；状态仍按最后状态气泡判断（见 §3）。
 - **idle 标记**：`running → idle` 的 idle flush 产生的聚合气泡，或 D；它唯一表示 running→idle。可见的 idle 标记也称 idle 提示；手动压缩产生的 K 气泡不是 idle 标记。
 - **running 气泡**：任何带 `running` footer 的状态气泡。
 
@@ -59,13 +61,14 @@ idle→running 不发 running 气泡；由以下证据之一确认。
 
 > 本文的“正常路径”指 turn 正常结束（`completed`/`max-tokens`），且普通输入没有被丢弃/取消/切换；`error`/`abort`/`blocked` 属异常路径。
 
-- 普通用户消息指会作为插话或 followup 投递给 agent 的输入；实时命令、审批/问卷等待期间的输入不算。
+- 普通用户消息指会作为插话或 followup 投递给 agent 的输入；实时命令、审批/问卷等待期间的输入不算。**例外：idle 手动压缩期间收到的普通输入**不算，见下条。
+- **idle 手动压缩期间**：`/compact` 命令本身是实时命令，不算普通用户消息；`/compact` 触发的手动压缩仍在运行时收到的普通消息，DSH 会先放入 inbox、等压缩结束后才启动 run。压缩期间状态仍按最后状态气泡（通常 `idle`）判断，该消息**不作为 idle→running 证据**；压缩结束、run 真正启动后，才由该 run 的状态气泡/后续输出体现。
 - 出现 `[插话] 已进入当前回合`：消息已被当前 run 的下一步接收（claim），状态本来就是 running；不产生新的 idle→running。若随后被拒绝/重写而未进入模型，按未送达处理。成功气泡必须在当前 run 的 idle 标记之前（见第 2 节）。
 - 最终没有插话成功，也没有 `未送达/未送入/拒绝` 提示：正常路径下消息会被一个 run 取走（空闲时立即开始新 run，运行中则属于后续 run）；如果期间已有其它唤醒，消息在该 run 中取走，不要求额外再起一个 run。因此后续会有一次 idle→running（由这条消息或其它唤醒触发）；用户可在新 run 的状态气泡出现前把状态判为 running。成功气泡自身发送失败时本条不保证，以 `[发送失败]` 为准。例外：turn 因 error/abort 结束时，消息可能停泊在 inbox，要等下一次唤醒；此时不保证后续还有新 run，也不额外发成功/未送达提示，错误/中断气泡就是异常信号。`blocked` 的 pending 另见 §3.3 的 `消息可能未送达` 提示。
 - 分支（均以正常路径、“最终没有插话成功、也没有未送达/拒绝提示”为前提）：
-  - 发消息前最后一条状态气泡是 `idle`：消息开始新 run（idle→running）；之后的新 run 状态气泡到达前，以消息为 running 证据。
+  - 发消息前最后一条状态气泡是 `idle`：消息开始新 run（idle→running）；之后的新 run 状态气泡到达前，以消息为 running 证据。idle 手动压缩期间除外，见本节上一条。
   - 发消息前最后一条状态气泡是 `running`：消息没有进入当前 run，属于后续 run（同一 run 的后续 turn 若取走它，会先发 `[插话]` 成功气泡，不属于本分支）；当前 run 的 idle 标记可能因发送延迟出现在消息之后，但那是上一轮的 idle，不是最终停止。消息之后的新 run 状态气泡才更新最终状态。
-- 如果消息被明确告知未送达/拒绝，或消息是实时命令/审批/问卷等待期间的输入，则它不是 idle→running 证据，按最后状态气泡判断。
+- 如果消息被明确告知未送达/拒绝，或消息是实时命令/审批/问卷等待期间的输入，或在 idle 手动压缩期间收到，则它不是 idle→running 证据，按最后状态气泡判断。
 
 场景：A running → B 普通消息（无插话成功）→ C idle，且 A 与 C 之间没有其它 idle 标记。
 
@@ -157,6 +160,7 @@ idle→running 不发 running 气泡；由以下证据之一确认。
 - **turn/end 不 flush**：多 turn 连续运行时，上一 turn 的输出在下一 `turn/start` 的激活 flush 中发出、footer running；turn 之间不产生 idle 标记。
 - **插话成功顺序**：`[插话] 已进入当前回合` 只出现在当前 run 的 idle 之前；同一 run 的后续 turn claim 仍成功；run 结束后（idle 之后）才取走的消息不发成功气泡，按新 run 处理；claim 后未进入模型按未送达处理。
 - **用户消息证据**：正常路径下，A running → B 普通消息（无插话成功）→ C idle → R2 的 running 或新 idle；C 不是最终停止；B 有插话成功/未送达提示时不产生 R2 推断。error/abort 停泊的 B 不保证 R2。
+- **idle 手动压缩期间的消息**：状态仍按最后状态气泡（通常 `idle`）；消息不作为 running 证据；压缩结束后才处理。
 - **异步唤醒**：idle → job/subagent 完成 → 唤醒型 N 立即发送、footer running，排在 idle 标记之后。
 - **N/idle 顺序**：N 在 idle 前进入 idle 聚合气泡时在 footer 上方、不发 D；已被 timer/用户输入/turn-start 等 flush 时排在 idle 标记之前；N 在下一个 idle 气泡 M2 里时，对 M2 是之前、对上一个 M1 是之后；带 running footer 的块和手动压缩的 idle footer K 块都不是 idle 标记。
 - **手动压缩**：K 带 idle footer 但不是 idle 标记、不发 D；`/esc` 取消后由 `compaction/end` 恢复；缺失 end 由 turn/start/reset 兜底，running 中的压缩由 running→idle 兜底。

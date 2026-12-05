@@ -47,7 +47,7 @@ docs/
 
 | 类型 | 放什么 | 不放什么 |
 |---|---|---|
-| requirements | 用户能看到什么、何时看到、失败看到什么；命令、配置、交互、输出格式；output-flow 的临时零间隔/目标 A、status-flow 的 running/idle 与 idle 标记时序约束 | 事件名、timer、call registry、数据结构、算法（output-flow/status-flow 例外） |
+| requirements | 用户能看到什么、何时看到、失败看到什么；命令、配置、交互、输出格式；output-flow 的临时零间隔/目标 A、status-flow 的 running/idle 与 idle 标记时序约束 | 事件名、timer、call registry、数据结构、算法；例外：output-flow/status-flow 可引用 DSH 事件名、生效 interval 与时序约束，具体数据结构/timer/算法仍只在 design |
 | design | 设计原则/进程边界、core↔backend API、FIFO/流控 | 用户可见格式、迁移进度、历史方案 |
 | research | DSH/dsh-tui 的实测行为、代码证据 | dsh-imi 的最终取舍 |
 | AGENTS.md | 当前目录迁移状态、实现 TODO、阻塞问题 | 长期设计说明 |
@@ -58,7 +58,7 @@ docs/
 - 一次用户气泡 = 一次 `imi_core_input()` = 一次 dsh-tui 输入框 Enter 提交。
 - 一次 `/esc` = 按一次 Esc 键：审批/问卷 > 中断 turn > 取消 idle 手动压缩 > 无动作，分层处理。
 - 用户可见行为默认照 dsh-tui；无法映射到 IM 的行为先记录到需求定义记录，不自行发明。
-- 完整块进入 FIFO 不带指标 footer；footer 只在发送时生成一次；异步 N 与压缩开始/摘要块都是普通 FIFO 完整块；压缩零间隔从 `compaction/start` 到 `compaction/end`。
+- 完整块进入 FIFO 不带指标 footer；footer 只在 flush 时生成一次；异步 N 与压缩开始/摘要块都是普通 FIFO 完整块；压缩零间隔从 `compaction/start` 到 `compaction/end`。
 - 最后一条状态气泡的 footer 表示当前 running/idle；running→idle 用实时 idle 标记，idle→running 由普通用户消息（无插话成功）或新 run 的 running 气泡证明。
 
 ## 输出文档

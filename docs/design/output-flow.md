@@ -15,10 +15,10 @@
 |---|---|
 | `session/event` `assistant/message` | 创建 A；清掉已 claim 但未可见的输入；audit claimed 投递；按需标记用户输入/`turnZero` 目标；用 `data.stream`/`data.usage` 记录该 step 指标 |
 | `session/event` `assistant/attempt` | 创建 E；从 `stream` 取 reasoning/text |
-| `session/event` `tool/call` | 吸收进 A，或创建 B；按 callId 记录 block 归属 |
-| `session/event` `tool/result` | 按 callId 找到对应 A/B；没有可接收块时创建 C；查不到记录时按孤立 result 忽略 |
+| `session/event` `tool/call` | 非问卷：吸收进 A，或创建 B；按 callId 记录 block 归属。问卷工具：只登记隐藏 callId，不建 A 段/B |
+| `session/event` `tool/result` | 非问卷：按 callId 找到对应 A/B；没有可接收块时创建 C；查不到记录时按孤立 result 忽略。问卷工具：命中隐藏 callId 后静默忽略，不建 C/不告警 |
 | `session/event` `step/start` | drain A/B；生效 0 时 flush，>0 时确保 timer；ttft 的 t0 |
-| `session/event` `turn/start` | 触发 turnZero；drain + flush 上一 turn；清 `callRegistry`；清缺失 end 的 compactionZero |
+| `session/event` `turn/start` | 触发 turnZero；drain + flush 上一 turn；清 `callRegistry`/`suppressedCalls`；清缺失 end 的 compactionZero |
 | `session/event` `turn/end` | 不 flush；清掉本轮不可能再产生目标的用户输入/`turnZero` 原因；audit claimed 投递；`blocked` 且仍有 pending 时发实时 `消息可能未送达`；错误按 turn 去重（`turn/end` 无 step） |
 | `session/event` `request/context` | 更新 `ctxWindow`；`ctxUsed` 取值见 §2 指标更新 |
 | `agent/status` `running → idle` | 强制重置全部 interval 原因；关闭 A/B；flush idle 或发 D |
@@ -36,11 +36,11 @@
 | `agent` `agent/inbox/discarded` | 移除对应 pending/claimed 锚点和 delivery entry，发通用失败；无等待目标时结束用户输入原因 |
 | `session/event` `job/settled` | log-only；不显示，不创建气泡 |
 | `agent` `agent/error` | payload `{ turn, step, error }`；同一 turn 先到先发，立即实时发送 |
-| `agent` `agent/created` / `agent/disposed` | `created` 只诊断/seed，不自动 pin；`disposed` 当前 main 时 reset |
+| `agent` `agent/created` / `agent/disposed` | `created` 只诊断，不自动 pin；`disposed` 当前 main 时 reset |
 
 - **主 agent = 当前会话的 agent。** 一个 dsh-imi 进程只维护一个当前会话（见 [架构与设计原则](architecture.md) §3），所以主 agent 至多一个；`/new`、`/resume` 只是切换它，不并存。
 - 其余 live/session 事件不进入输出状态机：`step/end`（no-op）、`system/message`、`request/header`、`job/*`、`agent/assistant-stream`、`agent/inbox/inserted` 等。
-- 识别条件：`session/event` 只接受 `session === status.mainAgent.session`；`agent/status`、`agent/inbox/*`、`agent/error` 只接受 `agent === status.mainAgent`；`agent/created` 只作诊断/seed，不自动 pin；只接受 `agent.session.header.origin !== 'subagent'` 的 agent（子 agent 的 Session 带 `origin: 'subagent'`，不是当前会话）；seed 同理取 `ctx.agents.list()` 中非 subagent 的 agent（正常至多一个）。子 agent 的 session 不进入这条流水线。
+- 识别条件：`session/event` 只接受 `session === status.mainAgent.session`；`agent/status`、`agent/inbox/*`、`agent/error` 只接受 `agent === status.mainAgent`；`agent/created` 只作诊断，不自动 pin；只接受 `agent.session.header.origin !== 'subagent'` 的 agent（子 agent 的 Session 带 `origin: 'subagent'`，不是当前会话）。插件启动/晚加载由 core 从 `ctx.agents.list()` 取非 subagent 的当前 agent，并显式 `attachMainAgent`（正常至多一个）。子 agent 的 session 不进入这条流水线。
 - §5 的 handler 片段都假定已按本节过滤；订阅层统一过滤一次，片段内不重复。
 - 插件晚加载只处理 attach 之后的 live 事件，不重放历史。
 - `session/event` 和 `agent/status` 都是同步回调链；处理函数里不要 `await` 后再入队。
@@ -76,11 +76,12 @@ onUserAnchorLost(messageId)      // claimed 未可见；core 发一次通用未�
 ```
 
 - `onUserInput` 必须在投递给 agent **之前**调用（当前 DSH：`agent.followup/steer`），且传入同一条 `UserMessage` 的 id；不能先投递后注册。
-- `onUserAnchorDiscarded` 必须同时清理 `pendingAnchors`、`claimedAnchors` 和 delivery entry；如果已无等待输入和目标 A，立即结束用户输入原因。可见提示由 core 在调用点决定：同步 steer 拒绝发 `[插话] 未送入`，其它投递失败发通用 `[发送失败]`。它只用于用户可见前的失败；消息已经写成 `user/message` 后调用不生效，不能撤回已可见输入。
+- 所有权：`runSeq`/`delivery` 归 **core 输入层**；`pendingAnchors`/`claimedAnchors`/`visibleAnchors`/目标 A 归输出状态机。core 必须在同一 pre-delivery 步骤（`onUserInput` 前后均可，但不能晚于 agent 投递）为同一条消息登记 `delivery`，`onUserInput` 本身只处理 interval 锚点，不写 `delivery`。
+- `onUserAnchorDiscarded` 由 core 在用户可见前调用。core 负责删除 delivery entry；输出状态机只清理 `pendingAnchors`/`claimedAnchors`，如果已无等待输入和目标 A，立即结束用户输入原因。可见提示由 core 在调用点决定：同步 steer 拒绝发 `[插话] 未送入`，其它投递失败发通用 `[发送失败]`。它只用于用户可见前的失败；消息已经写成 `user/message` 后调用不生效，不能撤回已可见输入。
 - `onInteractionStart` 在交互提示发送前调用；交互提示本身走实时输出；返回值是本次交互 token。
 - `onInteractionEnd(token)` 在交互 settle 后调用，不等待后续 `assistant/message`；token 不匹配（reset/idle 后）时忽略。
 - `setOutputInterval` 只改配置值，不清除任何临时零间隔原因。
-- `attachMainAgent` 是唯一把新会话 agent 变成 `mainAgent` 的入口：`mainAgent` 非空时先 `resetOutputState()` 再 `pin(agent)`；`mainAgent` 为空（首次会话、`/new` 后）只 `pin(agent)`，不 reset，避免清掉 `onUserInput` 刚激活的 `userInputZero`。`agent/created` 不自动 pin 候选 agent。
+- `attachMainAgent` 是唯一把新会话 agent 变成 `mainAgent` 的入口：`mainAgent` 非空时先 `resetOutputState()` 再 `pin(agent)`；`mainAgent` 为空（首次会话、`/new` 后、插件启动/晚加载）只 `pin(agent)`，不 reset，避免清掉 `onUserInput` 刚激活的 `userInputZero`。`agent/created` 不自动 pin 候选 agent；插件晚加载必须显式调用 `attachMainAgent`。
 - `sendRealtime` 就是发送链的 `enqueue`：返回本条逻辑消息的最终 `send` 结果；普通实时输出可忽略，交互提示必须 await，交互仍 active 且 false/抛错时走 fail-closed。`output.closed` 时 resolve false，不静默丢失调用者。
 - `onUserAnchorLost` 只传 id，不传正文；core 只需发一条通用 `[发送失败] 消息未送达。`，不区分原因/条数。`/esc`、`/resume` 的批量丢弃由 core 合并为一次通用提示。
 - 除 `sendRealtime` 外，以上接口同步；不得先 `await` 再改状态。
@@ -105,7 +106,7 @@ delivery: Map<MessageId, { claimed: boolean, steerRunSeq?: number }>
 
 - `runSeq` 在 `agent/status idle → running` 时递增；同一 running 区间（含多 turn）不变；初始/reset 为 0。
 - `delivery` 记录所有普通输入（steer 和 followup），只存 id、是否 claimed、steer 的提交 `runSeq`；不存正文、kind、顺序。成功气泡只对 steer。
-- 所有普通输入在 `onUserInput` 时登记（早于会话创建/投递）；steer 额外记录提交时 `runSeq`；followup 只用于投递异常感知。`on input deliver` 不重复登记。
+- 所有普通输入由 core 输入层在调用 `onUserInput` 的同一 pre-delivery 步骤登记（早于会话创建/投递）；`onUserInput` 本身只处理 interval 锚点。steer 额外记录提交时 `runSeq`；followup 只用于投递异常感知。`on input deliver` 不重复登记。
 - 未送达只发一条通用 `[发送失败] 消息未送达。`，不要求列内容/原因/条数。`/esc`、`/resume` 的批量丢弃由 core 合并为一次。
 - **停泊**只指 error/abort 后 pending 仍留在 inbox；`agent/inbox/discarded`（含 `/esc`、`/resume` 的 abort）仍走通用失败，不是停泊。
 - `delivery` 的 **pending** 跨 idle 保留；idle 只清 `userInputZero` 的 interval anchors，claimed 未可见由 reset/audit 报失败并删除。新 run claim 后若没有 `user/message`，A/turn-end/idle 仍能发现并报一次通用失败。turn 因 error/abort 结束时 pending 可能停泊，等下一次唤醒；不额外发失败（错误/中断气泡即异常信号）。
@@ -114,7 +115,7 @@ delivery: Map<MessageId, { claimed: boolean, steerRunSeq?: number }>
 
 ```text
 on input deliver(message, kind):
-    // delivery entry 已在 onUserInput 时登记
+    // delivery entry 已在 core pre-delivery 步骤登记
     if kind == 'steer':
         rec = delivery.get(message.id)
         if rec != null: rec.steerRunSeq = runSeq   // 必须在 steer 前记录，claim 可能晚于提交
@@ -291,6 +292,7 @@ SendChain = { queue: { text: string, resolve: (ok: boolean) => void }[], pumping
 - `A.toolSegments` 每个 call 一个 `ToolSegment`；`tool/result` 按 `callId` 回填，render 按 call 顺序输出 `call + result` 单元。
 - `OutputState.closed` 只由插件退出/backend stop 置 true；`resetOutputState`（会话切换）不置 closed。
 - 指标更新：`assistant/message` 用 `data.stream`/`data.usage` 记录该 step 快照和 `lastUsage`；`request/context` 更新 `ctxWindow`；`step/start` 记 ttft 的 t0。`ctxUsed` 在取值（flush）时优先读 `contextPressure` 投影的 `projectedTokens ?? pressureTokens`，缺失时回退 `lastUsage.inputTokens + (lastUsage.cacheReadTokens ?? 0) + (lastUsage.cacheWriteTokens ?? 0)`；压缩后 flush 自然读到新投影。计算口径见 [状态与底栏](../requirements/status-footer.md)。`metrics.clear()` 清空 `ctxUsed`/`ctxWindow`/`lastUsage`/`latest`。
+- `BlockMetrics` 的 `ttft`/`tps` 按 [状态与底栏](../requirements/status-footer.md) §4/§5 口径，从 `assistant/message` 的 `data.stream`（用 `time0 + dt` 重建 record 时间）和 `data.usage.outputTokens` 计算；`latest` 在 A 结算时更新为该 step 快照，C/E/N/K 用 `latestSnapshot()` 取当前/最近值；算不出时省略/`--`。
 
 
 ## 3. 工具调用登记（tool/call）
@@ -302,10 +304,14 @@ CallRecord = {
 }
 
 callRegistry: Map<CallId, CallRecord>   // turn/start 或 idle 清理
-clearCallRegistry(): callRegistry.clear()
+suppressedCalls: Set<CallId>            // 问卷工具的隐藏调用；与 callRegistry 同生命周期
+clearCallRegistry(): callRegistry.clear(); suppressedCalls.clear()
+
+isQuestionnaireTool(name) = name === 'ask_user_question'
 ```
 
 - 工具调用只以 `tool/call` 为事实源：到达时按 callId 创建记录，`name`/`argsRaw` 取 `tool/call` 的 `name`/`arguments`，创建时即绑定 owner（A 吸收或 B）。
+- 问卷工具例外：`ask_user_question` 的 `tool/call` 不创建 CallRecord/owner，只把 callId 放入 `suppressedCalls`；对应的 `tool/result` 先删 `suppressedCalls`，命中后静默返回，不建 C、不告警。
 - `tool/result` 用 `data.message.source.callId` 查记录；再用 owner.blockId 找到具体开放块。
 - 多个 B 可以同时开放；result 必须绑定到 owner.blockId，不能按“当前 B”或块类型猜测。
 - 记录保留到下一个 `turn/start` 或 idle，用于识别晚到结果；之后清理。
@@ -352,8 +358,8 @@ else:
     A.timer = setTimeout(() => pushComplete(close(A)), toolSettleDelayMs)
 ```
 
-- 内容只取 reasoning/text；全部 reasoning 合并成**一个**思考块，`thinkingMs` 按 [dsh-tui 思考计时](../research/dsh-tui-thinking.md) 口径（累计活跃区间、只用 `data.stream` 重建、算不出省略）；多个 text 按顺序合并。
-- A 的展示内容由 reasoning/text 和 `tool/call` 工具段组成；工具段只由窗口内、同一 turn/step 的 `tool/call` 创建，没有 `tool/call` 的恢复合成结果按孤立 result 丢弃。
+- 内容只取 reasoning/text；全部 reasoning 合并成**一个**思考块，`thinkingMs` 按 [dsh-tui 思考计时](../research/dsh-tui-thinking.md) 的累计活跃区间口径，用 `data.stream` 重建（与 dsh-tui 本地 wall clock 可能有少量偏差；算不出省略）；多个 text 按顺序合并。
+- A 的展示内容由 reasoning/text 和非问卷 `tool/call` 工具段组成；工具段只由窗口内、同一 turn/step 的非问卷 `tool/call` 创建；问卷工具不建工具段；没有 `tool/call` 的恢复合成结果按孤立 result 丢弃。
 - 渲染顺序：思考、正文、按 call 顺序的 `call + result`；`A.toolSegments` 每个 call 一项，没结果的只渲染调用头，晚到/已关闭走 C。
 - `now = Date.now()`，`deadline = now + toolSettleDelayMs`；即使没有 tool-call 也启动窗口。`toolSettleDelayMs = 0` 时 A/B 立即关、随后 result 走 C。
 - A 在 idle、下一个 `step/start`、下一个 `turn/start`、窗口超时时关闭；`turn/end` 不提前关闭。
@@ -365,12 +371,18 @@ else:
 ### 4.2 tool/call
 
 ```text
+if isQuestionnaireTool(data.name):
+    suppressedCalls.add(data.callId)   // 不建 A 段/B/CallRecord；结果到达时静默忽略
+    return
+
 if A 开放 && data.turn == A.turn && data.step == A.step && now < A.deadline:
     rec = createRecord(data, { kind: 'A', blockId: A.id })
     callRegistry.set(data.callId, rec)
     A.toolSegments.push({ rec, result: null })
 else:
-    if A 开放 && now >= A.deadline: pushComplete(close(A))
+    if A 开放:
+        if now < A.deadline: logger.warn('tool/call outside A window', { turn: data.turn, step: data.step })
+        pushComplete(close(A))
     B = createToolBlock(data)
     rec = createRecord(data, { kind: 'B', blockId: B.id })
     callRegistry.set(data.callId, rec)
@@ -383,13 +395,16 @@ else:
 ```
 
 - 吸收判断用 `tool/call` 自己的 `turn/step` + A 的 deadline，不依赖 timer 回调；`CallRecord` 创建时即绑定 owner，不存坐标。
-- 窗口外每个 call 独立成 B；多个 B 按创建顺序关闭/FIFO（result 模型顺序 + deadline 单调），不能按 result 到达顺序或“当前 B”重排。
+- 窗口外每个非问卷 call 独立成 B；多个 B 按创建顺序关闭/FIFO（result 模型顺序 + deadline 单调），不能按 result 到达顺序或“当前 B”重排。
 - B 的 render 先过 `/show-tools`：call 不可见时丢弃；可见时 `/show-tools-result` 只过滤结果段，仍保留调用头。
 - B 的 `now`/deadline/timer 同 A；`toolSettleDelayMs` 不受 interval 原因影响；`metrics` 在创建时记录当前/最近快照。
 
 ### 4.3 tool/result
 
 ```text
+if suppressedCalls.delete(callId):
+    return                            // 问卷工具结果；不建 C、不告警
+
 rec = callRegistry.get(callId)
 if rec == null:
     logger.warn('orphan tool/result', { callId, turn, step })
@@ -425,6 +440,7 @@ else:
 - `ToolResult` 从 `tool/result` 的 `message`/`error`/`meta` 构造：`text` 取结果文本、`isError` 取 `message.isError`、`error` 保留 `name/code/reason`。错误渲染按 [工具与渲染](../requirements/tools-and-rendering.md) 优先用 `error` 拼 `name: code — detail`（`detail` 取 `error.reason`）；`name`/`code`/`detail` 任一缺失时回退结果文本，结果文本也为空时用 `（未知错误）`。
 - C render 先过 `/show-tools`：call 不可见时不渲染（不能只发 `（无输出）`）；call 可见但 result 被过滤时为空；只有 call 可见、非错误且结果文本 trim 为空才渲染 `（无输出）`；错误文本按上述字段级回退规则，不按整个 `error` 对象是否存在判断。
 - `createC(rec, result)` 必须用 `metrics.latestSnapshot()` 填充 `metrics`；C 的 footer 指标取创建时当前/最近值。
+- 问卷工具：`isQuestionnaireTool(name)` 命中时在 `tool/call` 只把 callId 放入 `suppressedCalls`，不建 A 工具段/B/CallRecord；对应的 `tool/result` 先看 `suppressedCalls`，命中后删除并静默返回，不建 C、不告警。A 仍可因正文/其它工具成为目标 A；只有问卷调用的 A 按空块规则丢弃。`suppressedCalls` 与 `callRegistry` 一起在 `turn/start`、idle、reset 清理。
 
 ### 4.4 E：assistant/attempt
 
@@ -570,7 +586,7 @@ on agent/inbox/discarded:
         if removed: settleUserInputReason()
 
 onUserAnchorDiscarded(messageId):
-    // delivery.delete；可见提示由 core 在调用点发（见 §1.3）
+    // core 已删除 delivery；输出状态机只清 anchors；可见提示由 core 在调用点发（见 §1.3）
     if interval.userInputZero != null:
         removed = interval.userInputZero.pendingAnchors.delete(messageId)
             || interval.userInputZero.claimedAnchors.delete(messageId)
@@ -586,10 +602,10 @@ settleUserInputReason():
 ```
 
 - `agent/inbox/claimed` 只把消息从 `pendingAnchors` 移到 `claimedAnchors`，不直接满足目标；同一 id 的 `user/message` 只对已登记 id 生效，移入 `visibleAnchors` 才表示模型可见。
-- 同一 `agent/inbox/claimed` 还要把 `delivery` entry 标记 `claimed = true`，不要删除；`user/message` 删除 delivery；`discarded` 删除并报一次通用失败；`onUserAnchorDiscarded` 删除 delivery，提示由 core 在调用点发。
+- 同一 `agent/inbox/claimed` 还要把 `delivery` entry 标记 `claimed = true`，不要删除；`user/message` 由 core 删除 delivery；`discarded` 由 core 删除 delivery 并报一次通用失败；`onUserAnchorDiscarded` 由 core 删除 delivery 后调用，状态机只清 anchors；提示由 core 在调用点发。
 - 已 claim 但到该 step 的 `assistant/message` 前仍没有 `user/message` 的输入，不会产生目标 A：创建 A 时清掉 `claimedAnchors`；如果还有 `visibleAnchors`，用户输入原因继续等 A；只有三者都空且没有目标时才结束。
 - `turn/end` 时仍未出现的 `claimedAnchors` 和 `visibleAnchors` 都清除：本轮不能再选新的目标 A。如果已有目标 A（`targetAId` 非空），保留该目标等它发送/变空；`pendingAnchors` 可留到下一个 turn。
-- 消息在 claim 前被移除时由 `agent/inbox/discarded` 清理；core 投递失败时由 `onUserAnchorDiscarded` 清理。两者都要同时 `delivery.delete(id)`；可见提示由 core 在调用点发（steer 同步拒绝发未送入，其它发通用失败，core 可合并）。只有确实移除了某个 pending/claimed id 时才调用 `settleUserInputReason()`，无关的 discarded 不能清掉仍在等待 A 的用户输入原因。
+- 消息在 claim 前被移除时由 `agent/inbox/discarded` 清理；core 投递失败时调用 `onUserAnchorDiscarded`。两者都要同时更新两侧：core 删除 delivery，状态机清 pending/claimed anchors；可见提示由 core 在调用点发（steer 同步拒绝发未送入，其它发通用失败，core 可合并）。只有确实移除了某个 pending/claimed id 时才调用 `settleUserInputReason()`，无关的 discarded 不能清掉仍在等待 A 的用户输入原因。
 - 用户输入原因的目标 A 只在 `pendingAnchors` 和 `claimedAnchors` 都为空、且 `visibleAnchors` 非空时选；多个用户消息时，等所有仍等待的消息都可见或移除。
 - `settleUserInputReason()` 只在 `pendingAnchors`、`claimedAnchors`、`visibleAnchors` 都为空且没有 `targetAId` 时清除；只要还有已可见输入在等 A，就保持用户输入原因。
 - 目标 A 发送后整个 `userInputZero` 清除，`visibleAnchors` 随之丢弃；可见输入和丢失输入同时存在时，丢失清理不能误清可见输入的等待状态。
@@ -735,7 +751,7 @@ onUserInput(messageId):
 - 激活时先推进 generation、清空旧目标，再 apply flush；不关闭 A/B。
 - 用户消息 id 由 core 在投递前传入；不能投递后补注册。
 - claim 后 pre-step reject/rewrite 导致没有 `user/message`：在该 step 的 A 或 `turn/end` 按丢失处理；已丢弃的消息不追溯已产生的 A，之后的第一个满足条件的 A 重新成为目标。
-- 如果 core 只能传纯文本，需改成先创建 `UserMessage` 拿 id 再投递；会话创建/投递失败时 core 调 `onUserAnchorDiscarded` 并 `reportDeliveryFailure()`（delivery 已在 `onUserInput` 登记），失败后无 agent 则 `resetOutputState`。
+- 如果 core 只能传纯文本，需改成先创建 `UserMessage` 拿 id 再投递；会话创建/投递失败时 core 调 `onUserAnchorDiscarded` 并 `reportDeliveryFailure()`（delivery 已在 core pre-delivery 步骤登记，core 负责删除），失败后无 agent 则 `resetOutputState`。
 
 ### 5.5 `turn/start`
 
@@ -799,7 +815,7 @@ on turn/end:
 
 > 需求层的状态证据、最后状态气泡与 idle 标记见 [status-flow](../requirements/status-flow.md) §1/§2/§4；本节是其实现。
 
-`agent/status` 只在状态变化时到达；`running` 只更新 `status`/`lastStatus`，`idle` 进入本节。重复状态由 `lastStatus` 去重，`pin()` 已 seed。
+`agent/status` 只在状态变化时到达；`running` 只更新 `status`/`lastStatus`，`idle` 进入本节。重复状态由 `lastStatus` 去重，`pin()` 已初始化。
 
 ```text
 on idle -> running:
@@ -838,6 +854,7 @@ on running -> idle:
 - `resetIntervalReasons()` 清除 claimedAnchors 前，对未可见的 id 调用 core 的 `onUserAnchorLost(id)`；随后 `auditDeliveryClaims()` 处理不在 interval anchors 里的跨 run claimed；`delivery` 的 pending 保留。idle 不是静默丢弃。error/abort 停泊的 pending 等下一次唤醒；不额外发失败（错误/中断气泡即异常信号）。
 - idle 先 reset 再 drain/flush；目标 A 的 tag 仍在 FIFO 项里也不会恢复（`userInputZero`/`turnZero` 已空）。
 - 正常 idle 时没有开放 B；`hadB` 是异常防御。
+- 问卷工具的 `tool/call` 不建 B，因此不会进入 `hadB`/`warnIfOpenB`；问卷结果也不建 C。
 - 如果 FIFO 非空：flush idle，不发 D（不区分 FIFO 里的块类型）。
 - 如果关闭后 FIFO 为空：发 D。
 - 如果 A+B 都开放（异常）：全部 running 入 FIFO，flush running，再发 D。
@@ -877,7 +894,7 @@ onInteractionEnd(token):
     interval.interactionZero = false
     applyEffectiveInterval(status)
 
-core 发送交互提示（含首次、无效答案重发、问卷回上一题重发）：
+core 发送交互提示（含首次、审批无效重答、问卷返回上一页重发；问卷无效输入只发指导气泡）：
     ok = await sendRealtime(prompt)
     if token != interval.interactionGeneration || !interval.interactionZero:
         return          // 回答/取消/idle/reset 已先到：晚到的提示结果不再改变交互
@@ -886,13 +903,14 @@ core 发送交互提示（含首次、无效答案重发、问卷回上一题重
         // fail-closed：审批 unavailable/cancelled；问卷整批跳过
         // 用户只看到通用 `[发送失败] 消息未送达。`，不另发结果文案
     else:
-        // 启动答案等待/超时；超时后 onInteractionEnd(token)
+        // 正式题目提示：启动/继续答案等待与超时；指导气泡：不改变当前页/答案，也不重置超时
 ```
 
 - 审批（含 plan review）/用户提问真正需要用户输入时开始；自动允许的审批不经过这里。
 - `onInteractionStart` 只建立 interaction 原因；提示必须用 `sendRealtime` 并 await 结果。交互仍 active 时，false/throw/`output.closed` 都按 fail-closed 结束，不等到超时；重发提示同样处理。
 - 交互超时从提示发送成功（`ok == true`）后开始；提示还在发送链排队时不应提前超时。
 - 允许回答/取消与提示发送结果竞态；不额外排队/串行化，以先到的回答/取消为准，晚到结果在 active 检查处忽略。
+- 晚到提示结果不再 fail-closed；如果该提示最终 `send` 失败，§8 发送链仍会补通用失败，属于发送层行为，不改变交互结果。
 - 提示走实时输出；A/B 的关闭仍按 4.1/4.2，不因交互开始新增 close 条件。补充：A 还在工具窗口时不在 FIFO，提示可能先出现；这是自然结果，不是新规则。
 - 开始时不设置目标 A，也不改 `userInputZero`/`turnZero`；如果 flush 发送了已有目标 A，按 `targetGenerations` 清除对应原因，interaction 仍保持 0。
 - 结束条件：回答、取消、超时、fail-closed。
@@ -951,6 +969,7 @@ resetOutputState():
     interval.compactionZero = false
     interval.interactionGeneration++
     callRegistry.clear()
+    suppressedCalls.clear()
     status.mainAgent = null
     status.status = 'idle'
     status.lastStatus = undefined
@@ -966,9 +985,9 @@ resetOutputState():
 - 会话切换丢弃 claimed/pending 时，core 只发一条通用 `[发送失败] 消息未送达。`；不要求列表，不能只丢。
 - 旧 A/B 必须先标记 `closed`；旧 output timer 通过 `timerToken` 失效。不能只依赖 `clearTimeout`，否则已排队的旧 callback 可能把旧块塞进新 FIFO，或提前 flush 新会话。
 - `SendChain` 里已经入队的旧气泡不能撤回；按 FIFO 先发完，新会话输出排在其后。严格“切换前先排空发送链”属于 core 的切换流程，不在输出状态机内。
-- `agent/created`：只作诊断/seed，不自动 reset/pin。子 agent 忽略；`/resume` 候选 agent 的 created 不得抢占当前 main。core 在确认 adopt 成功后调用 `attachMainAgent(agent)`（main 存在时 reset+pin，main 为空时只 pin）。若 DSH 内部替换主 agent（例如 compact）且会话 id 不变，core 也必须在新 agent 可用后显式 `attachMainAgent`，不能依赖 created 自动 pin。
+- `agent/created`：只作诊断，不自动 reset/pin。子 agent 忽略；`/resume` 候选 agent 的 created 不得抢占当前 main。core 在确认 adopt 成功后调用 `attachMainAgent(agent)`（main 存在时 reset+pin，main 为空时只 pin）。若 DSH 内部替换主 agent（例如 compact）且会话 id 不变，core 也必须在新 agent 可用后显式 `attachMainAgent`，不能依赖 created 自动 pin。
 - 主 agent 替换优先于压缩：reset 丢弃旧 `compactionZero`/K 状态；新 agent 只处理 attach 后的 `compaction/start`。若 `/compact` 本身替换 agent，按 reset 处理，不补显示旧 K_summary。
-- pin 时必须 seed 状态：
+- pin 时必须初始化状态：
 
 ```text
 pin(agent):
@@ -978,20 +997,20 @@ pin(agent):
     status.runSeq = 0
 ```
 
-- DSH 新 agent 的初始 idle 不会发 `agent/status`；不 seed 会残留旧会话状态。
+- DSH 新 agent 的初始 idle 不会发 `agent/status`；不初始化会残留旧会话状态。
 - `agent/disposed`：只有 disposed 是当前主 agent 时才 reset/unpin；旧 agent 的 disposed 忽略；reset 后 status 为 idle。
 - `resetOutputState` 让 `interactionGeneration` 前进并使当前 interaction token/原因失效；旧交互 end 因 token 不匹配被忽略。
 - `resetOutputState` 同时清空主 agent pin；新会话由 `attachMainAgent` 重新 pin；旧 agent 的 status/session 事件不再匹配。
 - `attachMainAgent(agent)`：`mainAgent` 非空时 `resetOutputState(); pin(agent)`；`mainAgent` 为空时只 `pin(agent)`。切换时必须原子；禁止先 pin 后 reset，也禁止在目标未 adopt 时提前 pin。
-- `onUserInput` 可以在首次/`/new` 后的 attach 之前（先登记 zero/delivery）；首次会话、`/new` 下一条输入在 `ctx.agents.create` 成功后、投递前 attach（main 为空只 pin，不清 zero）。`/resume` adopt 成功后 attach（main 非空，reset+pin）。
+- `onUserInput` 与 core 的 delivery 登记可以在首次/`/new` 后的 attach 之前完成；首次会话、`/new` 下一条输入在 `ctx.agents.create` 成功后、投递前 attach（main 为空只 pin，不清 zero）。`/resume` adopt 成功后 attach（main 非空，reset+pin）。
 - 会话切换的 reset 由 `attachMainAgent` 在 main 非空时完成；失败、目标=当前、非法 `/new`、运行中 `/new` 都不调用 attach/reset。若实现先创建候选 agent，候选的 `agent/created` 不得 pin；只有 adopt 成功后 attach。
 - `/resume` 顺序：校验目标（不改输出状态）→ 目标=当前直接回执，不 reset/不中断/不取消压缩 → 需要切换时取消 idle 手动压缩（回 `[已取消] 压缩已停止。`）并等待 `compaction/end`（短超时兜底）、运行中先中断旧 turn → adopt 成功后 `flushDeliveryFailures()` → `attachMainAgent(new)` → dispose 旧会话。任一步失败保持旧 main/输出；旧 turn 已中断则回执追加 `当前回合已中断。`
-- `/new` 顺序：校验路径（失败不 reset）→ 运行中拒绝（不 reset）→ 成功时取消 idle 手动压缩（回 `[已取消] 压缩已停止。`）并等待 `compaction/end`（短超时兜底）、dispose 旧会话、`flushDeliveryFailures()`、`resetOutputState()`、标记 pending；下一条输入创建会话后 `attachMainAgent`。
+- `/new` 顺序：校验路径（失败不 reset）→ 运行中拒绝（不 reset）→ 成功时取消 idle 手动压缩（回 `[已取消] 压缩已停止。`）并等待 `compaction/end`（短超时兜底）、dispose 旧会话、`flushDeliveryFailures()`、`resetOutputState()`、标记 pending；下一条输入创建会话后 `attachMainAgent`。dispose 触发的 `agent/disposed` 自动 reset 与这里的显式 reset 可能先后发生；reset 幂等，最终状态相同。`flushDeliveryFailures()` 可能被 dispose 和 `/new` 各调用一次，第二次在 delivery 已清空后是 no-op；用户只收到一条通用失败。
 - `/resume` 的历史回放不经过输出状态机；`attachMainAgent` 后只处理 live `session/event`。
 - 新会话的第一条用户输入触发 `userInputZero`；第一个 `turn/start` 触发 `turnZero`。
 - 未 flush 的 N 随 FIFO 丢弃；已进入发送链的 N 不能撤回。
 - `resetOutputState` 不清 `output.closed`；插件退出/backend stop 时单独置 `output.closed = true`，之后发送链只记日志、不再调用 `send`。
-- 插件晚加载只 seed 当前主 agent，不重放历史；attach 前已开放的 A/B 和 call registry 不重建，这是已知限制。
+- 插件晚加载由 core 取当前非 subagent agent 并调用 `attachMainAgent`，只处理 attach 之后的 live 事件，不重放历史；attach 前已开放的 A/B 和 call registry 不重建，这是已知限制。
 
 ## 6. 异步消息 N：来源与过滤
 
@@ -1089,6 +1108,7 @@ isFailureBubble(text):
 - **块只读**：已关闭/进入 FIFO 的块不再修改；A/B 只在开放时吸收 `tool/call`/`tool/result`，晚到结果走 C。
 - **多个 B**：每个 B 有独立 blockId；result 按 `rec.owner.blockId` 回找，不能按“当前 B”或 `owner.kind == 'B'` 猜。B1/B2 同时开放时，B1 的结果只关闭 B1；关闭/FIFO 顺序等于创建顺序（依赖 result 模型顺序与单调 deadline）。
 - **A 内多个工具**：每个 `tool/call` 建一个 `ToolSegment`；result 按 `callId` 回填到对应 segment，渲染按 call 顺序输出 `call + result` 单元，不能按 result 到达顺序重排。
+- **delivery 所有权**：`delivery`/`runSeq` 归 core 输入层，`onUserInput` 只处理 interval 锚点；`onUserAnchorDiscarded` 由 core 删除 delivery 后调用，状态机不写 delivery。
 - **锚点 vs claim**：claim 只把消息从 `pendingAnchors` 移到 `claimedAnchors`；同一 id 的 `user/message` 才让消息可见。claimed-but-rejected/rewritten 的消息在该 step 的 A 或 `turn/end` 被当作丢失清除，不会永久阻塞目标 A。
 - **delivery 跨 idle**：pending 跨 idle 保留；claimed 未可见由 A 创建/turn-end/idle 的 `auditDeliveryClaims` 或 idle reset 报一次通用失败并删除，不跨 idle。reset 前 `flushDeliveryFailures` 清空。
 - **blocked 停泊**：`turn/end` 为 blocked 且仍有 pending 时发一条 `[发送失败] 消息可能未送达。`，不清理 pending；claimed 的 `消息未送达` 另发。
@@ -1102,10 +1122,11 @@ isFailureBubble(text):
 - **目标 A vs 空块**：目标 A 渲染为空时清对应原因的 `targetAId`；turn 尚未结束且用户输入原因仍有 `visibleAnchors` 时等下一 A；若已 `turn/end`（用户输入 `visibleAnchors` 已清、`turnZero.open == false`），对应原因直接结束，不跨 turn 等新 A。
 - **idle vs 工具窗口 timer**：idle 先到则取消 timer 并 drain；timer 先到则块已入 FIFO。两种都只产生一个 idle 标记。
 - **手动压缩 vs idle 标记**：K 块在 idle 状态 flush 时 footer 为 idle，但它是普通块，不构成 idle 标记、不参与 N 推断。
-- **show 过滤 vs 状态机**：`/show-*` 只影响 render；有 `callId` 记录的 call/result 仍创建/关闭块，空块在 pushComplete/close 按 trim 丢弃；孤立 result 不创建块。call 被 `/show-tools` 过滤时 result 也不可见，不能出现 only-result 气泡。
+- **show 过滤 vs 状态机**：`/show-*` 只影响 render；有 `callId` 记录的非问卷 call/result 仍创建/关闭块，空块在 pushComplete/close 按 trim 丢弃；孤立 result 不创建块。问卷工具的隐藏调用不建块、结果直接忽略；`/show-*` 不影响问卷提示。call 被 `/show-tools` 过滤时 result 也不可见，不能出现 only-result 气泡。
 - **窗口时间源**：`now` = `Date.now()`（处理时）；接受事件循环阻塞带来的 0.x 秒偏差，不做事件时间换算。
 - **interval timer vs 原因变化**：interaction 开始/结束、`/output-interval` 先取消 timer，再按新的生效值 flush 或重启 timer；`timerToken` 失效已排队的旧 callback。
 - **不要 `await` 后再入队**：所有 close/render/push/flush 在同一同步回调里完成。
+- **非吸收 call 与 A/B 共存**：`tool/call` 不能吸收进 A 时，先关闭仍开放的 A，再创建 B；正常只有窗口过期会走到（step/turn 切换由 `step/start`/`turn/start` 先 drain A）；若 now < deadline 却因 turn/step 不同落 else，记录 warning。A/B 不应并存。
 - **B 异常开放**：idle 时 running flush + D + warning；不能拿 idle footer。若 B 都被 `/show-*` 过滤为空且没有其它可见块，drain 后 FIFO 为空，只发 D；否则仍 running 刷出可见块 + D。`step/start` 时仍有开放 B 也告警，按创建顺序关闭；生效 0 的边界 flush 用 running footer，生效 >0 时按 timer/idle。`turn/start` 时同样告警，但 `turn/start` 的激活 flush 以 running footer（5.5）。
 - **指标时点**：FifoItem 在关闭/创建时快照指标；flush 取最后一块 tps/ttft + 当前 ctx/status，不读更晚 step。
 - **首次创建 vs onUserInput**：首个主 agent 创建后调用 `attachMainAgent`；此时 `mainAgent` 为空，只 pin 不 reset，保留 `onUserInput` 刚激活的 `userInputZero`。
@@ -1113,9 +1134,10 @@ isFailureBubble(text):
 - **目标定义**：用户输入目标 A 必须晚于所有等待输入的可见锚点；`turnZero` 目标必须晚于本 turn 的 `turn/start`。激活 flush 只推进 generation、永不恢复原因；目标 A 只清除匹配 generation 的原因。
 - **每个 turn 的首条 A**：生效 0 下立即 flush；只结束 `turnZero`；是否同时结束 `userInputZero` 看它是否晚于所有可见锚点。
 - **CallRecord 与孤立 result**：CallRecord 只存 `callId/name/argsRaw/owner`，不存坐标，创建时 owner 已绑定；孤立 result（含 recovery 合成结果）不产生气泡，也不影响 A 的窗口/目标。
+- **问卷工具**：`ask_user_question` 的 call/result 不产生 A 工具段/B/C，不参与目标 A、工具窗口、`hadB`/`warnIfOpenB`；`/show-tools`/`/show-tools-result` 不影响问卷提示；问卷提示和指导气泡走实时旁路。
 - **interaction token / idle 标记**：interaction 用 token 标识，reset/idle 后旧 end 忽略、重复 end 幂等；idle 标记只来自 idle flush 或 D，手动压缩 K 的 idle footer 不是。
 - **output.closed**：置 true 后不再 `send`、队列丢弃；失败气泡固定文案、自身失败不递归。
-- **thinkingMs**：同一 message 只显示一块；按 dsh-tui 口径累计活跃区间；只用 `assistant/message` 的 `data.stream` 重建；算不出省略。
+- **thinkingMs**：同一 message 只显示一块；按 dsh-tui 累计活跃区间口径；用 `assistant/message` 的 `data.stream` 重建（接受与 wall clock 的少量偏差）；算不出省略。
 - **主 agent 替换 vs 压缩**：reset 丢弃旧 compaction 状态，不补旧 K_summary；新压缩必须重新 start。
 
 ## 10. 验证
@@ -1128,23 +1150,26 @@ isFailureBubble(text):
 - **输入丢失与结束**：可见前丢弃只清该输入；部分丢失不结束仍有可见输入的等待；claim 后 reject/rewrite 或无 `user/message` 在 A/turn-end 清理；无关 discarded 不清原因；目标 A 为空时同 turn 等下一 A，turn-end 后变空则结束。
 - **用户输入 vs `turnZero`**：用户输入失败只结束 `userInputZero`，`turnZero` 仍等本 turn 首条 A；两者可命同一个 A；一个原因结束不启动 timer。
 - **turn 边界**：`turn/start` 激活 flush 发出上一 turn 的 A，可结束 `userInputZero` 但不消耗本 turn 的 `turnZero` 目标；`turn/end` 时目标 A 已产生未发送不提前结束，之后变空（`open=false`）才结束；多 turn 运行中上一 turn 输出及时发出；`step/start` 在生效 >0 时确保 FIFO timer；边界 drain 多块合并为一次 flush、一个 footer。
-- **idle**：强制清全部原因/锚点/目标；FIFO 非空折 idle footer 不发 D，空则 D；异常开放 B 用 running footer + D；timer 与 idle 先后只产生一个 idle 标记；维护压缩不触发 idle 恢复。
+- **idle**：强制清全部原因/锚点/目标；FIFO 非空折 idle footer 不发 D，空则 D；异常开放 B 用 running footer + D；timer 与 idle 先后只产生一个 idle 标记；idle 手动压缩不触发 idle 恢复（running 中的压缩仍由 `running → idle` 收尾）。
 - **`/output-interval`**：只改配置，不清原因/锚点/目标；0 时 flush 但不强制关闭窗口 A/B；恢复后使用新配置值。
 - **interaction**：开始 flush 并进入 0，结束只清 interaction；与目标 A 交错时继续 0 到目标 A；旧 token 的 end 被忽略，重复 end 幂等。
 - **N**：`step/start` 后入 FIFO，排在更早 A/B 之后；>0 时可在 idle 聚合气泡 footer 上方、不发 D；已 flush 的在 idle 标记前，唤醒型在 idle 标记后；N 在下一个 idle 气泡 M2 里时对 M2 是之前、对上一个 M1 是之后；不恢复原因/不消耗目标；切换时未 flush 丢弃；20 行截断与 `/show-subagent-result` off 生效。
 - **错误**：同一个 turn 先到先发，`agent/error` 无 `turn/end` 也已发送；两个 `agent/error` 或多个来源只发一条。
-- **reset/切换**：`/new` 在 idle 时 reset 后回复无 footer、下一次 footer 用当前 status/`--` 指标、pin seed；`/new` 运行中/非法路径不 reset；`/resume` 校验并在 adopt 成功后 `attachMainAgent`（main 非空，reset+pin），目标=当前/失败不 reset；旧 timer/token/interaction 不污染新会话；晚加载只 seed 不重放。
+- **reset/切换**：`/new` 在 idle 时 reset 后回复无 footer、下一次 footer 用当前 status/`--` 指标、pin 初始化；`/new` 运行中/非法路径不 reset；`/resume` 校验并在 adopt 成功后 `attachMainAgent`（main 非空，reset+pin），目标=当前/失败不 reset；旧 timer/token/interaction 不污染新会话；晚加载 attach 后只处理 live、不重放。
+- **late attach**：插件启动/晚加载从 `ctx.agents.list()` 取现有非 subagent agent 并显式 `attachMainAgent`；只处理 attach 后 live 事件，不重建已有 A/B/callRegistry；`agent/created` 不自动 pin。
 - **压缩**：start 进入 0、K_start；summary 只在 on 且 render 非空时显示，不结束 0；active end 才恢复；无 active 的 end 忽略且不动 timer；idle 手动压缩 K 带 idle footer 但不是 idle 标记、不发 D；`/esc` 取消由 end 收尾；缺失 end 由 turn-start/reset 兜底（running 中的压缩还有 running→idle）；晚加载 summary 不建立原因；主 agent 替换丢弃旧压缩状态。
 - **发送链与指标**：慢 send 不改变入队顺序；失败气泡插队首且自身失败不递归；`output.closed` 后不再 send；一次 flush 只入队一条逻辑消息，失败补偿气泡是发送链的独立发送、不计入该 flush；footer 只用最后一块 tps/ttft + 当前 ctx/status，D/实时输出/状态提示无 footer。
 - **thinkingMs**：reasoning 始终一块；累计活跃区间；整数秒，缺记录/算不出省略。
 - **状态显示（集成）**：idle 标记之后到下一 run 前没有旧 run 的 running footer；唤醒型 N 立即带 running footer；正常路径下 A running → B 普通消息无插话成功 → C idle 时，C 之后必须出现新 run 的状态气泡（error/abort 停泊不保证）；`[插话]` 成功只出现在当前 run 的 idle 之前。
 - **steer 成功**：同一 run claim（含后续 turn）在 idle 前发 `[插话]`；新 run claim 不发；claim 后未可见按丢失发一条通用失败；同步 `steer` 拒绝发未送入；discarded 发通用失败；reset/agent 替换后旧登记不补发；成功气泡自身 send 失败不递归。
+- **delivery 台账**：core 在调用 `onUserInput` 的 pre-delivery 步骤登记；claim 只标记 `claimed`，visible/discard/reset 删除；`onUserAnchorDiscarded` 由 core 删除 delivery 后调用，状态机只清 anchors；无 delivery 的 claim 静默忽略。
 - **投递异常最小闭环**：steer/followup 跨 idle 后 claim 再 pre-step reject，A/turn-end/idle 的 `auditDeliveryClaims` 必须发一条通用失败；`/esc`/`/resume` 多条排队只发一条；已可见输入不报未送达。
 - **blocked 停泊**：`turn/end` 为 blocked 且仍有 pending 时，发一条 `[发送失败] 消息可能未送达。`；不清理 pending；claimed 的 `消息未送达` 另发。
 - **交互提示失败**：交互仍 active 且提示 `sendRealtime` false/throw/closed → 立即 `onInteractionEnd` + fail-closed，只一条通用失败，不等超时；重发提示同样。
 - **会话切换**：`/resume` 目标=当前或恢复失败不 reset；候选 `agent/created` 不抢占；`/new` 运行中/非法路径不 reset；切换成功才 `attachMainAgent`。
 - **压缩中切换**：`/new`、`/resume` 在 idle 手动压缩中先取消（`[已取消]`），等 `compaction/end` 或短超时后继续；目标=当前不取消。
-- **配置/指标**：`toolSettleDelayMs` 同时控制 A/B；tps 按 step；C 有 metrics；footer 与正文恰好一个换行。
+- **配置/指标**：`toolSettleDelayMs` 同时控制 A/B；tps 按 step；A 结算更新 `latest`，C/E/N/K 取 `latestSnapshot()`；footer 与正文恰好一个换行。
+- **问卷**：`ask_user_question` 的 call/result 不生成 A 工具段/B/C；只有问卷调用的 A 按空块丢弃；问卷提示/指导气泡不进入 FIFO、不受 `/show-*` 影响；无效输入不改变当前页，只发指导气泡。
 
 ## 11. 相关文档
 

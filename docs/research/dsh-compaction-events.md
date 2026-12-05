@@ -65,6 +65,7 @@ compaction/end            // 仅日志，释放锁
 
 - `dsh-compaction/src/index.ts:142-151`：显式压缩会“synchronously start an idle task”，随后 append 一条独立的 `compaction/start`。
 - `dsh-agent/src/runtime-types.ts:224-232`：`runMaintenance()` 在 true idle 阶段运行非 turn 维护任务；public status 保持 `idle`，不产生 `running → idle`。
+- `dsh-agent-loop/src/agent.ts:204-225`：`runMaintenance()` 把 phase 设为 `maintenance`；`get status`（`:158-168`）把 maintenance 映射为 `idle`。`:226-252` 的 `wakeDriver()` 在 maintenance 期间不启动 driver，只把 `wakeRequested` 锁存；maintenance 结束后才重新 `wakeDriver()`，因此此时 `followup/steer` 写入 inbox 后，`running`/`turn/start` 要等压缩结束。
 - 因此手动 `/compact` 的 `compaction/start.turn` 可以是 `null`，状态机不能依赖 `turn/start`/`turn/end` 来结束它。
 
 ### 2.4 自动压缩时机
@@ -112,6 +113,7 @@ payload 见 `dsh-agent/src/runtime-types.ts:329,337`：
 | 手动压缩 idle task | `dsh-compaction/src/index.ts:142-151` |
 | 自动压缩钩子（pre-step/request/request-error） | `dsh-compaction-basic/src/index.ts:151-250` |
 | `runMaintenance` 保持 idle | `dsh-agent/src/runtime-types.ts:224-232` |
+| maintenance 期间锁存唤醒 | `dsh-agent-loop/src/agent.ts:204-225,226-252`；状态映射 `:158-168` |
 | claim 后 reject/rewrite 无 discarded | `dsh-agent/src/runtime-types.ts:320-333`；`dsh-agent-loop/src/agent.ts:349-357` |
 | `compact-checkpoint` source | `dsh-compaction/src/checkpoint.ts:30-50` |
 | `compact-checkpoint` 构造 | `dsh-compaction-basic/src/region.ts:412` |
