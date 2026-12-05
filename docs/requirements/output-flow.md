@@ -26,7 +26,7 @@ DSH 事件是需求语言的一部分，两份依据文档中出现的事件、�
 - 生效 interval = 0：每个完整块立即 flush，等价于单元素 FIFO。
 - 生效 interval > 0：FIFO 非空时启动一次性定时器，到点把当前 FIFO 合并成一个气泡发送。
 - 合并按 FIFO 顺序，块之间用空行分隔；空块不入队。
-- 一次 flush 只调用一次 `imi_backend_send()`；backend 负责物理分段，footer 放在最后一条物理气泡。
+- 一次 flush 只调用一次 `imi_backend_send()`；footer 在 flush 时生成。
 - 实时命令、审批/问答提示、错误文本不进入 FIFO，直接进发送链，**不带 footer**。
 - 状态提示、`[压缩摘要]`、`[发送失败]` 也不进入 FIFO，直接进发送链，不带 footer（见 3.6）。
 - A/B/C/E/N 的 footer 状态在 flush 时确定；不修改已经入队的文本。
@@ -278,10 +278,9 @@ DSH 事件是需求语言的一部分，两份依据文档中出现的事件、�
   - `/esc` 确认、审批/问卷之外的状态提示；
   - `[压缩摘要]` + 摘要全文（`/show-compact` 为 on 时；默认 off）；
   - `[发送失败] 消息未送达。`。
-- 压缩摘要全文由宿主提供；过长由 backend 分段，不做二次摘要；`/compact` 回执不受 `/show-compact` 影响。
+- 压缩摘要全文由宿主提供，不做二次摘要；`/compact` 回执不受 `/show-compact` 影响。
 - 这些提示的具体触发与文案见 [输入、插话与 `/esc`](input-turn-control.md)、[审批与问卷](interactions.md)、[命令与配置](commands-and-config.md)、[状态与底栏](status-footer.md)。
 - 发送失败：核心记日志并直接进入发送链发 `[发送失败] 消息未送达。`；不带 footer；可能排在之后已发出的输出后面；自身失败只记日志，不递归、不重试、不重放。
-- 长文本由 backend 拆成多条物理气泡；footer 放在最后一条物理气泡。
 - 审批/问卷提示发送失败：核心按 fail-closed 结束，不等超时。
 - 状态提示不改变临时零间隔原因，也不消耗目标 A。
 
@@ -378,7 +377,7 @@ N 是核心 turn 文法之外的异步通知，但在输出流水线里是**普�
 2. N 在 `user/message` 回调里同步 `pushComplete`；不得 `await` 后再入队。
 3. `running → idle` 必须在发 D 之前同步 drain + flush FIFO；N 在 idle 气泡里时 footer 追加在 N 之后。
 4. 所有输出（A/B/C/E、N、D、实时命令/错误、状态提示/压缩摘要）走同一个单消费者发送链；N/D 不绕过、不并发。
-5. backend 必须按 `send` 调用顺序发送；一次 `send` 拆成多条物理气泡时也必须保序。
+5. backend 必须按 `send` 调用顺序发送。
 6. `agent/status` / `session/event` 监听保持同步；`agent/status` 使用 `{ prepend: true }`，避免其他 listener 在 idle 回调里重入唤醒，导致 idle 标记晚入队。
 7. 只处理当前活动会话和主 agent；`/new`、`/resume`、agent 替换时必须清理旧会话的定时器、开放块、临时零间隔、目标 A/锚点、审批/问答原因、待 flush 内容和状态/指标，不能把旧会话气泡混进新会话顺序。
 8. N 的 footer 状态在 flush 时确定；N 在 idle 气泡 footer 上方不改变“N 生成时 running”的事实。

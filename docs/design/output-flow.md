@@ -817,7 +817,7 @@ on async user/message:
   - `/esc` 确认、审批/问卷之外的状态提示；
   - `[压缩摘要]` + 摘要全文（`/show-compact` 为 on 时；默认 off）；
   - `[发送失败] 消息未送达。`。
-- `[压缩摘要]` 全文由宿主提供，过长由 backend 分段，不做二次摘要；`/compact` 回执不受 `/show-compact` 影响。
+- `[压缩摘要]` 全文由宿主提供，不做二次摘要；`/compact` 回执不受 `/show-compact` 影响。
 - 错误文本每个失败只显示一次。实现：
 
 ```text
@@ -979,7 +979,6 @@ isFailureBubble(text):
 28. `visibleAnchors` 非空表示仍有已可见输入在等目标 A；任何丢失清理都不能把这类用户输入原因结束。
 29. `turn/end` 时若 `turnZero` 已产生未发送目标，标记 `open = false`；该目标之后变空时 `turnZero` 结束，不跨 turn 等新 A。
 30. `output.closed = true` 后发送链不再调用 `send`，剩余队列丢弃；失败气泡固定为 `[发送失败] 消息未送达。`，自身失败不递归。
-31. 长文本由 backend 分条；footer 由核心渲染在逻辑消息末尾，backend 放在最后一条物理气泡。
 
 ## 11. 验证
 
@@ -1031,7 +1030,7 @@ isFailureBubble(text):
 - `agent/error` 使用 payload 的 turn/step 去重；同一 turn/step 只发一条；没有 turn/end 时在 turn/start/idle 兜底。
 - N 最多 20 行；`/show-subagent-result` off 时 `subagent-settled` 不显示；N 作为普通 FIFO 完整块参与 idle 聚合。
 - `output.closed = true` 后 `send` 不再被调用；失败气泡自身失败不递归。
-- 长文本只调用一次 `send`，backend 分条；footer 在最后一条物理气泡。
+- 一次 flush 只调用一次 `send`；footer 在 flush 时生成。
 - `step/start`/`turn/start` 有异常开放 B：warning、按创建顺序关闭、running footer、不发 D。
 
 ## 12. 相关文档
