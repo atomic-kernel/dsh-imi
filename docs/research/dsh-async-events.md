@@ -1,7 +1,7 @@
 # DSH 异步消息：job、subagent 与 inbox
 
 > 适用范围：本机 `@deepseek-ai/dsh@0.2.2-rc.5`，标准 `dsh-base` / `dsh-agent-loop` / `dsh-jobs` / `dsh-tool-jobs`。
-> 本文只记录 DSH 行为事实；dsh-imi 的取舍写在 `docs/design/output-flow.md`。
+> 本文只记录 DSH 行为事实；dsh-imi 的取舍写在 `docs/design/output-flow.md` 和 `docs/requirements/status-flow.md`。
 > 核心 turn/step/tool 文法见 [事件序列](dsh-agent-event-sequence.md)；本文只讨论核心文法之外的异步 job/subagent/inbox 投递，以及这些投递在 step 内落成 `user/message` 的位置。
 
 ## 1. 结论

@@ -1,9 +1,10 @@
 # 完整块与输出顺序
 
-> 本文定义完整块、flush、临时零间隔与输出顺序；footer 格式/指标见 [状态与底栏](status-footer.md)，工具/异步/压缩的渲染文本见 [工具与渲染](tools-and-rendering.md)，命令语法/默认值见 [命令与配置](commands-and-config.md)。
+> 本文定义完整块、OutputFifo、flush、临时零间隔与实时旁路；footer 格式/指标见 [状态与底栏](status-footer.md)，工具/异步/压缩的渲染文本见 [工具与渲染](tools-and-rendering.md)，命令语法/默认值见 [命令与配置](commands-and-config.md)。
+> 状态（running/idle）转变、idle 标记与 N/idle 顺序见 [状态显示与转变时序](status-flow.md)；本文只在 idle 边界引用，不展开 idle 细节。
 > 事件顺序依据见 [DSH 单 Agent 事件序列](../research/dsh-agent-event-sequence.md)；异步消息依据见 [DSH 异步消息](../research/dsh-async-events.md)；压缩、inbox 与错误事件依据见 [DSH 压缩、inbox 与错误事件](../research/dsh-compaction-events.md)。
 >
-编写原则：
+> 编写原则：
 
 DSH 事件是需求语言的一部分，研究文档中出现的事件、概念、接口可以直接使用，这是为了更简单、方便、清晰地描述需求。
 但是，需求文档不是设计文档，应尽可能抽象，对于不在研究文档中的事件，需要谨慎评估其是否一定要在本文档中呈现：1. 能否抽象表述（详细的写到设计文档中） 2. 相关事件是否稳定（不易随版本变化而失效）。
@@ -13,22 +14,40 @@ DSH 事件是需求语言的一部分，研究文档中出现的事件、概念�
 ## 1. 输出总览
 
 ```text
-完整块 -> OutputFifo -> flush -> 一个 footer -> imi_backend_send()
+完整块：A / B / C / E / N / K_start / K_summary
+        │ 入 FIFO 时不带 footer
+        ▼
+   OutputFifo
+        │ flush：生效 0 立即 / 生效 >0 定时 / idle 特殊（见 status-flow.md）
+        ▼
+   一个气泡 = 按 FIFO 顺序合并的块 + 一个 footer
+        │
+        ▼
+   发送链（单消费者；调用顺序 = 气泡顺序）
+        │
+        ▼
+   imi_backend_send() → backend 输出区/分段/重试
+
+实时旁路：命令、审批/问卷提示、错误、状态提示、发送失败
+        └──────────────────────────────→ 直接进发送链（无 footer）
+
+D 与 idle 标记：见 status-flow.md
 ```
 
-- A/B/C/E/N 以及压缩开始块 K_start、压缩摘要块 K_summary 都是完整块；进入 FIFO 时**不带 footer**。
+- A/B/C/E/N/K_start/K_summary 都是完整块；进入 FIFO 时**不带 footer**。
 - 一次 flush 只生成一个 footer：A/B/C/E/N/K_start/K_summary 的指标 footer 在 flush 时确定。
-- D 是状态气泡，不带 footer，不进入 FIFO。
-- flush 只有三种类型：生效 0 的立即 flush；生效 >0 的 interval timer；idle 的特殊 flush。其他事件不定义新的 flush 类型：它们只改变原因/FIFO，或作为实时输出绕过 FIFO。
+- D 是状态气泡，不带 footer，不进入 FIFO；D 与 idle 标记见 [状态显示与转变时序](status-flow.md)。
+- flush 只有三种类型：生效 0 的立即 flush；生效 >0 的 interval timer；idle 的特殊 flush。其他事件不定义新的 flush 类型：它们只改变原因/FIFO，或作为实时输出绕过 FIFO。idle 特殊 flush 的细节见 status-flow.md。
 - `outputIntervalSec` 是 `/output-interval` 设置的配置值；`effectiveOutputIntervalSec` 是实际生效值：临时零间隔期间为 0，否则等于配置值。
-- 生效 interval = 0：每个完整块关闭后立即 flush，正常等价于单元素 FIFO；边界一次关闭多个块时合并为一次 flush（一个气泡、一个 footer），见 3.3/3.4。
+- 生效 interval = 0：每个完整块关闭后立即 flush，正常等价于单元素 FIFO；边界一次关闭多个块时合并为一次 flush（一个气泡、一个 footer），见 3.2.2.3 与 status-flow.md。
 - 生效 interval > 0：FIFO 非空时启动一次性定时器，到点把当前 FIFO 合并成一个气泡发送。
 - 合并按 FIFO 顺序，块之间用空行分隔；空块不入队。
 - 一次 flush 只调用一次 `imi_backend_send()`；footer 在 flush 时生成。
 - 实时命令、审批/问答提示、错误文本不进入 FIFO，直接进发送链，**不带 footer**。
-- 状态提示、`[发送失败]` 也不进入 FIFO，直接进发送链，不带 footer（见 3.5）。
+- 状态提示、`[发送失败]` 也不进入 FIFO，直接进发送链，不带 footer（见 3.3）。
 - A/B/C/E/N/K_start/K_summary 的 footer 状态在 flush 时确定；不修改已经入队的文本。
-- 聚合气泡的 footer 在 flush 时生成一次；tps/ttft/ctx 取值见 [状态与底栏](status-footer.md) §7，footer 状态取值见 §3。
+- 聚合气泡的 footer 在 flush 时生成一次；tps/ttft/ctx 取值见 [状态与底栏](status-footer.md) §7，footer 状态取值见 [状态与底栏](status-footer.md) §3。
+- 完整块的生成/关闭顺序就是 FIFO 顺序、flush 顺序和发送链顺序；临时零间隔只改变 flush 时机，不改变这个顺序。D、N 与 idle 标记的跨源顺序见 status-flow.md。
 
 ## 2. 完整块
 
@@ -46,7 +65,7 @@ DSH 事件是需求语言的一部分，研究文档中出现的事件、概念�
 - 窗口内到达的、同一 turn/step 的 `tool/call` 及其 `tool/result` 追加到 A。
 - 没有 `tool/call` 的恢复合成结果按孤立 result 处理（见 2.3）。
 - A 在以下任一情况关闭：
-  - `running → idle`
+  - `running → idle`（idle 关闭后的 flush/D 处理见 status-flow.md）
   - 下一个 `step/start`
   - 下一个 `turn/start`
   - 0.5s 超时
@@ -94,7 +113,7 @@ DSH 事件是需求语言的一部分，研究文档中出现的事件、概念�
   `K_summary` 入 FIFO；插件晚加载错过 start 的边界只显示 attach 之后到达的摘要，不补 K_start，也不建立压缩零间隔。
 - 压缩期间临时零间隔生效（见 3.2.2.5）。
 - `compaction/prune` 是 log-only 事务，不产生 K 块，也不进入压缩期间临时零间隔。
-- 手动 `/compact` 可以在 idle 运行（`compaction/start.turn = null`）；此时 K_start/K_summary 仍按普通完整块 flush，footer 取当时 status（通常 `idle`），但**不构成 idle 标记**、不触发 D。
+- 手动 `/compact` 可以在 idle 运行（`compaction/start.turn = null`）；此时 K_start/K_summary 仍按普通完整块 flush，footer 取当时 status（通常 `idle`）；idle 标记判定见 status-flow.md。
 
 ## 3. OutputFifo 与 flush
 
@@ -102,8 +121,9 @@ DSH 事件是需求语言的一部分，研究文档中出现的事件、概念�
 
 - `effectiveOutputIntervalSec > 0` 时，FIFO 第一次非空启动一次性定时器。
 - 到点 flush 当前 FIFO；如果之后又有新块，重新启动定时器。
-- 普通 interval flush 的 footer 取 flush 时当前 status；正常运行时为 `running`（idle 的特殊 flush 见 3.4）。
-- `effectiveOutputIntervalSec = 0` 时没有 interval 定时器，每个完整块关闭后立即 flush；边界事件一次关闭多个块时合并为一次 flush（见 3.3/3.4）。
+- 普通 interval flush 的 footer 取 flush 时当前 status；正常运行时为 `running`（idle 的特殊 flush 见 status-flow.md）。
+- `effectiveOutputIntervalSec = 0` 时没有 interval 定时器，每个完整块关闭后立即 flush；边界事件一次关闭多个块时合并为一次 flush（`turn/start` 见 3.2.2.3，idle 见 status-flow.md）。
+- `step/start` 边界：生效 interval >0 时只关闭 A/B 入 FIFO，允许一个 turn 内跨 step 聚合；生效 interval =0（配置为 0 或临时零间隔）时边界块立即 flush。
 
 ### 3.2 `/output-interval`、用户消息与临时零间隔
 
@@ -122,14 +142,14 @@ DSH 事件是需求语言的一部分，研究文档中出现的事件、概念�
 - 配置或原因变化导致生效值变化：
   - 变为 0：取消旧 timer，flush 当前 FIFO；
   - 变为 > 0：取消旧 timer；不立即 flush；FIFO 非空时按新值启动一次性 timer。
-- idle 的特殊 flush、D 和实时输出不走本节，分别见 3.4、3.5。
+- idle 的特殊 flush、D 和实时输出不走本节，分别见 status-flow.md、3.3。
 
 #### 3.2.1 `/output-interval`
 
 - `/output-interval <sec>` 只修改配置值 `outputIntervalSec`；**不清除**临时零间隔。
 - 设置后按上面的**生效 interval 统一行为**处理 FIFO。
 - 临时零间隔结束后使用修改后的配置值；`/output-interval` 本身不改变临时零间隔的恢复条件。
-- 命令本身走实时输出，不进入 FIFO；它是实时命令里会按生效 interval 处理 FIFO 的例外（见 3.5）。
+- 命令本身走实时输出，不进入 FIFO；它是实时命令里会按生效 interval 处理 FIFO 的例外（见 3.3）。
 - 实时命令不触发用户输入原因；审批/问答回答不触发用户输入原因，按 3.2.2.4 处理。
 - `/output-interval` 的命令回复在 FIFO 处理之后入队；如果设置导致当前 FIFO 被立即 flush，回复会排在这些已 flush 正文之后。
 - 只影响当前窗口，不持久化。
@@ -171,16 +191,16 @@ DSH 事件是需求语言的一部分，研究文档中出现的事件、概念�
 
 - 目标 A 实际发送后；
 - 输入在可见前失败、被撤回或投递失败：移除；如果已无等待中的用户输入和待发送目标，本原因立即结束，**不能残留到下一次 A**；
-- 输入已 claim，但在本 turn 应当消费它的 A 之前仍未可见（被拒绝/重写），或到 `turn/end` 仍未可见（可能没有单独的移除通知）：按丢失移除；已可见但本 turn 已不可能再产生目标 A 的输入同样移除；
+- 输入已 claim，但在本 turn 应当消费它的 A 之前仍未可见（被拒绝/重写），或到 `turn/end` 仍未可见（可能没有单独的移除通知）：按丢失移除；已可见但本 turn 已不可能再产生目标 A 的输入同样移除。未送达提示见 [输入、插话与 `/esc`](input-turn-control.md)。
 - `turn/end` 时，如果目标 A 已产生但尚未发送，或仍有**未 claim** 的输入（保留到后续 turn），本原因**不结束**；`turn/end` 后不再为已可见输入选新目标，只等已产生的目标 A 发送/变空。否则按上面的丢失规则移除并结算，移除后已无等待输入和目标 A 时本原因结束；
-- `running → idle`、`/new`/`/resume` 或 reset 时强制结束。
+- `running → idle`、`/new`/`/resume` 或 reset 时强制结束（idle 见 status-flow.md）。
 
 ##### 3.2.2.3 `turn/start` 原因
 
 生效：
 
-- 每个 `turn/start` 生效，并替换本原因的目标。
-- 本次 `turn/start` 后产生的第一条实际发送的非空 A 是目标；目标 A 为空时，同一 turn 内等下一 A。上一个 turn 产生但尚未发送的 A 会在 `turn/start` 的激活 flush 中发出，不消耗本次 turn 的目标。
+- 每个 `turn/start` 生效，并替换本原因的目标。激活时按统一 0 行为 flush 当前 FIFO；这次激活 flush 不恢复临时零间隔（原因仍 active）。
+- 本次 `turn/start` 后产生的第一条实际发送的非空 A 是目标；目标 A 为空时，同一 turn 内等下一 A。上一个 turn 产生但尚未发送的 A 会在 `turn/start` 的激活 flush 中发出，不消耗本次 turn 的目标；它仍按自身 `targetGenerations` 清除用户输入原因（如果命中）。
 
 结束条件：
 
@@ -202,7 +222,7 @@ DSH 事件是需求语言的一部分，研究文档中出现的事件、概念�
   - 回答本身不触发 3.2.2.2 的用户输入原因。
 - 交互结束的 flush 如果同时发送了目标 A，按目标 A 规则清除对应原因并再次重算生效值；后续输出使用最终值。
 - 临时零间隔原因可以叠加：原因集合非空时 `effectiveOutputIntervalSec` 为 0；交互结束只清除交互原因，原因集合仍非空时继续保持 0。
-- `running → idle` 时强制恢复会清除交互原因。
+- `running → idle` 时强制恢复会清除交互原因（见 status-flow.md）。
 
 验收至少覆盖：
 
@@ -219,7 +239,7 @@ DSH 事件是需求语言的一部分，研究文档中出现的事件、概念�
 - 结束：当前有进行中的压缩时，`compaction/end` 即结束本原因并重算生效值；正常完成、idle 手动压缩取消和压缩失败都以 `compaction/end` 收尾。运行中中断由 `running → idle`/reset 强制结束。没有进行中压缩的迟到 `compaction/end` 忽略，不改变生效 interval，也不影响已在等待的 flush。
 - 压缩摘要只产生 K_summary，不结束本原因；K_summary 在生效 0 下立即发送，interval 继续保持 0 到 `compaction/end`。
 - 压缩期间临时零间隔不设置目标 A。
-- 手动 `/compact` 可以在 idle 运行：没有 turn 目标，K_start/K_summary 仍按普通完整块 flush；footer 取当时 status（通常 `idle`），但**不构成 idle 标记**、不触发 D。
+- 手动 `/compact` 可以在 idle 运行：没有 turn 目标，K_start/K_summary 仍按普通完整块 flush；footer 取当时 status（通常 `idle`）；idle 标记判定见 status-flow.md。
 - idle 手动压缩可被 `/esc` 取消；取消和失败一样以 `compaction/end` 收尾。
 - K_start/K_summary 可能先于仍在 0.5s 窗口里的 A/B 出现；`compaction/start` 不强制关闭窗口，这是 0.5s 窗口 + 生效 0 的自然结果。
 - 压缩异常停止（缺失 `compaction/end`、被中断或进程退出）时，压缩期间的临时零间隔不得残留到后续 turn；具体恢复点（`turn/start`、`running → idle`、reset 等）见设计。idle 手动压缩没有 `running → idle`，仍需 `turn/start`/reset 兜底。
@@ -230,7 +250,7 @@ DSH 事件是需求语言的一部分，研究文档中出现的事件、概念�
 - `/show-compact off` 或摘要为空时没有 K_summary，但 `compaction/end` 后仍恢复。
 - 摘要未到、只有失败的 `compaction/end` 时也恢复。
 - 与其它原因叠加时只清除压缩期间临时零间隔。
-- 手动 `/compact` 在 idle：K_start/K_summary 带 idle footer 但不是 idle 标记、不发 D；`/esc` 取消后由 `compaction/end` 恢复；缺失 `compaction/end` 时由 `turn/start`/reset 兜底，不把 0 带进后续 turn。
+- 手动 `/compact` 在 idle：K 块按普通块 flush；idle 标记见 status-flow.md；`/esc` 取消后由 `compaction/end` 恢复；缺失 `compaction/end` 时由 `turn/start`/reset 兜底，不把 0 带进后续 turn。
 - 没有进行中压缩时，迟到的 `compaction/end` 不改变生效 interval，也不影响已在等待的 flush。
 
 ##### 3.2.2.6 原因重叠与恢复
@@ -238,10 +258,10 @@ DSH 事件是需求语言的一部分，研究文档中出现的事件、概念�
 - 同一个 A 可以同时结束多个原因；只满足其中一个时，只结束该原因。
 - 原因清除发生在目标 A 所在 flush 入发送链之后；清除一个原因后原因集合仍非空，继续保持 0。
 - 目标 A 所在 flush 已清空 FIFO，因此清除原因后不启动 interval 定时器；恢复配置值不改变已经入队的气泡。
-- N、K_start/K_summary、D、实时命令/错误、命令回复、FIFO 中已有的 A 发送，都不恢复临时零间隔。
+- N、K_start/K_summary、idle 标记（D 或 idle footer）、实时命令/错误、命令回复、FIFO 中已有的 A 发送，都不恢复临时零间隔。
 - 配置值本来就是 0 时，临时零间隔没有额外效果；仍按目标规则清理原因。
 - `/output-interval` 只改配置值，不清除任何原因、锚点或目标；设置后按当前生效 interval 处理 FIFO。
-- `running → idle` 时强制清除所有原因、待处理输入和待发送目标，恢复 `effectiveOutputIntervalSec = outputIntervalSec`；idle flush 仍按 3.4 执行。
+- `running → idle` 时强制清除所有原因、待处理输入和待发送目标，恢复 `effectiveOutputIntervalSec = outputIntervalSec`；见 status-flow.md。
 - `/new`、`/resume` 或主 agent 替换时清除所有原因、锚点和目标；旧会话未 flush 的完整块和状态丢弃，已进入发送链的气泡先发完，新会话不继承旧状态。
 
 ##### 3.2.2.7 验收至少覆盖
@@ -252,40 +272,12 @@ DSH 事件是需求语言的一部分，研究文档中出现的事件、概念�
 - 目标 A 为空：同 turn 内继续等下一 A；`turn/end` 后目标才变空时原因结束（仍有未 claim 输入除外）。
 - 用户输入与 `turn/start` 原因叠加：一个 A 可同时结束两者；用户输入失败时 `turn/start` 原因继续等首条 A，原因集合为空才恢复。
 - `turn/start` 激活 flush 发出上一 turn 未发送的 A：不消耗本 turn 的目标；本 turn 仍等自己的首条 A。
-- idle 强制恢复，即使目标 A 尚未发送。
 - `/output-interval` 只改配置、不清除原因/锚点/目标；0 模式不强制关闭窗口中的 A/B。
+- idle 强制恢复、idle 标记与用户消息/异步唤醒的验收见 [状态显示与转变时序](status-flow.md) §7。
 
-### 3.3 `turn/start`
+### 3.3 实时旁路：命令、错误、状态提示、发送失败
 
-- 每个主 agent 的 `turn/start` 触发 3.2.2 的 **`turn/start` 原因**，不是用户输入原因：
-  - `turn/start` 原因进入 active；按统一 0 行为 flush 当前 FIFO。此时 status 已是 `running`，所以 footer 为 `running`；这次激活 flush 不恢复临时零间隔；
-  - 本次 `turn/start` 之后的第一条可发送 A 是该原因的目标；它发送后清除 `turn/start` 原因，原因集合为空时恢复配置值；
-  - 上一 turn 已产生但尚未发送的 A 在激活 flush 中发出时，只按各自的目标规则清除用户输入原因，不消耗本次 `turn/start` 的原因。
-- `turn/end` 本身不 flush；这样最后一个 turn 的 idle 可以折进聚合 footer。
-- 多 turn 运行中，上一 turn 的输出在下一 turn 开始时及时发出。
-- 如果 `turn/start` 由异步消息唤醒，N 不恢复；新 turn 第一条可发送 A 作为目标，发送后清除原因。唤醒型 N 由 `turn/start` 的临时零间隔立即发送，实时性不来自激活 flush 本身。
-- `step/start` 在生效 interval >0 时只关闭 A/B 入 FIFO，允许一个 turn 内跨 step 聚合；生效 interval =0（配置为 0 或临时零间隔）时边界块立即 flush。
-
-### 3.4 idle
-
-`running → idle` 到达时：
-
-1. 取消 A/B 的 0.5s 定时器。
-2. 关闭开放的 A/B；完整块进入 FIFO，**不自动 flush**。
-3. 如果有异常开放的 B：
-   - 记录 warning；
-   - 取消 flush 定时器；
-   - 以 `running` footer flush FIFO；
-   - 发送 D，结束。
-4. 否则取消 flush 定时器，以 `idle` footer flush FIFO。
-5. 如果 FIFO 为空（没有任何块被 flush），发送 D。
-
-- D = `[状态变更] idle`，无 footer。
-- 正常的 `running → idle` 且发送成功时，每个 run 恰好一个 idle 提示：聚合 footer = idle 或 D，二选一。reset/agent dispose/send 失败不保证，见 3.2.2.6 的强制恢复与 3.5 的发送失败语义。
-- `running → idle` 时强制恢复临时零间隔：清除所有临时零间隔原因、待处理输入和待发送目标，恢复配置值；即使 idle flush 不含目标 A 也一样。
-
-### 3.5 实时旁路：命令、错误、状态提示、发送失败
-
+- 实时输出没有 footer，不构成 idle 标记；状态显示与顺序见 status-flow.md。
 - `/status`、审批/问卷提示、错误、`[插话]`/`/esc` 确认等状态提示、`[发送失败]` 都直接进发送链，不进入 FIFO、**不 flush 待聚合 FIFO**、不带 footer、不参与聚合或 idle 标记；可能插到待聚合正文前面。
 - 实时命令不触发、不恢复临时零间隔，也不消耗目标 A；例外见 3.2.1（`/output-interval`）和 3.2.2.4（审批/问答）。
 - 错误固定 `[错误] 当前回合失败。`，不解析内容；同一个 turn 只发一条：`agent/error` 与 `turn/end` error 先到先发，后到忽略。`agent/error` 立即发送、不缓存；`turn/end` 只有 `error` 会补发，且只作为没有观察到 `agent/error` 时的兜底；`aborted`、`max-tokens`、`blocked` 不额外发气泡。
@@ -320,8 +312,9 @@ N 是核心 turn 文法之外的异步通知，但在输出流水线里是**普�
 
 - N 有可见文本时按普通完整块进入 FIFO；生效 0 立即发送，>0 参与聚合，footer 随 flush 生成。N 生成时处于 running step，但在 idle 聚合气泡里时 footer 是 `idle`。
 - N 排在更早产生的完整块之后、后续块之前；N 与实时命令没有稳定先后。
-- 运行中的 N 不保证实时性，可能等到下一次 flush；唤醒型 N 由 `turn/start` 的临时零间隔立即发送。
+- 运行中的 N 不保证实时性，可能等到下一次 flush；唤醒型 N 由 `turn/start` 的临时零间隔立即发送，带 `running` footer，是 idle→running 的证据（见 status-flow.md §3.2）。
 - N 不改变临时零间隔原因，也不消耗目标 A；`/new`/`/resume` 时未 flush 的 N 随 FIFO 丢弃，已进发送链的不能撤回；N 可以出现在 D 之后（新 run）。
+- N 与 idle 标记的相对顺序、N 在 idle 聚合气泡内的位置见 status-flow.md §6。
 - N 只从 `user/message` 渲染，不从 splice 的 `inserted` 重复发送。
 
 ### 4.3 格式
@@ -331,50 +324,12 @@ N 是核心 turn 文法之外的异步通知，但在输出流水线里是**普�
 - 子 agent / agent 的 closing message 可能很长；按工具与渲染的 20 行规则截断，不做二次摘要。
 - 不扩展来源；按当前需求不做 `tool-jobs` / `subagent-settled` 去重。
 
-## 5. 顺序
-
-- 完整块的生成顺序 -> OutputFifo 顺序 -> flush 顺序 -> 发送链顺序。
-- A/B/C/E/N/K_start/K_summary 的输出顺序由关闭/入队和 flush 决定；K_start 在 `compaction/start` 入队，K_summary 在 `compaction/summary` 入队。
-- D 在本轮 A/B/C/E/N/K_start/K_summary 之后。
-- N 可以出现在 D 之后；那是新 run 的 N。
-- 实时命令可能插到待聚合正文之前；这是“不受 output-interval 限制”的取舍。
-- 临时零间隔只改变 flush 时机，不改变 A/B/C/E/N/K_start/K_summary/D 的生成顺序和发送链顺序。
-
-### 5.1 异步 N 与 idle 标记的顺序推断
-
-定义：
-
-- **idle 标记 M**：`running → idle` 的 idle flush 产生的气泡，或 D。
-- idle 标记由触发事件决定，不由 footer 文本决定；带 `running` footer 的 A/B/C/E/N/K_start/K_summary 不是 idle 标记。
-- 实时输出没有 footer，不构成 idle 标记。手动压缩等非 idle 触发、但 footer 恰好为 `idle` 的块也不是 idle 标记。
-- 因此手动 `/compact` 在 idle 产生的 K 块不参与 N 的 idle 顺序推断。
-
-对 N 而言：
-
-- N 在 M 的气泡内、footer 上方：N 在 M **之前**；
-- 否则按 N 所在气泡与 M 的发送链入队顺序比较；N 在 M **之后** ⇔ N 生成于 M 之后的 run。
-- “之前/之后”是发送链入队顺序或气泡内相对 footer 的位置，不是用户实际读到的时间；发送链延迟不重排。
-
-必须成立的推断：
-
-1. **N 在最近的 idle 标记之后**：该 idle 对应的睡眠已经结束，N 生成于 running step；唤醒者类型不要求区分。
-2. **N 在某个 idle 标记之前**（含 idle 气泡内、footer 上方）：N 已在该 idle 前被消费；该 idle 后若再醒来，唤醒者是新的 idle 后事件，不是这条 N。
-
-为什么成立：N 在 `user/message` 回调同步入 FIFO；idle 先 drain + flush 再发 D，所以 idle 前产生的 N 只能在该 idle 标记之前，或在该 idle 气泡 footer 上方；idle 后产生的 N 必在后续 run。M2 气泡内的 N 对 M2 是之前、对上一个 idle M1 仍是之后，两条推断对应不同标记，不矛盾。
-
-实现必须保持上述顺序（同步入队、idle 先 drain 再发 D、单发送链、状态监听同步、只处理当前会话/主 agent）；具体实现约束见 [输出状态机、FIFO 与发送链](../design/output-flow.md) §9。
-
-验收至少覆盖：
-
-- N 在 idle 前：interval >0 时进入 idle 聚合气泡、N 在 footer 上方、不发 D；已被 timer/用户输入/turn-start 等 flush 时排在 idle 标记之前。
-- N 在 idle 后（唤醒）：`turn/start` 零间隔使其立即发送，排在 idle 标记之后；N 在下一个 idle 气泡 M2 里时，对 M2 是之前、对上一个 M1 是之后。
-- 带 running footer 的块和手动压缩的 idle footer K 块都不是 idle 标记；前一条 `send` 未返回时 N 仍在正确发送链位置。
-
-## 6. 范围与链接
+## 5. 范围与链接
 
 - 工具文本格式、异步通知标签/20 行截断、`/show-subagent-result` 见 [工具与渲染](tools-and-rendering.md)。
 - 底栏格式、tps/ttft/ctx 见 [状态与底栏](status-footer.md)；压缩开始/摘要块的文本见 [工具与渲染](tools-and-rendering.md)；`/show-compact` 见 [命令与配置](commands-and-config.md)。
 - `/output-interval`、`/show-*` 命令参数与默认值见 [命令与配置](commands-and-config.md)。
+- 状态显示、idle 标记、用户消息/异步唤醒作为 idle→running 证据见 [状态显示与转变时序](status-flow.md)。
 - 插话成功/未送达、`/esc` 确认见 [输入、插话与 `/esc`](input-turn-control.md)。
 - 审批/问卷的提示、答案、超时、`/esc` 见 [审批与问卷](interactions.md)。
 - 发送并发、backend FIFO、失败语义见 [backend 合同](../design/backend-contract.md)。

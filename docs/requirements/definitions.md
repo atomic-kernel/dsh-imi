@@ -39,7 +39,7 @@
 ### 插话
 
 - running、无交互、非命令 → steer。
-- 被下一步取走时发 `[插话] 已进入当前回合`；提交/排队不发。
+- 被下一步取走（claim）时发 `[插话] 已进入当前回合`；提交/排队不发。同一 run 的后续 turn 仍算成功；run 已 idle 后领取不算成功。
 - 同步拒绝：`[插话] 未送入：<原因>`。
 - `/esc`/`/resume` 丢弃时用未送达气泡列出；其它丢弃只记日志。
 
@@ -62,7 +62,7 @@
 ### 输出与工具
 
 - A/B 的 0.5s 窗口是需求：`toolSettleDelayMs` 默认 500ms；A 即使没有 tool-call 也启动，B 有自己的窗口，0 表示不等待；C/E 不受窗口影响。详见 [完整块与输出顺序](output-flow.md)。
-- 临时零间隔：用户消息、每个 `turn/start`、审批/问卷展示期间生效 interval 临时 0；用户消息持续到模型可见后首条可发送 A，`turn/start` 持续到该 turn 首条 A，审批/问卷持续到交互结束；`idle` 强制恢复；`/output-interval` 修改配置不清除临时零间隔。详见 [完整块与输出顺序](output-flow.md) 3.2。
+- 临时零间隔：用户消息、每个 `turn/start`、审批/问卷展示期间生效 interval 临时 0；用户消息持续到模型可见后首条可发送 A，`turn/start` 持续到该 turn 首条 A，审批/问卷持续到交互结束；`idle` 强制恢复（idle 标记/状态显示见 [状态显示与转变时序](status-flow.md)）；`/output-interval` 修改配置不清除临时零间隔。详见 [完整块与输出顺序](output-flow.md) 3.2。
 - 独立结果：`[工具结果] <工具名>` + 结果；错误 `[工具失败] <工具名>`。
 - 尝试：`[尝试]` + 思考/正文；无失败标记、不合并。
 - 异步：展示 `tool-jobs` / `subagent-settled` / `agent-message` / `team-message` /
@@ -81,6 +81,16 @@
   缺失分别用 `--/-- (--%)`、`-- tps`、`ttft --`；tps 整数、ttft 1 位小数。
 - 错误统一固定 `[错误] 当前回合失败。`，不解析错误内容；`turn/end` 只有 `error` 发，其它原因不额外发。
 - 发送失败：`[发送失败] 消息未送达。`，无 footer，不递归；可能排在之后已发出的输出后面。
+
+### 状态显示
+
+- 最后一条状态气泡的 footer 表示当前 running/idle；无状态气泡跳过。
+- running→idle 用实时 idle 标记（idle footer 或 D）；idle→running 不发 running 气泡。
+- 普通消息最终没有插话成功、也没有未送达提示时，一定会被一个后续 run 取走（没有其它唤醒时由它触发 idle→running）；用户消息可作为状态证据。A running → B 普通消息（无插话成功）→ C idle（A-C 间无其它 idle）时，C 是 B 之前 run 的 idle，B 保证后续 run（没有其它唤醒时由 B 唤醒）。
+- `[插话] 已进入当前回合` 只属于当前 run，必须在 idle 标记之前；在后续 run 取走不算插话成功。
+- 异步 job/subagent 等唤醒以带 running footer 的 N 立即显示。
+
+详见 [状态显示与转变时序](status-flow.md)。
 
 ### 配置
 
@@ -117,3 +127,4 @@
 7. footer 固定格式和 `--` 占位。
 8. `/show-compact` 默认 off、`/show-subagent-result` 默认 on。
 9. A/B 的 0.5s 窗口（`toolSettleDelayMs`，默认 500ms）是需求，不是可删的实现细节；C/E 不受窗口影响。
+10. 没有插话成功的普通消息必须触发 idle→running，不能静默丢弃；`[插话]` 成功只属于当前 run，必须在 idle 标记之前。

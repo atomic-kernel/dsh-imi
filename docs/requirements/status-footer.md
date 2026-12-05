@@ -1,6 +1,6 @@
 # 状态与底栏
 
-> 本文只写 footer 格式、指标取值和状态显示；块/flush、临时零间隔、顺序见 [完整块与输出顺序](output-flow.md)。
+> 本文只写 footer 格式、指标取值和 footer 状态；状态转变、idle 标记与顺序见 [状态显示与转变时序](status-flow.md)，块/flush/临时零间隔见 [完整块与输出顺序](output-flow.md)。
 > 指标计算依据见 [dsh-tui 指标研究](../research/dsh-metrics-status.md) 和
 > [事件序列](../research/dsh-agent-event-sequence.md)。
 
@@ -35,11 +35,13 @@ ctx 13k/64k (20%) · running · 12 tps · ttft 0.8s
 
 - 只关注主 agent；子 agent 的运行状态不进入底栏。
 - 不再发送 `[状态变更] running` 气泡。
-- 每个 run 恰好一个 idle 提示：**聚合 footer = idle** 或 **`[状态变更] idle`**，二选一。
-- idle 提示只保证是本轮输出的最后一条；异步通知可以出现在它之后。idle 的关闭/flush 顺序见 [完整块与输出顺序](output-flow.md) §3.4。
+- 每个 run 恰好一个 idle 提示（发送成功时；聚合 footer = idle 或 `[状态变更] idle`）；idle 标记、最后状态气泡、用户消息/异步唤醒作为状态证据的规则见 [状态显示与转变时序](status-flow.md)。
+- idle 提示只保证是本轮输出的最后一条；异步通知可以出现在它之后。具体顺序见 status-flow.md §6。
 - footer 状态取 idle 或 running 的规则见 §3；临时零间隔只改变发送时机，不改变 footer 口径。
 
 ## 3. footer 状态
+
+footer 只表示该气泡 flush 时的状态；如何从最后一条状态气泡判断当前 running/idle、idle 标记与用户消息证据见 [状态显示与转变时序](status-flow.md) §1。
 
 ### 3.1 生效 interval = 0
 
@@ -54,7 +56,7 @@ ctx 13k/64k (20%) · running · 12 tps · ttft 0.8s
 | 异步通知 N | 与普通完整块相同 |
 | 压缩块 K_start/K_summary | 与普通完整块相同 |
 
-- 发送时机/边界合并见 [完整块与输出顺序](output-flow.md)；本表只定 footer 状态。
+- 发送时机/边界合并见 [完整块与输出顺序](output-flow.md)；idle 标记与状态显示见 [状态显示与转变时序](status-flow.md)；本表只定 footer 状态。
 - 如果 idle 时还有未关闭工具调用，按异常路径处理：全部以 running 刷出，再发 idle 提示；
   助手正文也不折 idle。
 - 临时零间隔期间按生效 0 的规则发送；footer 仍按块/idle 场景取状态，不因临时零间隔改变。
@@ -144,6 +146,7 @@ percent = min(999, used / contextWindow * 100)
 ## 9. 相关
 
 - [完整块与输出顺序](output-flow.md)
+- [状态显示与转变时序](status-flow.md)
 - [工具与渲染](tools-and-rendering.md)
 - [dsh-tui 指标与状态研究](../research/dsh-metrics-status.md)
 - [事件序列](../research/dsh-agent-event-sequence.md)

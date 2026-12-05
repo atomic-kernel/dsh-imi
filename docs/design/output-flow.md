@@ -1,6 +1,7 @@
 # 输出状态机、FIFO 与发送链
 
-> 实现设计；对外行为见 [完整块与输出顺序](../requirements/output-flow.md)。
+> 实现设计；对外行为见 [完整块与输出顺序](../requirements/output-flow.md)、[状态显示与转变时序](../requirements/status-flow.md)。
+> 本文 §1.3 steer 成功、§5.7 idle 与 §9 顺序对应 status-flow 的实现；块/FIFO/临时零间隔对应 output-flow。
 > 核心事件依据见 [DSH 单 Agent 事件序列](../research/dsh-agent-event-sequence.md)。
 > 异步事件依据见 [DSH 异步消息](../research/dsh-async-events.md)。
 > 伪代码中的用户可见文案（D、错误、发送失败、K、工具/N）以 requirements 对应文档为准，本文只引用。
@@ -21,8 +22,8 @@
 | `session/event` `turn/end` | 不 flush；清掉本轮不可能再产生目标的用户输入/`turnZero` 原因；错误按 turn 去重（`turn/end` 无 step） |
 | `session/event` `request/context` | ctx/window 指标 |
 | `agent/status` `running → idle` | 强制重置全部 interval 原因；关闭 A/B；flush idle 或发 D |
-| `agent/status` `idle → running` | 只更新 status，不发气泡 |
-| `agent` `agent/inbox/claimed` | 主 agent 领取用户消息：`pendingAnchors` → `claimedAnchors`；不显示 |
+| `agent/status` `idle → running` | 只更新 status、`runSeq++`，不发气泡 |
+| `agent` `agent/inbox/claimed` | 主 agent 领取用户消息：`pendingAnchors` → `claimedAnchors`；同时按 §1.3 确认 steer 成功；不显示 |
 | `session/event` `user/message` source `user` | 模型可见：只有已登记的 id 才从 pending/claimed 移入 `visibleAnchors`；不显示 |
 | `session/event` `user/message` 异步 source | 创建 N；作为普通完整块进入 FIFO |
 | `session/event` `user/message` source `compact-checkpoint` | 压缩摘要的模型可见副本；已由 K_summary 从 `compaction/summary` 渲染，忽略 |
@@ -51,7 +52,7 @@
 - `compaction/start.turn = null` 表示 idle 手动压缩：没有 `turnZero`；K 块 footer 取当前 status（通常 `idle`），但不构成 idle 标记、不发 D。
 - `compaction/summary` 只显示 K_summary，不清除 `compactionZero`；`compaction/end` 负责清除并重算 interval。两者不做 id 配对，按 live 事件顺序处理。
 - `compaction/end` 只在 `compactionZero == true` 时清除并 apply；无 active 的 end 直接忽略，避免无谓取消/重启 FIFO timer。
-- `agent/inbox/claimed` 只把消息从“未 claim”移到“已 claim、待可见”；它不直接满足目标条件。只有同一 id 的 `user/message` 出现，才认为模型可见。
+- `agent/inbox/claimed` 只把消息从“未 claim”移到“已 claim、待可见”；它不直接满足目标条件。只有同一 id 的 `user/message` 出现，才认为模型可见。另有 §1.3 的 steer 成功确认。
 - 已 claim 但在该 step 的 `assistant/message` 之前没有 `user/message` 的消息，视为不会产生目标 A：创建 A 时移除；到 `turn/end` 仍未出现的也移除。
 - 一个 A 可以同时是 `userInputZero` 和 `turnZero` 的目标，因此 A/FifoItem 用 `targetGenerations` 保存多个目标 generation。
 
@@ -74,6 +75,76 @@ resetOutputState()               // /new、/resume、主 agent 替换、插件�
 - `onInteractionEnd(token)` 在交互 settle 后调用，不等待后续 `assistant/message`；token 不匹配（reset/idle 后）时忽略。
 - `setOutputInterval` 只改配置值，不清除任何临时零间隔原因。
 - 以上接口全部同步；不得先 `await` 再改状态。
+
+### 1.3 steer 成功确认与 run 代次
+
+> 需求：`[插话] 已进入当前回合` 只属于当前 run，必须在该 run 的 idle 标记之前；run 已 idle 后才被领取的消息不再算成功（见 [status-flow](../requirements/status-flow.md) §2/§3、[input-turn-control](../requirements/input-turn-control.md) §3.3）。
+> 本节只定义 core 输入层与 `agent/inbox/claimed` 的握手；不新增 FIFO/flush 类型，成功气泡走实时旁路。
+
+事实：
+
+- `agent/inbox/claimed({ agent, message, turn })` 在消费它的 `preStep` 发出，早于 `step/start`；它是“下一步一定会带上它”的最早确认点，dsh-tui 也在这里 retire pending 行。
+- 一个 `running` 区间可包含多个 `turn`；`idle → running` 才开始新 run。
+- `user/message source=user` 是模型可见点，晚于 claim；本方案不等待它来发成功气泡（claim 的乐观性见“已知边界”）。
+
+core 输入层状态：
+
+```text
+runSeq: number
+steerRegistry: Map<MessageId, { runSeq: number }>
+```
+
+- `runSeq` 在 `agent/status idle → running` 时递增；同一 running 区间（含多 turn）不变；初始/reset 为 0。
+- `runSeq` 即 `StatusState.runSeq`；`steerRegistry` 即 §2 的 `SteerState.registry`。
+- 只有提交时 agent 正在运行、无审批/问卷、输入不是命令、走 steer 的消息才登记；followup 不登记。
+
+流程：
+
+```text
+on steer submit(message):
+    if output.closed || status != 'running': return
+    rec = { runSeq }
+    steerRegistry.set(message.id, rec)
+    try: agent.steer(message)
+    catch:
+        steerRegistry.delete(message.id)
+        onUserAnchorDiscarded(message.id)   // 清 userInputZero 的 pending 锚点，恢复 interval
+        enqueue('[插话] 未送入：<原因>')
+
+on agent/inbox/claimed (main agent):
+    rec = steerRegistry.get(message.id)
+    if rec == null: return
+    steerRegistry.delete(message.id)
+    if output.closed: return
+    if status == 'running' && runSeq == rec.runSeq:
+        enqueue('[插话] 已进入当前回合')
+    // 否则是新 run 领取：不发成功气泡；消息照常成为 user/message 状态证据
+
+on agent/inbox/discarded (main agent):
+    if steerRegistry.delete(message.id):
+        sendUndelivered(message)
+
+on resetOutputState / agent disposed / backend stop:
+    steerRegistry.clear()
+```
+
+- `enqueue` 同步入发送链，不带 footer、不进 FIFO；不要 `await`。
+- 同步 `agent.steer` 失败时必须调用 `onUserAnchorDiscarded(message.id)`，清掉 `userInputZero` 的 pending 锚点；否则临时零间隔会残留。
+- `onUserAnchorLost(messageId)`：输出状态机发现 claimed 未可见时调用 core；core 按 no-silent-drop 发未送达。它不同于 `onUserAnchorDiscarded`：后者是 core 投递失败，前者是输出状态机清理 claimed 时发现丢失。
+- 投递跟踪不限于 steer：followup 也必须在 discarded/claimed-lost 时发未送达；成功气泡只对 steer。实现可用同一个 registry 加 `kind` 区分：steer 额外记录 `runSeq` 做成功判断，followup 只用于投递跟踪。
+- `sendUndelivered(message)` 是未送达提示路径，文案/列表见 [input-turn-control](../requirements/input-turn-control.md) §3.3；同样走实时旁路。
+- 同一 run 的后续 turn claim：`runSeq` 不变，仍发成功气泡；`turn/start`/`step/start` 不推进 `runSeq`。
+- idle 之后新 run claim：`runSeq` 已递增，抑制成功气泡；消息写成 `user/message` 后由 status-flow §3.1 作为 idle→running 证据。
+- 顺序：claim 在 `preStep`，早于 `step/start`、`turn/end`、`running → idle`；成功气泡在 claim 回调同步入发送链，因此一定在 idle 标记之前。不需要延迟 idle，也不新增 flush 类型。
+- 文案保留 `[插话] 已进入当前回合`；“当前回合”指真正领取它的 turn（同一 run 的后续 turn 也算），不指提交时的 turn。
+- 与 dsh-tui 的差异：dsh-tui 提交时乐观 toast、claim 时 retire pending，没有二次成功 toast；dsh-imi 的确认更晚、更严格，且 idle 之后的 claim 不再算成功。这是有意的差异。
+
+已知边界：
+
+- claim 后 `agent/pre-step` reject/rewrite 不会写成 `user/message`；成功气泡可能已经发出。按 no-silent-drop 规则，输出状态机在 A 创建/`turn/end`/idle reset 清理 claimedAnchors 时视为丢失，调用 core 的 `onUserAnchorLost(messageId)` 发未送达提示。若不能接受这一乐观性，可把确认点改成 `user/message`（不在本方案）。
+- 成功气泡自身发送失败：按 `[发送失败]` 处理，不重试。
+- `/new`、`/resume`、主 agent 替换：清空 registry，旧消息不再发成功气泡；已入发送链的成功气泡不能撤回。
+- 插件晚加载：不重建 registry；attach 前已提交的 steer 不补成功气泡。
 
 ## 2. 运行时对象
 
@@ -156,6 +227,11 @@ StatusState = {
   mainAgent: Agent | null,
   status: 'idle' | 'running',
   lastStatus?: 'idle' | 'running',
+  runSeq: 0,                  // idle -> running 时递增；§1.3 用
+}
+
+SteerState = {
+  registry: Map<MessageId, { runSeq }>,   // core 输入层维护；§1.3
 }
 
 MetricsState = {
@@ -209,6 +285,7 @@ A.targetGenerations = {}
 // 已 claim 但到 A 仍没有 user/message 的输入，不会产生目标 A
 if interval.userInputZero != null
    && interval.userInputZero.claimedAnchors.size > 0:
+    for id in interval.userInputZero.claimedAnchors: onUserAnchorLost(id)
     interval.userInputZero.claimedAnchors.clear()
 settleUserInputReason()
 
@@ -422,7 +499,7 @@ activateTurnZero():
 - `clearUserInputZero()`：仅清除用户输入原因；其它原因不受影响。
 - `clearTurnZero()`：仅清除 `turnZero`；其它原因不受影响。
 - `clearCompactionZero()`：`compactionZero = false`；仅清除压缩期间临时零间隔，其它原因不受影响。
-- `resetIntervalReasons()`：清空四个原因（`userInputZero = null`、`turnZero = null`、`interactionZero = false`、`compactionZero = false`）、`interactionGeneration++`、取消 output timer；不改 `configuredSec`。
+- `resetIntervalReasons()`：先对 `userInputZero.claimedAnchors` 中的每个 id 调用 `onUserAnchorLost(id)`（idle 不是静默丢弃），再清空四个原因（`userInputZero = null`、`turnZero = null`、`interactionZero = false`、`compactionZero = false`）、`interactionGeneration++`、取消 output timer；不改 `configuredSec`。
 
 锚点生命周期：
 
@@ -543,7 +620,7 @@ ensureFlushTimer():
 - 聚合 footer 的 tps/ttft 取 batch 最后一项的 `metrics`；ctx 取 flush 时的当前值；status 取 `flushStatus`。
 - 最后一项没有指标时 tps/ttft 显示 `--`；不读取更晚 step 的指标。
 - 指标 footer 为 A/B/C/E/N/K 生成；D 不走这里。
-- `flush` 的 status 由调用点决定：普通 interval timer 取触发时当前 `status`（正常运行时为 `running`）；手动压缩 K 可能取到 `idle`。idle 标记由触发事件决定（5.7/需求 5.1），不能只看 footer。
+- `flush` 的 status 由调用点决定：普通 interval timer 取触发时当前 `status`（正常运行时为 `running`）；手动压缩 K 可能取到 `idle`。idle 标记由触发事件决定（5.7/需求 status-flow §6），不能只看 footer。
 - `turn/start`、用户输入、交互、`/output-interval`、`step/start` 触发的 flush 都是“生效 0 立即 flush”的实例；idle 是唯一特殊类型。
 
 ### 5.3 close、drain 与 step/start
@@ -642,6 +719,7 @@ on turn/end:
         lastError = { turn: data.turn }
 
     if interval.userInputZero != null:
+        for id in interval.userInputZero.claimedAnchors: onUserAnchorLost(id)
         interval.userInputZero.claimedAnchors.clear()  // 本轮没有变成 user/message
         interval.userInputZero.visibleAnchors.clear()  // 本轮不能再选新的目标 A
         settleUserInputReason()       // targetAId 非空时保留，等已产生的 A 发送/变空
@@ -657,6 +735,7 @@ on turn/end:
 - 如果后面是 idle，由 idle 折 footer。
 - 清掉本轮已 claim 但没有变成 `user/message` 的输入，并清掉 `visibleAnchors`：本轮不能再选新的目标 A。
 - claimed 未可见按丢失移除；pending 保留到下一 turn；与需求 3.2.2.2 的 `turn/end` 规则一致。
+- 清理 claimedAnchors 前，对每个 id 调用 core 的 `onUserAnchorLost(id)`；core 按 no-silent-drop 发未送达。不能静默清掉。
 - 如果已有目标 A（`targetAId` 非空），保留该目标，等它发送或变空；目标 A 发送后清除用户输入原因，目标 A 变空则由 `close()` 清目标并 `settleUserInputReason()`（没有 pending/claimed/visible 时结束）。
 - `pendingAnchors` 没有变动，可以留到下一个 turn；它们尚未被 agent claim。
 - 如果 `turnZero.targetAId == null`，本轮已不可能再产生目标 A，结束 `turnZero`；目标 A 已产生（openBlocks/FIFO 中）时保留并标记 `open = false`，等它发送；如果它随后渲染为空，`close()` 直接结束 `turnZero`。
@@ -664,12 +743,15 @@ on turn/end:
 
 ### 5.7 idle
 
+> 需求层的状态证据、最后状态气泡与 idle 标记见 [status-flow](../requirements/status-flow.md) §1/§2/§4；本节是其实现。
+
 `agent/status` 只在状态变化时到达；`running` 只更新 `status`/`lastStatus`，`idle` 进入本节。重复状态由 `lastStatus` 去重，`pin()` 已 seed。
 
 ```text
 on idle -> running:
     status = 'running'
-    lastStatus = 'running'   // 不发气泡
+    lastStatus = 'running'
+    runSeq++                 // 新 run；steer 成功确认按此区分
 ```
 
 `cancelOutputTimers()` 取消所有开放 A/B 的 timer，不关闭块；随后由 `drainOpenBlocks()` 关闭。
@@ -696,6 +778,7 @@ on running -> idle:
 ```
 
 - idle 强制恢复：无论目标 A 是否已经发送、flush 是否包含目标 A，都在 idle 时清除所有临时零间隔原因。
+- `resetIntervalReasons()` 清除 claimedAnchors 前，对未可见的 id 调用 core 的 `onUserAnchorLost(id)`；idle 不是静默丢弃。
 - idle 先 reset 再 drain/flush；目标 A 的 tag 仍在 FIFO 项里也不会恢复（`userInputZero`/`turnZero` 已空）。
 - 正常 idle 时没有开放 B；`hadB` 是异常防御。
 - 如果 FIFO 非空：flush idle，不发 D（不区分 FIFO 里的块类型）。
@@ -800,6 +883,7 @@ resetOutputState():
     status.mainAgent = null
     status.status = 'idle'
     status.lastStatus = undefined
+    status.runSeq = 0
     metrics.clear()
     lastError = null
     // configuredSec 保留；SendChain 不改
@@ -807,6 +891,8 @@ resetOutputState():
 
 - `/new`、`/resume`、主 agent 替换、插件退出时调用。
 - 旧会话的开放块、FIFO、临时零间隔、锚点/目标、状态和指标全部丢弃，不混进新会话。
+- core 输入层必须在 reset/agent dispose/backend stop 时清空 `SteerState.registry`；旧 steer 不补发成功气泡（§1.3）。
+- 会话切换丢弃 claimedAnchors 时，core 按 `/esc`/`/resume` 规则发未送达列表；不能只丢。
 - 旧 A/B 必须先标记 `closed`；旧 output timer 通过 `timerToken` 失效。不能只依赖 `clearTimeout`，否则已排队的旧 callback 可能把旧块塞进新 FIFO，或提前 flush 新会话。
 - `SendChain` 里已经入队的旧气泡不能撤回；按 FIFO 先发完，新会话输出排在其后。严格“切换前先排空发送链”属于 core 的切换流程，不在输出状态机内。
 - `agent/created`：只接受非 subagent 会话的 agent；子 agent 的 created 忽略，不 reset。如果已有不同的主 agent，先 `resetOutputState()` 再 pin；`mainAgent` 为空时只 pin，不 reset（首次创建或 `/new`/`/resume` 已由 core reset，避免清掉 `onUserInput` 刚激活的 userInputZero）。
@@ -818,6 +904,7 @@ pin(agent):
     status.mainAgent = agent
     status.status = agent.status
     status.lastStatus = agent.status
+    status.runSeq = 0
 ```
 
 - DSH 新 agent 的初始 idle 不会发 `agent/status`；不 seed 会残留旧会话状态。
@@ -918,6 +1005,8 @@ isFailureBubble(text):
 
 ## 9. 竞态与顺序
 
+> 需求层最后状态、用户消息/异步唤醒证据与 N/idle 顺序见 [status-flow](../requirements/status-flow.md) §1/§3/§6；本节只列实现不变量。
+
 - **块只读**：已关闭/进入 FIFO 的块不再修改；A/B 只在开放时吸收 `tool/call`/`tool/result`，晚到结果走 C。
 - **多个 B**：每个 B 有独立 blockId；result 按 `rec.owner.blockId` 回找，不能按“当前 B”或 `owner.kind == 'B'` 猜。B1/B2 同时开放时，B1 的结果只关闭 B1；关闭/FIFO 顺序等于创建顺序（依赖 result 模型顺序与单调 deadline）。
 - **A 内多个工具**：每个 `tool/call` 建一个 `ToolSegment`；result 按 `callId` 回填到对应 segment，渲染按 call 顺序输出 `call + result` 单元，不能按 result 到达顺序重排。
@@ -965,10 +1054,13 @@ isFailureBubble(text):
 - **压缩**：start 进入 0、K_start；summary 只在 on 且 render 非空时显示，不结束 0；active end 才恢复；无 active 的 end 忽略且不动 timer；idle 手动压缩 K 带 idle footer 但不是 idle 标记、不发 D；`/esc` 取消由 end 收尾；缺失 end 由 turn-start/idle/reset 兜底；晚加载 summary 不建立原因；主 agent 替换丢弃旧压缩状态。
 - **发送链与指标**：慢 send 不改变入队顺序；失败气泡插队首且自身失败不递归；`output.closed` 后不再 send；一次 flush 只调用一次 send；footer 只用最后一块 tps/ttft + 当前 ctx/status，D/实时输出/状态提示无 footer。
 - **thinkingMs**：reasoning 始终一块；累计活跃区间；整数秒，缺记录/算不出省略。
+- **状态显示（集成）**：idle 标记之后到下一 run 前没有旧 run 的 running footer；唤醒型 N 立即带 running footer；A running → B 普通消息无插话成功 → C idle 时，C 之后必须出现新 run 的状态气泡；`[插话]` 成功只出现在当前 run 的 idle 之前。
+- **steer 成功**：同一 run claim（含后续 turn）在 idle 前发 `[插话]`；新 run claim 不发；claim 后未可见按丢失发未送达；同步 `steer` 拒绝发未送入；discarded 发未送达；reset/agent 替换后旧登记不补发；成功气泡自身 send 失败不递归。
 
 ## 11. 相关文档
 
-- [完整块与输出顺序](../requirements/output-flow.md)：对外行为。
+- [完整块与输出顺序](../requirements/output-flow.md)：完整块、FIFO、临时零间隔。
+- [状态显示与转变时序](../requirements/status-flow.md)：最后状态、idle 标记、用户消息/异步唤醒证据、N/idle 顺序。
 - [状态与底栏](../requirements/status-footer.md)：footer 与指标。
 - [工具与渲染](../requirements/tools-and-rendering.md)：工具文本、异步通知标签与截断。
 - [命令与配置](../requirements/commands-and-config.md)：`/output-interval`、`/show-*`。

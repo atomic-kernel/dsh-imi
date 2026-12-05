@@ -2,7 +2,7 @@
 
 > 适用范围：本机 `@deepseek-ai/dsh@0.2.2-rc.5`，session format v4。
 > 本文只记录 DSH 行为事实，dsh-imi 的展示取舍写在
-> [输出流控需求](../requirements/output-flow.md) 和 [输出状态机设计](../design/output-flow.md)。
+> [输出流控需求](../requirements/output-flow.md)、[状态显示与转变时序](../requirements/status-flow.md) 和 [输出状态机设计](../design/output-flow.md)。
 
 ## 1. 结论
 

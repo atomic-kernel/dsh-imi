@@ -214,7 +214,7 @@ profile 都包含全部实现，YAML 的 `backend` 短名只实例化一个。
 ## 文档
 
 - [文档索引](docs/README.md)
-- [需求](docs/requirements/README.md)：窗口/会话、输入/插话/`/esc`、审批/问卷、完整块/输出顺序、状态/底栏、工具/渲染、命令/配置。
+- [需求](docs/requirements/README.md)：窗口/会话、输入/插话/`/esc`、审批/问卷、完整块/输出流控、状态显示/idle 顺序、状态/底栏、工具/渲染、命令/配置。
 - [设计](docs/design/README.md)：只保留设计原则/边界、core↔backend API、FIFO/流控。
 - [研究](docs/research/README.md)：DSH/dsh-tui 的事件序列、异步 job/subagent、输入/插话/Esc、窗口、输出通道、思考、工具、指标与状态研究。
 - [fake-tui backend](backends/fake-tui/docs/README.md)：本地 fake chat server/TUI、配置、过滤与验证。
