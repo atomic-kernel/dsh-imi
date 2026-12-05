@@ -3,7 +3,6 @@
 > 实现设计；对外行为见 [完整块与输出顺序](../requirements/output-flow.md)。
 > 核心事件依据见 [DSH 单 Agent 事件序列](../research/dsh-agent-event-sequence.md)。
 > 异步事件依据见 [DSH 异步消息](../research/dsh-async-events.md)。
-> 2026-12-05：从 dsh-imi2 同步；N 作为普通 FIFO 完整块、实时输出无 footer、聚合 footer 取最后一块指标；保留 dsh-imi 的状态提示/压缩开始与摘要块。
 
 ## 1. 事件源与触发接口
 
@@ -1007,7 +1006,7 @@ isFailureBubble(text):
 - **idle 强制恢复**：清除所有原因、pending/claimed 锚点和目标；下一个 `turn/start` 重新开始。
 - **reset vs 旧 timer**：reset 标记旧 A/B `closed` 并递增 `timerToken`；旧 callback 不能把旧块塞进新 FIFO，也不能提前 flush 新会话。
 - **不要 `await` 后再入队**：所有 close/render/push/flush 在同一同步回调里完成。
-- **B 异常开放**：idle 时 running flush + D + warning；不能拿 idle footer。`step/start`/`turn/start` 时仍有开放 B 也告警，按创建顺序关闭，边界 flush 用 running footer；这两个边界不触发 D。
+- **B 异常开放**：idle 时 running flush + D + warning；不能拿 idle footer。`step/start`/`turn/start` 时仍有开放 B 也告警，按创建顺序关闭，边界 flush 用 running footer。
 - **D 最后**：只在本轮 A/B/C/E/N/K 之后；N/K 和后续实时输出可以在 D 之后。
 - **N 顺序**：N 在 `step/start` 之后入 FIFO，openBlocks 为空；排在更早块之后。N 在 idle 气泡 footer 上方时对本次 idle 是 before；对上一个 idle 是 after。
 - **N 实时性**：唤醒型 N 由 `turn/start` 临时零间隔立即 flush；运行中的 N 可以等。
@@ -1108,7 +1107,7 @@ isFailureBubble(text):
 - N 最多 20 行；`/show-subagent-result` off 时 `subagent-settled` 不显示；N 作为普通 FIFO 完整块参与 idle 聚合。
 - `output.closed = true` 后 `send` 不再被调用；失败气泡自身失败不递归。
 - 一次 flush 只调用一次 `send`；footer 在 flush 时生成。
-- `step/start`/`turn/start` 有异常开放 B：warning、按创建顺序关闭、running footer；不涉及 D。
+- `step/start`/`turn/start` 有异常开放 B：warning、按创建顺序关闭、running footer。
 
 ## 12. 相关文档
 

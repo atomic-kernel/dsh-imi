@@ -3,7 +3,6 @@
 > 本文定义配置值 `outputIntervalSec`、临时零间隔，以及两者共同决定的完整块 flush 行为。
 > 事件顺序依据见 [DSH 单 Agent 事件序列](../research/dsh-agent-event-sequence.md)；异步消息依据见 [DSH 异步消息](../research/dsh-async-events.md)。
 > 工具文本格式与异步通知标签见 [工具与渲染](tools-and-rendering.md)；footer 与指标见 [状态与底栏](status-footer.md)。
-> 2026-12-05：从 dsh-imi2 同步；N 作为普通 FIFO 完整块、实时输出无 footer、聚合 footer 取最后一块指标；保留 dsh-imi 的状态提示/压缩开始与摘要块。
 >
 编写原则：
 
