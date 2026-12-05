@@ -171,7 +171,7 @@ flushDeliveryFailures():
 - `auditDeliveryClaims` 只处理 claimed；pending 保留到后续 claim/discard。idle 不清 `delivery`；error/abort 停泊的 pending 等下一次唤醒，不额外发失败。reset/会话切换由 core `flushDeliveryFailures()` 后清空。
 - `/esc`、`/resume` 主动丢弃：core 调 `discardQueuedInputs()`（或等价 inbox 删除），有丢失时只发一次通用失败；批量期间抑制逐条 `onUserAnchorLost`，避免多条通用气泡。
 - 同一 run 的后续 turn claim：`runSeq` 不变，仍发成功气泡；`turn/start`/`step/start` 不推进 `runSeq`。
-- idle 之后新 run claim：`runSeq` 已递增，抑制成功气泡；消息写成 `user/message` 后由 status-flow §3.1 作为 idle→running 证据。
+- idle 之后新 run claim：`runSeq` 已递增，抑制成功气泡；普通消息写成 `user/message` 后按 status-flow §3.1 作为 idle→running 证据。例外：idle 手动压缩期间收到的消息，即使在新 run 中 claim/可见，也不作为证据，只看该 run 的状态气泡。
 - 顺序：claim 在 `preStep`，早于 `step/start`、`turn/end`、`running → idle`；成功气泡在 claim 回调同步入发送链，因此一定在 idle 标记之前。
 - 文案保留 `[插话] 已进入当前回合`；“当前回合”指真正领取它的 turn（同一 run 的后续 turn 也算）。
 - 与 dsh-tui 的差异：dsh-tui 提交时乐观 toast、claim 时 retire pending，没有二次成功 toast；dsh-imi 的确认更晚、更严格，idle 之后的 claim 不再算成功。这是有意的差异。
@@ -862,7 +862,7 @@ on running -> idle:
 - idle 前产生的 N 要么已是独立气泡，要么在本 idle 气泡 footer 上方，不会排到 idle 标记之后；idle 后产生的 N 属于后续 run。N 在 idle 气泡 M2 里时，对 M2 是之前、对上一个 idle M1 仍是之后。
 - 正常的 `running → idle` 且发送成功时，每个 run 恰好一个 idle 标记：`flush('idle')` 成功或 D；reset/agent dispose/send 失败不保证。
 - idle 标记只由本分支的 idle flush 或 D 产生；手动压缩 K 的 idle footer 不算 idle 标记。
-- 维护（compaction）期间 public status 保持 idle，但不发 `running → idle`；因此本状态机不在维护开始时强制恢复，纯 idle 手动压缩缺失 end 时本分支也不会被触发。压缩零间隔的清理点是 `compaction/end`、下一条 `turn/start`（5.5）、reset；本条 `running → idle` 只覆盖 running 中的压缩，idle 手动压缩没有这个事件。
+- **idle 手动维护（compaction）**期间 public status 保持 idle，但不发 `running → idle`；因此本状态机不在维护开始时强制恢复，纯 idle 手动压缩缺失 end 时本分支也不会被触发。压缩零间隔的清理点是 `compaction/end`、下一条 `turn/start`（5.5）、reset；本条 `running → idle` 只覆盖 running 中的压缩，idle 手动压缩没有这个事件。
 
 ### 5.8 `/output-interval`
 
@@ -894,7 +894,7 @@ onInteractionEnd(token):
     interval.interactionZero = false
     applyEffectiveInterval(status)
 
-core 发送交互提示（含首次、审批无效重答、问卷返回上一页重发；问卷无效输入只发指导气泡）：
+core 发送交互提示(prompt, kind)：   // kind: 'approval' | 'question' | 'guidance'
     ok = await sendRealtime(prompt)
     if token != interval.interactionGeneration || !interval.interactionZero:
         return          // 回答/取消/idle/reset 已先到：晚到的提示结果不再改变交互
@@ -902,13 +902,15 @@ core 发送交互提示（含首次、审批无效重答、问卷返回上一页
         onInteractionEnd(token)
         // fail-closed：审批 unavailable/cancelled；问卷整批跳过
         // 用户只看到通用 `[发送失败] 消息未送达。`，不另发结果文案
+    else if kind != 'guidance':
+        // 正式题目提示（首次/无效审批重答/问卷翻页或回上一页重发）：启动/继续答案等待与超时
     else:
-        // 正式题目提示：启动/继续答案等待与超时；指导气泡：不改变当前页/答案，也不重置超时
+        // 指导气泡：不改变当前页/答案，也不启动/重置超时
 ```
 
 - 审批（含 plan review）/用户提问真正需要用户输入时开始；自动允许的审批不经过这里。
 - `onInteractionStart` 只建立 interaction 原因；提示必须用 `sendRealtime` 并 await 结果。交互仍 active 时，false/throw/`output.closed` 都按 fail-closed 结束，不等到超时；重发提示同样处理。
-- 交互超时从提示发送成功（`ok == true`）后开始；提示还在发送链排队时不应提前超时。
+- 交互超时从正式题目提示发送成功（`ok == true`）后开始；提示还在发送链排队时不应提前超时。指导气泡即使发送成功也不进入正式题目分支：不改变当前页/答案，也不启动或重置超时。
 - 允许回答/取消与提示发送结果竞态；不额外排队/串行化，以先到的回答/取消为准，晚到结果在 active 检查处忽略。
 - 晚到提示结果不再 fail-closed；如果该提示最终 `send` 失败，§8 发送链仍会补通用失败，属于发送层行为，不改变交互结果。
 - 提示走实时输出；A/B 的关闭仍按 4.1/4.2，不因交互开始新增 close 条件。补充：A 还在工具窗口时不在 FIFO，提示可能先出现；这是自然结果，不是新规则。
@@ -1152,7 +1154,7 @@ isFailureBubble(text):
 - **turn 边界**：`turn/start` 激活 flush 发出上一 turn 的 A，可结束 `userInputZero` 但不消耗本 turn 的 `turnZero` 目标；`turn/end` 时目标 A 已产生未发送不提前结束，之后变空（`open=false`）才结束；多 turn 运行中上一 turn 输出及时发出；`step/start` 在生效 >0 时确保 FIFO timer；边界 drain 多块合并为一次 flush、一个 footer。
 - **idle**：强制清全部原因/锚点/目标；FIFO 非空折 idle footer 不发 D，空则 D；异常开放 B 用 running footer + D；timer 与 idle 先后只产生一个 idle 标记；idle 手动压缩不触发 idle 恢复（running 中的压缩仍由 `running → idle` 收尾）。
 - **`/output-interval`**：只改配置，不清原因/锚点/目标；0 时 flush 但不强制关闭窗口 A/B；恢复后使用新配置值。
-- **interaction**：开始 flush 并进入 0，结束只清 interaction；与目标 A 交错时继续 0 到目标 A；旧 token 的 end 被忽略，重复 end 幂等。
+- **interaction**：开始 flush 并进入 0，结束只清 interaction；与目标 A 交错时继续 0 到目标 A；旧 token 的 end 被忽略，重复 end 幂等；问卷指导气泡成功不重置超时，正式题目提示才启动/继续超时。
 - **N**：`step/start` 后入 FIFO，排在更早 A/B 之后；>0 时可在 idle 聚合气泡 footer 上方、不发 D；已 flush 的在 idle 标记前，唤醒型在 idle 标记后；N 在下一个 idle 气泡 M2 里时对 M2 是之前、对上一个 M1 是之后；不恢复原因/不消耗目标；切换时未 flush 丢弃；20 行截断与 `/show-subagent-result` off 生效。
 - **错误**：同一个 turn 先到先发，`agent/error` 无 `turn/end` 也已发送；两个 `agent/error` 或多个来源只发一条。
 - **reset/切换**：`/new` 在 idle 时 reset 后回复无 footer、下一次 footer 用当前 status/`--` 指标、pin 初始化；`/new` 运行中/非法路径不 reset；`/resume` 校验并在 adopt 成功后 `attachMainAgent`（main 非空，reset+pin），目标=当前/失败不 reset；旧 timer/token/interaction 不污染新会话；晚加载 attach 后只处理 live、不重放。

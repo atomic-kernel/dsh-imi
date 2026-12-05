@@ -23,7 +23,7 @@
 2. **是已注册 skills**：执行 skill；skill 可以带参数。
 3. **是已注册核心命令**：执行命令，受该命令的 running gate 约束。见 [命令与配置](commands-and-config.md)。
 4. **agent 正在运行**：作为插话（steer）送入当前 turn。
-5. **否则**：确保活动会话（没有就创建）→ 作为新 turn 的 followup 投递。idle 手动压缩仍在运行时，普通消息先等待，压缩结束后才可能启动新 turn；期间不构成 running 证据（见 [状态显示与转变时序](status-flow.md) §3.1）。
+5. **否则**：确保活动会话（没有就创建）→ 作为新 turn 的 followup 投递。idle 手动压缩仍在运行时，普通消息先等待，压缩结束后才可能启动新 turn；该消息不构成 running 证据（见 [状态显示与转变时序](status-flow.md) §3.1）。
 
 补充：
 
