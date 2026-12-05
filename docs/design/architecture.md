@@ -95,7 +95,7 @@ backend 不负责：创建/恢复会话、解析命令、审批/问答业务语�
 ## 6. 文档
 
 - [backend 合同](backend-contract.md)：core↔backend 的四个函数、过滤、引用、输出点、发送。
-- [输出流控](output-flow.md)：完整块、0.5s 工具窗口、OutputFifo、临时零间隔/目标 A、idle 折叠、N 普通 FIFO 完整块、单消费者发送链。
+- [输出流控](output-flow.md)：完整块、0.5s 工具窗口、OutputFifo、临时零间隔/目标 A（含压缩）、idle 折叠、N 与压缩开始/摘要块、单消费者发送链。
 - [需求索引](../requirements/README.md)：窗口/会话、输入/插话/`/esc`、交互、输出、底栏、工具、命令。
 - [研究索引](../research/README.md)：DSH 事件序列、异步消息、dsh-tui 行为证据。
 - [fake-tui backend](../../backends/fake-tui/docs/README.md)：本地聊天环境、配置、验证。

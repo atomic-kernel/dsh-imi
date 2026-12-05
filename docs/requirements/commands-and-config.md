@@ -54,7 +54,7 @@
 | `/compact` | **拒绝** | 运行中不压缩 |
 | `/output-interval` | 允许 | 实时命令；切换模式可能立即发送 |
 | `/show-*` | 允许 | 影响之后渲染的内容 |
-| `/show-compact` | 允许 | 控制压缩摘要详情；窗口级 |
+| `/show-compact` | 允许 | 控制压缩摘要块 K_summary 是否显示；窗口级 |
 | `/show-subagent-result` | 允许 | 控制子 agent 结论通知；窗口级 |
 | 未注册 `/xxx` | 先找 skill；找不到按普通消息 | 不报“未知命令” |
 
@@ -85,7 +85,7 @@
 /show-tools <正则> <行数> — 工具调用过滤/命令行行数
 /show-tools-result <正则> <行数> — 工具结果过滤/行数
 /show-thinking [on/off] <行数> — 思考显示/行数
-/show-compact [on/off] — 压缩摘要详情
+/show-compact [on/off] — 压缩摘要块显示
 /show-subagent-result [on/off] — 子 agent 结论显示
 ```
 
@@ -222,10 +222,11 @@ ctx: 13k/64k (20%)
 
 ### `/show-compact [on/off]`
 
-- 控制是否显示上下文压缩后的摘要详情；默认 `off`。
+- 控制是否显示压缩摘要块 K_summary；默认 `off`；压缩开始块 K_start 总是显示。
 - 无参数：回当前值，例如 `压缩摘要：off`。
 - `on`/`off` 成功回 `压缩摘要：on` / `压缩摘要：off`。
-- `on`：之后每次压缩，显示一条 `[压缩摘要]` + 摘要全文；`off`：不显示摘要详情。
+- `on`：之后每次压缩，显示一条 `[压缩摘要]` + 摘要全文，作为普通完整块进入 FIFO；`off`：不显示 K_summary。
+- 无论 K_summary 是否显示，`compaction/start` 到 `compaction/summary` 之间生效 interval 临时为 0，summary 到达后恢复（见 [完整块与输出顺序](output-flow.md) 3.2.4）。
 - 参数不是 `on`/`off` 时回 `用法：/show-compact <on|off>`，保持旧设置。
 - 不改变 `/compact` 本身的 `上下文已压缩。` 回执。
 - 只影响当前窗口，不持久化。

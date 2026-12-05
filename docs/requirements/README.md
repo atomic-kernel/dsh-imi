@@ -12,8 +12,8 @@
 - [输入、插话与 `/esc`](input-turn-control.md)：一气泡一输入、命令/插话/followup 分流、插话成功气泡、`/esc`。
 - [审批与问卷](interactions.md)：模态、选项/自定义答案、多题、超时、`/esc`。
 - [消息与输入](messages-and-output.md)：过滤、`@`、引用拼装、附件、回答引用。
-- [完整块与输出顺序](output-flow.md)：正文/工具/尝试/异步通知/idle 的可见顺序、临时零间隔与目标 A。
-- [状态与底栏](status-footer.md)：footer、tps/ttft/ctx、idle 提示、N 普通完整块指标。
+- [完整块与输出顺序](output-flow.md)：正文/工具/尝试/异步通知/压缩开始与摘要块/idle 的可见顺序、临时零间隔（含压缩）与目标 A。
+- [状态与底栏](status-footer.md)：footer、tps/ttft/ctx、idle 提示、N 与压缩块指标。
 - [工具与渲染](tools-and-rendering.md)：bash/read/write/edit/问卷/子 agent/通用 fallback。
 - [命令与配置](commands-and-config.md)：命令表、running gate、参数、输出、profile/偏好。
 - [需求定义记录](definitions.md)：本轮定义、明确不做、审核重点。

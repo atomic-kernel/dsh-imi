@@ -33,7 +33,7 @@ ctx 13k/64k (20%) · running · 12 tps · ttft 0.8s
 - 异步通知 N 是普通完整块，和其他块一样进入 OutputFifo；N 的 footer 在 flush 时生成，不是 N 生成时的 status-only footer。
 - N 可以是聚合气泡的最后一块，这时 footer 使用 N 创建时的指标快照；N-only idle 时该聚合气泡就是 idle 提示，不发 D。
 - 目标 A 的 footer 仍按关闭/flush 场景取状态；临时零间隔不改变 footer 口径。
-- 压缩摘要（`[压缩摘要]`）没有 footer。
+- 压缩开始块 K_start 和压缩摘要块 K_summary 都是普通完整块，footer 在 flush 时生成；不是状态提示。
 - 插话成功/未送达/失败、`/esc` 确认等状态提示没有 footer。
 - `[发送失败] 消息未送达。` 没有 footer。
 - 实时命令/审批/问卷/错误文本**不带 footer**，状态不进入底栏；它们不构成 idle 标记。
@@ -67,6 +67,7 @@ ctx 13k/64k (20%) · running · 12 tps · ttft 0.8s
 | 失败/中止的尝试 | `running` |
 | idle 提示 | 无 footer |
 | 异步通知 N | flush 时按普通完整块生成 footer |
+| 压缩块 K_start/K_summary | 与普通完整块相同，flush 时生成 footer |
 
 - 0 模式下每个块立即发送；正常不会把工具/结果留到 idle。
 - 如果 idle 时还有未关闭工具调用，按异常路径处理：全部以 running 刷出，再发 idle 提示；
@@ -87,6 +88,7 @@ ctx 13k/64k (20%) · running · 12 tps · ttft 0.8s
 | 实时命令/审批/问卷/错误 | 无 footer |
 | idle 提示 | 无 footer |
 | 异步通知 N | 与普通完整块相同，flush 时生成 footer |
+| 压缩块 K_start/K_summary | 与普通完整块相同，flush 时生成 footer |
 
 - 聚合 footer 是气泡级，不是块级；聚合里只有工具/结果/尝试时，idle 也可以成为聚合 footer。
 - 临时零间隔期间按生效 interval = 0 的规则发送；footer 仍按块/idle 场景取状态，不因临时零间隔改变。
@@ -167,7 +169,7 @@ percent = min(999, used / contextWindow * 100)
 - 每个完整块在关闭/创建时快照 `BlockMetrics`（turn/step/ttft/tps）；flush 时生成 footer。
 - 生效 interval = 0：
   - 助手正文使用该 step 的 ttft/tps 快照；
-  - 工具/结果/尝试/异步 N 使用创建时的当前或最近值；
+  - 工具/结果/尝试/异步 N/压缩块 K_start/K_summary 使用创建时的当前或最近值；
   - 算不出来显示 `--`。
 - 生效 interval > 0：
   - 聚合气泡的 tps/ttft 取聚合中**最后一个块**的指标快照；
@@ -175,7 +177,7 @@ percent = min(999, used / contextWindow * 100)
   - 算不出来显示 `--`。
 - 临时零间隔只改变发送时机，不改变指标口径。
 - 目标 A 按关闭/flush 场景取指标，不因临时零间隔改变。
-- idle 提示没有指标；N 是普通完整块，参与 flush 指标，不单独带 status-only footer。
+- idle 提示没有指标；N 与压缩块 K_start/K_summary 是普通完整块，参与 flush 指标，不单独带 status-only footer。
 - 指标缺失时不能伪造。
 
 ## 9. 限制
@@ -183,7 +185,7 @@ percent = min(999, used / contextWindow * 100)
 - 只用结算后的模型消息时，拿不到流式过程中的实时 tps/ttft。
 - 失败/中止的尝试需要单独处理才能显示半截内容和 ttft。
 - 压缩后的真实占用依赖上下文投影；只靠 usage 会虚高到下一次请求。
-- 异步 N 是普通完整块，参与 flush 指标；它没有独立的 status-only footer。
+- 异步 N 与压缩块是普通完整块，参与 flush 指标；它们没有独立的 status-only footer。
 - 临时零间隔只改变发送时机，不改变指标口径；`running → idle` 会强制清除临时零间隔原因。
 - 异步通知可能让 idle 提示不再是全局最后一条；idle 只保证本轮 turn 输出最后。
 

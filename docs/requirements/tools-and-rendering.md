@@ -139,7 +139,29 @@
 - 空消息不发；N 是普通完整块，进入 OutputFifo，可以和其他块聚合；footer 在 flush 时生成。
 - 异步通知不恢复临时零间隔；N-only idle 时由 idle footer 作为 idle 提示，不额外发 D。见 [完整块与输出顺序](output-flow.md) 第 4 节。
 
-## 9. 显示控制命令
+## 9. 压缩块
+
+压缩开始：
+
+```text
+[压缩] 已开始压缩。
+```
+
+压缩摘要：
+
+```text
+[压缩摘要]
+<摘要全文>
+```
+
+- `compaction/start` 产生压缩开始块 `K_start`，总是显示。
+- `compaction/summary` 产生压缩摘要块 `K_summary`；仅 `/show-compact` 为 on 时显示。
+- 两者都是普通完整块，进入 OutputFifo，footer 在 flush 时生成；不是状态提示。
+- `K_start` 是压缩零间隔的第一个块；`K_summary` 是最后一个块，之后恢复 interval。
+- 摘要全文由宿主提供，不截断、不做二次摘要；`/compact` 回执不受 `/show-compact` 影响。
+- `K_summary` 从 `compaction/summary` 渲染；随后的 `compact-checkpoint` user/message 不重复显示。
+
+## 10. 显示控制命令
 
 ```text
 /show-tools <正则> <参数行数>
@@ -158,10 +180,10 @@
 - `/show-tools` 只过滤调用气泡；`/show-tools-result` 只过滤结果气泡；两者互不覆盖。
 - `/show-subagent-result [on/off]`：控制 `[子 agent]` 结论通知，默认 on；主 agent 发给子 agent
   的消息/子 agent 工具调用属于 tool/call，不受此开关影响。
-- `/show-compact [on/off]`：控制 `[压缩摘要]` 详细内容；默认 off。
+- `/show-compact [on/off]`：控制压缩摘要块 K_summary 是否显示；默认 off；K_start 总是显示。
 - 不提供“只看进度”的开关。
 
-## 10. 不变量
+## 11. 不变量
 
 1. 所有工具调用和结果默认显示，孤立结果除外。
 2. 已经发出的气泡不修改；晚到结果单独成泡。
@@ -169,3 +191,4 @@
 4. 工具参数/结果的行数/截断可配置；默认 100 字符 / 20 行。
 5. 问卷不重复普通工具卡；子 agent 内部 transcript 不搬进主窗口。
 6. 过滤只影响之后渲染的内容，不重写历史气泡。
+7. 压缩开始块 K_start 和压缩摘要块 K_summary 都是普通完整块；`/show-compact` 只控制 K_summary。
