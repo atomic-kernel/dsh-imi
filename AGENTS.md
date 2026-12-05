@@ -118,7 +118,8 @@ AGENTS.md
 - 2026-12-05：压缩收尾统一到 `compaction/end`；summary 只显示 K_summary，不恢复 interval，end 才恢复。
 - 2026-12-05：summary 去重改为不变量（DSH 保证同一 `compactionId` 至多一条，删除去重需求/状态）；thinkingMs 明确同一 message 的 reasoning 只显示一块，时长累计 reasoning 活跃区间（正文间隔不计，末段到最后一条 delta），只用 `assistant/message.stream` 的 `time0/dt` 重建。
 - 2026-12-05：手动 idle 压缩缺失 end 的恢复点补齐：下一条主 agent `turn/start` 清残留 `compactionZero`（纯 idle 压缩没有 `running → idle`，idle 兜底不成立）；需求/设计/不变量/验收同步。
-- 2026-12-05：需求 3.2.4 的压缩恢复点改为抽象描述（`compaction/end`，或压缩被中断/退出：`/esc`、进程退出、出错），具体事件触发点（`turn/start`/idle/reset）只留在设计。
+- 2026-12-05：需求压缩小节的恢复点改为抽象描述（`compaction/end`，或压缩被中断/退出：`/esc`、进程退出、出错），具体事件触发点（`turn/start`/idle/reset）只留在设计。
 - 2026-12-05：补主 agent 识别：主 agent = 当前会话的 agent（一个进程只维护一个当前会话，旧会话切换后 dispose）；`agent/created` 只接受 `origin !== 'subagent'`，事件按 agent/session 身份过滤；子 agent 的 created 不触发 reset。
 - 2026-12-05：明确“不做后台会话”：任何会话切换前必须停止当前会话（`/new` 运行中拒绝、`/resume` 先中断旧 turn），旧会话 dispose；记为与 dsh-tui park 行为的有意差异（需求/架构/定义记录同步）。
 - 2026-12-05：错误文本简化为固定文案 `[错误] 当前回合失败。`，不解析 `error`/`reason`；删除 `formatAgentError`/`formatTurnError` 和空文本兜底分支，只保留 `turn/step` 先到先发去重。
+- 2026-12-05：需求 3.2 层级整理：审批/问答、压缩都收进 3.2.2 临时零间隔（3.2.2.4/3.2.2.5），原因重叠/验收顺延为 3.2.2.6/3.2.2.7；更新所有 3.2.x 交叉引用。

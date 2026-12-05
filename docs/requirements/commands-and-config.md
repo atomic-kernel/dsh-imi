@@ -227,7 +227,7 @@ ctx: 13k/64k (20%)
 - 无参数：回当前值，例如 `压缩摘要：off`。
 - `on`/`off` 成功回 `压缩摘要：on` / `压缩摘要：off`。
 - `on`：之后每次压缩，显示一条 `[压缩摘要]` + 摘要全文，作为普通完整块进入 FIFO；`off`：不显示 K_summary。
-- 无论 K_summary 是否显示，`compaction/start` 到 `compaction/end` 之间生效 interval 临时为 0，end 到达后恢复（见 [完整块与输出顺序](output-flow.md) 3.2.4）。
+- 无论 K_summary 是否显示，`compaction/start` 到 `compaction/end` 之间生效 interval 临时为 0，end 到达后恢复（见 [完整块与输出顺序](output-flow.md) 3.2.2.5）。
 - 参数不是 `on`/`off` 时回 `用法：/show-compact <on|off>`，保持旧设置。
 - 不改变 `/compact` 本身的 `上下文已压缩。` 回执。
 - 只影响当前窗口，不持久化。
