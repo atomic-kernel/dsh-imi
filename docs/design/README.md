@@ -17,4 +17,5 @@
 - 需求只写最终用户可见行为，不写事件名、timer、数据结构或算法。
 - 输出使用 `assistant/message`（非流式）；完整块进入 FIFO 时不带指标 footer，footer 在 flush 时生成一次；异步 N 与压缩开始/摘要块都是普通完整块。
 - 所有输出走同一个单消费者发送链；`send` 调用顺序 = 气泡顺序，物理顺序由 backend 队列保证。
+- 异常从简：异常场景处理尽可能简单、设计简约，不影响正常场景；只要求用户知道有异常存在，不要求解释具体异常或提供复杂补救；requirements 明确规定的错误文案、失败提示和交互 fail-closed 仍按需求执行。
 - 事件文法以 [DSH 单 Agent 事件序列](../research/dsh-agent-event-sequence.md) 为准。

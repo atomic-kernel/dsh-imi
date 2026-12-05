@@ -12,7 +12,7 @@
 本文的“实时”指：
 
 1. 不经过 `output-interval` 聚合，不等待 FIFO timer；
-2. 不以模型返回推理结果（例如一轮思考结束）为前提、不依赖可能长时间阻塞性工具调用返回结果（如bash sleep）；状态事件到达就立即进入发送链。
+2. 不以模型返回推理结果（例如一轮思考结束）为前提、不依赖可能长时间阻塞性工具调用返回结果（如 bash sleep）；状态事件到达就立即进入发送链。
 
 判断基准是**最后一条状态气泡**所显示的状态；不带状态的气泡不参与判断。running→idle 必须由实时刷出的 idle 标记（idle footer 或 D）表达；idle→running 没有 running 状态变更气泡，由用户自己发送的消息，或新 run 的 running 气泡作为判断依据。发送链/backend 的物理延迟不算违反实时。
 
@@ -57,21 +57,23 @@ idle→running 不发 running 气泡；由以下证据之一确认。
 
 ### 3.1 普通用户消息
 
+> 本文的“正常路径”指 turn 正常结束（`completed`/`max-tokens`），且普通输入没有被丢弃/取消/切换；`error`/`abort`/`blocked` 属异常路径。
+
 - 普通用户消息指会作为插话或 followup 投递给 agent 的输入；实时命令、审批/问卷等待期间的输入不算。
 - 出现 `[插话] 已进入当前回合`：消息已被当前 run 的下一步接收（claim），状态本来就是 running；不产生新的 idle→running。若随后被拒绝/重写而未进入模型，按未送达处理。成功气泡必须在当前 run 的 idle 标记之前（见第 2 节）。
-- 最终没有插话成功，也没有 `未送达/未送入/拒绝` 提示：消息一定会被一个 run 取走（空闲时立即开始新 run，运行中则属于后续 run）；如果期间已有其它唤醒，消息在该 run 中取走，不要求额外再起一个 run。因此后续一定有一次 idle→running（由这条消息或其它唤醒触发）；用户可在新 run 的状态气泡出现前把状态判为 running。成功气泡自身发送失败时本条不保证，以 `[发送失败]` 为准。
-- 分支（均以“最终没有插话成功、也没有未送达/拒绝提示”为前提）：
+- 最终没有插话成功，也没有 `未送达/未送入/拒绝` 提示：正常路径下消息会被一个 run 取走（空闲时立即开始新 run，运行中则属于后续 run）；如果期间已有其它唤醒，消息在该 run 中取走，不要求额外再起一个 run。因此后续会有一次 idle→running（由这条消息或其它唤醒触发）；用户可在新 run 的状态气泡出现前把状态判为 running。成功气泡自身发送失败时本条不保证，以 `[发送失败]` 为准。例外：turn 因 error/abort 结束时，消息可能停泊在 inbox，要等下一次唤醒；此时不保证后续还有新 run，也不额外发成功/未送达提示，错误/中断气泡就是异常信号。`blocked` 的 pending 另见 §3.3 的 `消息可能未送达` 提示。
+- 分支（均以正常路径、“最终没有插话成功、也没有未送达/拒绝提示”为前提）：
   - 发消息前最后一条状态气泡是 `idle`：消息开始新 run（idle→running）；之后的新 run 状态气泡到达前，以消息为 running 证据。
-  - 发消息前最后一条状态气泡是 `running`：消息没有进入当前 run，属于后续 run；当前 run 的 idle 标记可能因发送延迟出现在消息之后，但那是上一轮的 idle，不是最终停止。消息之后的新 run 状态气泡才更新最终状态。
+  - 发消息前最后一条状态气泡是 `running`：消息没有进入当前 run，属于后续 run（同一 run 的后续 turn 若取走它，会先发 `[插话]` 成功气泡，不属于本分支）；当前 run 的 idle 标记可能因发送延迟出现在消息之后，但那是上一轮的 idle，不是最终停止。消息之后的新 run 状态气泡才更新最终状态。
 - 如果消息被明确告知未送达/拒绝，或消息是实时命令/审批/问卷等待期间的输入，则它不是 idle→running 证据，按最后状态气泡判断。
 
 场景：A running → B 普通消息（无插话成功）→ C idle，且 A 与 C 之间没有其它 idle 标记。
 
-- A 所在 run 是 R1；B 没有进入 R1，因此只能属于后续 run R2。
+- A 所在 run 是 R1；正常路径下 B 没有进入 R1，因此属于后续 run R2；error/abort 停泊的 B 不保证 R2。
 - C 是 R1 的 idle 标记；C 仍表示 R1 已结束，但不是“B 没有生效”的证据，也不是最终停止。
-- B 必须保证 C 之后有一个 run R2（没有其它唤醒时由 B 唤醒；已有唤醒时 B 在 R2 中被取走）；R2 的第一条状态气泡（running 或新的 idle）决定最终显示。
-- 更准确地说：C 之后一定还有下一轮；C 本身仍是上一轮 R1 的 idle 标记，不是最终停止。
-- 如果 B 出现插话成功，则 B 属于 R1，C 是 R1 的最终 idle；B 不产生 R2。
+- 正常路径下 B 保证 C 之后有一个 run R2（没有其它唤醒时由 B 唤醒；已有唤醒时 B 在 R2 中被取走）；R2 的第一条状态气泡（running 或新的 idle）决定最终显示。如果 B 是 error/abort 后停泊的消息，C 之后不保证有 R2，等下一次唤醒。
+- 正常路径下，C 之后一定还有下一轮；C 本身仍是上一轮 R1 的 idle 标记，不是最终停止。
+- 如果 B 最终插话成功（随后没有未送达/拒绝提示），则 B 属于 R1，C 是 R1 的最终 idle；B 不产生 R2。
 - 如果 B 收到未送达/拒绝提示，则 B 不是证据；C 仍是 R1 的最终 idle（除非另有唤醒）。
 
 ### 3.2 异步消息唤醒
@@ -84,21 +86,23 @@ idle→running 不发 running 气泡；由以下证据之一确认。
 
 ### 3.3 不能静默丢消息
 
+> 下文的“停泊”只指 turn 因 error/abort/blocked 结束、消息仍留在 inbox 且没有被丢弃；`/esc`、`/resume` 的 abort 是丢弃，按未送达提示处理，不属于停泊。blocked 停泊会发一条 `消息可能未送达`；error/abort 停泊不额外提示。
+
 “没有插话成功 ⇒ 一定唤醒”依赖投递保证：
 
-- 普通消息没有插话成功时，必须保留并触发后续 idle→running；不能静默留在队列里。
-- 如果最终不能送入 agent（被丢弃、取消、会话切换等），只要窗口还能输出，就必须发未送达/拒绝提示；静默丢弃会让用户误判状态。
+- 普通消息没有插话成功时，正常路径下必须保留并触发后续 idle→running；不能静默丢消息。turn 因 error/abort 结束时消息可能停泊，等下一次唤醒；错误/中断气泡即异常信号，不额外逐条提示。
+- `turn/end` 为 `blocked` 且仍有 pending 投递时，core 发一条实时 `[发送失败] 消息可能未送达。`（不带 footer），不清理 pending；pending 之后仍可能在下次唤醒投递。每个 blocked turn 最多一条；claimed 的 `[发送失败] 消息未送达。` 仍按 §4 另发。
+- 如果消息投递失败、被丢弃、取消或会话切换，视为最终未送达；只要窗口还能输出，就必须发未送达/拒绝提示。error/abort 停泊不算最终未送达，等下一次唤醒。
 - 具体投递规则见 [输入、插话与 `/esc`](input-turn-control.md) §3。
 
 ## 4. idle 转变时的输出处理
 
-`running → idle` 到达时，先强制恢复临时零间隔：清除所有原因、锚点和待发送目标，恢复配置值；无论 idle flush 是否含目标 A，原因都不恢复。投递跟踪跨 idle 保留；claimed 未可见的输入按 §3.3 发一条通用未送达提示，不能静默清掉。然后：
+`running → idle` 到达时，先强制恢复临时零间隔：清除所有原因、锚点和待发送目标，恢复配置值；无论 idle flush 是否含目标 A，原因都不恢复。pending 投递跟踪跨 idle 保留；claimed 未可见的输入按 §3.3 发一条通用未送达提示并删除其 delivery entry，不能静默清掉。然后：
 
 1. 取消 A/B 的工具窗口定时器。
 2. 关闭开放的 A/B；完整块进入 FIFO，不自动 flush。
-3. 如果有异常开放的 B：记录 warning；取消 flush 定时器；以 `running` footer flush FIFO；发送 D，结束。如果 B 全被过滤且 FIFO 为空，则只发 D。
-4. 否则取消 flush 定时器，以 `idle` footer flush FIFO。
-5. 如果 FIFO 为空（没有任何块被 flush），发送 D。
+3. 如果有异常开放的 B：记录 warning；取消 flush 定时器；以 `running` footer flush FIFO（FIFO 为空时这次 flush 是 no-op），然后发送 D，结束。
+4. 否则取消 flush 定时器，以 `idle` footer flush FIFO；如果 FIFO 为空（没有任何块被 flush），发送 D，结束。
 
 - D = `[状态变更] idle`，无 footer。
 - 工具窗口与 idle 的先后：timer 先到则块已入 FIFO；idle 先到则取消 timer、drain；两种都只产生一个 idle 标记。
@@ -152,7 +156,7 @@ idle→running 不发 running 气泡；由以下证据之一确认。
 - **idle 强制恢复**：即使目标 A 尚未发送，idle 也清除全部原因、锚点、目标；idle flush 含目标 A 也不恢复原因。
 - **turn/end 不 flush**：多 turn 连续运行时，上一 turn 的输出在下一 `turn/start` 的激活 flush 中发出、footer running；turn 之间不产生 idle 标记。
 - **插话成功顺序**：`[插话] 已进入当前回合` 只出现在当前 run 的 idle 之前；同一 run 的后续 turn claim 仍成功；run 结束后（idle 之后）才取走的消息不发成功气泡，按新 run 处理；claim 后未进入模型按未送达处理。
-- **用户消息证据**：A running → B 普通消息（无插话成功）→ C idle → R2 的 running 或新 idle；C 不是最终停止；B 有插话成功/未送达提示时不产生 R2 推断。
+- **用户消息证据**：正常路径下，A running → B 普通消息（无插话成功）→ C idle → R2 的 running 或新 idle；C 不是最终停止；B 有插话成功/未送达提示时不产生 R2 推断。error/abort 停泊的 B 不保证 R2。
 - **异步唤醒**：idle → job/subagent 完成 → 唤醒型 N 立即发送、footer running，排在 idle 标记之后。
 - **N/idle 顺序**：N 在 idle 前进入 idle 聚合气泡时在 footer 上方、不发 D；已被 timer/用户输入/turn-start 等 flush 时排在 idle 标记之前；N 在下一个 idle 气泡 M2 里时，对 M2 是之前、对上一个 M1 是之后；带 running footer 的块和手动压缩的 idle footer K 块都不是 idle 标记。
 - **手动压缩**：K 带 idle footer 但不是 idle 标记、不发 D；`/esc` 取消后由 `compaction/end` 恢复；缺失 end 由 turn/start/reset 兜底，running 中的压缩由 running→idle 兜底。
@@ -160,7 +164,8 @@ idle→running 不发 running 气泡；由以下证据之一确认。
 - **发送链延迟**：C 排队时 B 到达并唤醒 R2，C 仍先于 R2 输出；前一条 `send` 未返回时 N 仍在正确发送链位置。
 - **send 失败/reset/dispose**：不保证 idle 标记；成功气泡或未送达提示自身发送失败时，状态推断不保证。
 - **投递异常可感知**：steer/followup 跨 idle 后 claim 再 pre-step reject，必须有一条通用 `[发送失败]`；`/esc`、`/resume` 多条排队也只发一条；已可见输入不发未送达。
-- **交互提示失败**：提示发送失败立即 fail-closed，只发通用 `[发送失败]`，不等到超时。
+- **blocked 停泊**：`turn/end` 为 blocked 且仍有 pending 时，发一条 `[发送失败] 消息可能未送达。`；pending 不清，后续唤醒仍可投递；claimed 的 `消息未送达` 单独一条。
+- **交互提示失败**：交互仍 active 时，提示发送失败立即 fail-closed，只发通用 `[发送失败]`，不等到超时。
 
 ## 8. 范围与链接
 

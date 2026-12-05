@@ -171,7 +171,7 @@ backend **不**负责：DSH 会话、命令、agent、审批/问答语义、窗�
   这条也 false 就只记日志。失败气泡可能排在之后已发出的输出后面，不保证紧邻原消息。
 - 核心已标记 closed 时只记日志，不再发失败气泡。
 - 核心不重放、不重试原消息。
-- 审批/问卷提示发送失败：核心按 fail-closed 结束（审批 `unavailable`/`cancelled`，
+- 交互仍 active 时，审批/问卷提示发送失败：核心按 fail-closed 结束（审批 `unavailable`/`cancelled`，
   问卷跳过），不等到交互超时。
 
 ### 出站引用

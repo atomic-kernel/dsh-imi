@@ -26,7 +26,7 @@ DSH 事件是需求语言的一部分，研究文档中出现的事件、概念�
    发送链（单消费者；调用顺序 = 气泡顺序）
         │
         ▼
-   imi_backend_send() → backend 输出区/分段/重试
+   imi_backend_send() → backend 输出点/分段/重试
 
 实时旁路：命令、审批/问卷提示、错误、状态提示、发送失败
         └──────────────────────────────→ 直接进发送链（无 footer）
@@ -39,11 +39,11 @@ D 与 idle 标记（D 是其中一种）：见 status-flow.md
 - D 是状态气泡，不带 footer，不进入 FIFO；D 与 idle 标记（D 是其中一种）见 [状态显示与转变时序](status-flow.md)。
 - flush 只有三种类型：生效 0 的立即 flush；生效 >0 的 interval timer；idle 的特殊 flush。其他事件不定义新的 flush 类型：它们只改变原因/FIFO，或作为实时输出绕过 FIFO。idle 特殊 flush 的细节见 status-flow.md。
 - `outputIntervalSec` 是 `/output-interval` 设置的配置值；`effectiveOutputIntervalSec` 是实际生效值：临时零间隔期间为 0，否则等于配置值。
-- 生效 interval = 0：每个完整块关闭后立即 flush，正常等价于单元素 FIFO；边界一次关闭多个块时合并为一次 flush（一个气泡、一个 footer），见 3.2.2.3 与 status-flow.md。
+- 生效 interval = 0：每个完整块关闭后立即 flush，正常等价于单元素 FIFO；边界一次关闭多个块时合并为一次 flush（一个气泡、一个 footer），见 3.1、3.2.2.3 与 status-flow.md。
 - 生效 interval > 0：FIFO 非空时启动一次性定时器，到点把当前 FIFO 合并成一个气泡发送。
 - 合并按 FIFO 顺序，块之间用空行分隔；空块不入队。
-- 一次 flush 只调用一次 `imi_backend_send()`；footer 在 flush 时生成。
-- 本文区分“入发送链发送”和“送达成功”：目标 A/原因清除以 flush 进入发送链为准；idle 标记、失败提示本身是否可见、fail-closed 等依赖实际送达的语义以 backend `send` 返回 true 为准。
+- 一次 flush 只入队一条逻辑消息（对应一次 `imi_backend_send()` 调用）；发送失败后的通用失败气泡是发送链的独立补偿，不计入该 flush。footer 在 flush 时生成。
+- 目标 A/原因清除以 flush 入发送链为准，不等待 backend 送达结果。`send` 失败只记日志并补一条通用 `[发送失败] 消息未送达。`，不重试/不重放；除审批/问卷提示需要 await 结果、且交互仍 active 时按 fail-closed 处理外（见 3.2.2.4），其它输出不关心 `send` 的返回值。idle 标记、失败提示本身不保证可见。
 - 实时命令、审批/问答提示、错误文本不进入 FIFO，直接进发送链，**不带 footer**。
 - 状态提示、`[发送失败]` 也不进入 FIFO，直接进发送链，不带 footer（见 3.3）。
 - A/B/C/E/N/K_start/K_summary 的 footer 状态在 flush 时确定；不修改已经入队的文本。
@@ -52,7 +52,7 @@ D 与 idle 标记（D 是其中一种）：见 status-flow.md
 
 ## 2. 完整块
 
-公共规则：A/B 有工具窗口（`toolSettleDelayMs`），只有 A 能成为目标 A；C/E/N/K 都是普通完整块——创建即入 FIFO，无窗口、不吸收工具、不参与目标 A、不恢复临时零间隔；块关闭/进入发送链后不再修改。所有完整块入 FIFO 时不带 footer，footer 在 flush 时生成；`/show-*` 只影响 render，不改变块创建、窗口、目标归属或 FIFO 入队；render 为空按空块丢弃。
+公共规则：A/B 有工具窗口（`toolSettleDelayMs`），只有 A 能成为目标 A；C/E/N/K 都是普通完整块——创建即入 FIFO，无窗口、不吸收工具、不参与目标 A、不恢复临时零间隔；块关闭/进入发送链后不再修改。所有完整块入 FIFO 时不带 footer，footer 在 flush 时生成；`/show-*` 只影响 render，不改变块创建、窗口、目标归属或非空块的 FIFO 顺序；render 为空按空块丢弃。
 
 ### 2.1 A：assistant 正文块
 
@@ -85,7 +85,7 @@ D 与 idle 标记（D 是其中一种）：见 status-flow.md
 - 窗口到期仍无结果：B 只带调用信息关闭；结果之后按 C 发送。
 - 多个 B 按 `tool/call` 发生顺序输出；每个 call 独立成块。
 - 每个 `tool/result` 必须按 `callId` 绑定到对应的开放块；不能只按“当前 B”猜测归属。
-- `step/start` 或 `turn/start` 时仍有开放 B 属于异常：记录 warning，按创建顺序关闭；随后边界 flush 的 footer 为 `running`。
+- `step/start` 或 `turn/start` 时仍有开放 B 属于异常：记录 warning，按创建顺序关闭。`step/start` 在生效 interval 为 0 时边界 flush 的 footer 为 `running`，生效 interval >0 时只入 FIFO，按 interval/idle 规则取 footer；`turn/start` 总会激活 `turnZero` 并以 `running` footer flush。
 
 ### 2.3 C：独立工具结果
 
@@ -123,7 +123,7 @@ D 与 idle 标记（D 是其中一种）：见 status-flow.md
 - `effectiveOutputIntervalSec > 0` 时，FIFO 第一次非空启动一次性定时器。
 - 到点 flush 当前 FIFO；如果之后又有新块，重新启动定时器。
 - 普通 interval flush 的 footer 取 flush 时当前 status；正常运行时为 `running`（idle 的特殊 flush 见 status-flow.md）。
-- `effectiveOutputIntervalSec = 0` 时没有 interval 定时器，每个完整块关闭后立即 flush；边界事件一次关闭多个块时合并为一次 flush（`turn/start` 见 3.2.2.3，idle 见 status-flow.md）。
+- `effectiveOutputIntervalSec = 0` 时没有 interval 定时器，每个完整块关闭后立即 flush；边界事件一次关闭多个块时合并为一次 flush（`step/start` 见本节，`turn/start` 见 3.2.2.3，idle 见 status-flow.md）。
 - `step/start` 边界：生效 interval >0 时只关闭 A/B 入 FIFO，允许一个 turn 内跨 step 聚合；生效 interval =0（配置为 0 或临时零间隔）时边界块立即 flush。
 
 ### 3.2 `/output-interval`、用户消息与临时零间隔
@@ -170,7 +170,7 @@ D 与 idle 标记（D 是其中一种）：见 status-flow.md
 
 生效：
 
-- `imi_core_input()` 判定一条消息为非命令用户消息时生效。
+- `imi_core_input()` 判定一条消息为会作为插话或 followup 投递的普通消息时生效；实时命令、skill、审批/问卷回答不算。
 - core 必须先登记原始 `UserMessage` 的 id，再把同一条消息投递给 agent；具体投递接口见设计。
 
 两个锚点：
@@ -183,7 +183,7 @@ D 与 idle 标记（D 是其中一种）：见 status-flow.md
 目标 A：
 
 - 在本次触发之后、所有等待中的用户输入都已可见或已被移除之后，产生的第一条**进入发送链**的非空 `assistant/message` A 块。
-- 触发前已在 FIFO 的 A 不算目标，会在下一次 flush 中发送；仍在工具窗口里的 A 也不算目标，关闭后因生效 0 立即发送。两者都不结束本原因。
+- 触发前已在 FIFO 的 A 不算目标，会随触发时的激活 flush（或下一次 flush）发送；仍在工具窗口里的 A 也不算目标，关闭后因生效 0 立即发送。两者都不结束本原因。
 - 新的用户输入会使之前尚未发送的 A 不再作为本原因的目标；旧 A 即使后来发送，也不结束本原因。
 - 目标 A 被某次 flush 包含（单独或与其他块聚合）即算发送；本原因在该 flush 入发送链之后清除。
 - A 渲染后 trim 为空（无可见 reasoning/text/工具段）：清掉本次目标，同一 turn 内继续等下一 A；本原因不结束。若到 `turn/end` 仍没有目标 A，按 `turn/end` 规则处理；目标 A 在 `turn/end` 之后才变空时，本原因结束（除非仍有未 claim 输入）。
@@ -259,10 +259,10 @@ D 与 idle 标记（D 是其中一种）：见 status-flow.md
 - 同一个 A 可以同时结束多个原因；只满足其中一个时，只结束该原因。
 - 原因清除发生在目标 A 所在 flush 入发送链之后；清除一个原因后原因集合仍非空，继续保持 0。
 - 目标 A 所在 flush 已清空 FIFO，因此清除原因后不启动 interval 定时器；恢复配置值不改变已经入队的气泡。
-- N、K_start/K_summary、idle 标记（D 或 idle footer）、实时命令/错误、命令回复、FIFO 中已有的 A 发送，都不恢复临时零间隔。
+- N、K_start/K_summary、实时命令/错误、命令回复，以及非目标 A 的发送，都不清除临时零间隔原因；idle 标记本身不恢复原因，`running → idle` 的强制恢复见下一条。
 - 配置值本来就是 0 时，临时零间隔没有额外效果；仍按目标规则清理原因。
 - `/output-interval` 只改配置值，不清除任何原因、锚点或目标；设置后按当前生效 interval 处理 FIFO。
-- `running → idle` 时强制清除所有原因、待处理输入和待发送目标，恢复 `effectiveOutputIntervalSec = outputIntervalSec`；见 status-flow.md。
+- `running → idle` 时强制清除所有原因、锚点和待发送目标，恢复 `effectiveOutputIntervalSec = outputIntervalSec`；pending 投递跟踪跨 idle 保留，claimed 未可见按丢失结算，见 status-flow.md。
 - `/new` 成功、`/resume` 实际切换成功或主 agent 替换时清除所有原因、锚点和目标；`/resume` 目标=当前/恢复失败不 reset；旧会话未 flush 的完整块和状态丢弃，已进入发送链的气泡先发完，新会话不继承旧状态。切换前已排队、尚未可见的普通消息由 core 发一条通用未送达提示（不要求列内容），不能静默清掉。
 
 ##### 3.2.2.7 验收至少覆盖
@@ -281,8 +281,9 @@ D 与 idle 标记（D 是其中一种）：见 status-flow.md
 - 实时输出没有 footer，不构成 idle 标记；状态显示与顺序见 status-flow.md。
 - `/status`、审批/问卷提示、错误、`[插话]`/`/esc` 确认等状态提示、`[发送失败]` 都直接进发送链，不进入 FIFO、**不 flush 待聚合 FIFO**、不带 footer、不参与聚合或 idle 标记；可能插到待聚合正文前面。
 - 实时命令不触发、不恢复临时零间隔，也不消耗目标 A；例外见 3.2.1（`/output-interval`）和 3.2.2.4（审批/问答）。
-- 错误固定 `[错误] 当前回合失败。`，不解析内容；同一个 turn 只发一条：`agent/error` 与 `turn/end` error 先到先发，后到忽略。`agent/error` 立即发送、不缓存；`turn/end` 只有 `error` 会补发，且只作为没有观察到 `agent/error` 时的兜底；`aborted`、`max-tokens`、`blocked` 不额外发气泡。
-- 发送失败：核心记日志并发 `[发送失败] 消息未送达。`；不带 footer；可能排在之后已发出的输出后面；自身失败只记日志，不递归/重试/重放。审批/问卷提示发送失败按 fail-closed 结束。
+- 错误固定 `[错误] 当前回合失败。`，不解析内容；同一个 turn 只发一条：`agent/error` 与 `turn/end` error 先到先发，后到忽略；旧 turn 的迟到错误可忽略。`agent/error` 立即发送、不缓存；`turn/end` 只有 `error` 会补发，且只作为没有观察到 `agent/error` 时的兜底；`aborted`、`max-tokens`、`blocked` 不额外发 `[错误]` 气泡。
+- `turn/end` 为 `blocked` 且仍有 pending 投递时，发一条 `[发送失败] 消息可能未送达。`；实时旁路、无 footer，不清理 pending。
+- 发送失败：核心记日志并发 `[发送失败] 消息未送达。`；不带 footer；可能排在之后已发出的输出后面；自身失败只记日志，不递归/重试/重放。审批/问卷提示在交互仍 active 时发送失败按 fail-closed 结束。
 - 状态提示的具体触发与文案见 [输入、插话与 `/esc`](input-turn-control.md)、[审批与问卷](interactions.md)、[命令与配置](commands-and-config.md)、[状态与底栏](status-footer.md)；它们不改变临时零间隔原因，也不消耗目标 A。
 
 验收至少覆盖：

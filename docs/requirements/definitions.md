@@ -86,7 +86,7 @@
 
 - 最后一条状态气泡的 footer 表示当前 running/idle；无状态气泡跳过。
 - running→idle 用实时 idle 标记（idle footer 或 D）；idle→running 不发 running 气泡。
-- 普通消息最终没有插话成功、也没有未送达提示时，一定会被一个后续 run 取走（没有其它唤醒时由它触发 idle→running）；用户消息可作为状态证据。A running → B 普通消息（无插话成功）→ C idle（A-C 间无其它 idle）时，C 是 B 之前 run 的 idle，B 保证后续 run（没有其它唤醒时由 B 唤醒）。
+- 正常路径下，普通消息最终没有插话成功、也没有未送达提示时，会被一个后续 run 取走（没有其它唤醒时由它触发 idle→running）；用户消息可作为状态证据。A running → B 普通消息（无插话成功）→ C idle（A-C 间无其它 idle）时，C 是 B 之前 run 的 idle，B 保证后续 run（没有其它唤醒时由 B 唤醒）。error/abort 停泊的普通消息等下一次唤醒，不保证后续 run；错误/中断气泡即异常信号。blocked 停泊发一条 `[发送失败] 消息可能未送达。`，pending 不清理。
 - `[插话] 已进入当前回合` 只属于当前 run，必须在 idle 标记之前；在后续 run 取走不算插话成功。
 - 异步 job/subagent 等唤醒以带 running footer 的 N 立即显示。
 
@@ -127,4 +127,4 @@
 7. footer 固定格式和 `--` 占位。
 8. `/show-compact` 默认 off、`/show-subagent-result` 默认 on。
 9. A/B 的工具窗口（`toolSettleDelayMs`，默认 500ms）是需求，不是可删的实现细节；C/E 不受窗口影响。
-10. 没有插话成功的普通消息必须触发 idle→running，不能静默丢弃；`[插话]` 成功只属于当前 run，必须在 idle 标记之前。
+10. 正常路径下，没有插话成功的普通消息必须触发 idle→running，不能静默丢弃；error/abort 停泊的消息等下一次唤醒，错误/中断气泡即异常信号；blocked 停泊发一条 `[发送失败] 消息可能未送达。`，pending 不清理。`[插话]` 成功只属于当前 run，必须在 idle 标记之前。
