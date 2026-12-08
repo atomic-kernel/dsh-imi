@@ -199,6 +199,17 @@ bot [bash] (npm test)
 
 ### 安装
 
+从 npm 安装（推荐）：
+
+```sh
+dsh plugin --profile imi add @deepseek-harness-imi/dsh-imi
+```
+
+npm 方式不需要 clone、`npm install` 或 `setup-profile`；装完后直接看下面的
+[选择 backend 并启动](#选择-backend-并启动)。
+
+从源码安装：
+
 ```sh
 git clone https://github.com/atomic-kernel/dsh-imi.git
 cd dsh-imi
