@@ -40,7 +40,11 @@ export function createHost(overrides = {}) {
     showThinking: { enabled: true, maxLines: 20 },
     showCompact: false,
     showSubagentResult: true,
-    toolArgMaxChars: 100,
+    argsLineWidth: 150,
+    toolResultsLineWidth: 500,
+    textResultsLineWidth: 10000,
+    separator: '〰︎〰︎ .｡oO ( 🐳 ) 〰︎〰︎',
+    markdown: false,
   }
 
   const state = {

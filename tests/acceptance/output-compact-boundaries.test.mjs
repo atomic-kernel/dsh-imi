@@ -21,7 +21,7 @@ import {
   assertFooter,
   assertSendTexts,
 } from '../helpers/acceptance-asserts.mjs'
-import { COMPACT_START_TEXT, IDLE_TEXT } from '../helpers/golden-texts.mjs'
+import { COMPACT_START_TEXT, IDLE_TEXT, SECTION_SEPARATOR } from '../helpers/golden-texts.mjs'
 
 test('compaction/start flushes old FIFO first, then K_start as its own bubble', async () => {
   const h = createMachineHarness({
@@ -107,7 +107,7 @@ test('step/start closes multiple open B blocks into one bubble/one footer', asyn
   await h.settle()
 
   assert.equal(h.texts().length, 1)
-  assertBodyContains(h.texts()[0], ['[bash] (a)', '', '[bash] (b)'])
+  assertBodyContains(h.texts()[0], ['[bash] (a)', SECTION_SEPARATOR, '[bash] (b)'])
   assertFooter(h.texts()[0], { status: 'running' })
   assert.ok(h.warnings.some(line => line.includes('tool block still open')))
 })

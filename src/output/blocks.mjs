@@ -1,4 +1,5 @@
-// A/B/C/E/N/K 统一构造、join、attemptTexts、finalize。纯函数：不读 machine/deps、不 emit。
+// A/B/C/E/N/K 统一构造、join、attemptTexts、finalize。构造/join 是纯函数；
+// finalize 只读取注入的 render/prefsSnapshot，不读 machine、不 emit。
 // id/metrics/thinkingMs 由 machine 传入。
 
 export function joinContent(content, wantedType) {

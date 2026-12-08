@@ -13,6 +13,7 @@ import {
   makeResult, makeTool, makeToolResult, finalize,
 } from './blocks.mjs'
 import { cancelTimer, ensureTimer, isEmpty as fifoEmpty, push as fifoPush, spliceAll } from './fifo.mjs'
+import { footerSeparator, joinSections } from './format.mjs'
 import {
   beginBatch, claim, clearSteer, createLedger, discard, endBatch, failAll as ledgerFailAll,
   failClaimed as ledgerFailClaimed, firstPendingId, hasPending, markVisible, noteBatchLoss,
@@ -602,8 +603,9 @@ function flush(machine, footerStatus = machine.status) {
   if (fifoEmpty(machine.fifo)) return false
   const batch = spliceAll(machine.fifo)
   const last = batch[batch.length - 1]
-  const text = batch.map(item => item.text).join('\n\n')
-    + '\n'
+  const prefs = machine.deps.prefsSnapshot()
+  const text = joinSections(batch.map(item => item.text), prefs)
+    + footerSeparator(prefs)
     + machine.deps.footer(footerStatus, currentCtx(machine), last.metrics)
   enqueue(machine, text)
   clearSentTargets(machine.zero, new Set(batch.map(item => item.id)))

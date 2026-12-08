@@ -3,7 +3,7 @@
 import { ESC_INTERRUPTED } from './texts.mjs'
 
 /**
- * @param {{session:object, output:object, compact:object, logger:object, reply:(text:string)=>void}} deps
+ * @param {{session:object, output:object, compact:object, logger:object, reply:(text:string, options?:{raw?:boolean})=>void}} deps
  */
 export function runEsc({ session, output, compact, logger, reply }) {
   let agent = null

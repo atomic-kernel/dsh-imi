@@ -23,8 +23,8 @@ dsh-imi 是 DSH 的**界面/窗口**，不是第二套 agent、工具或配置�
    切换时旧会话 dispose，不并存。
 3. **只有文本过界。**
    核心不知道平台 message id、sender、群/私聊、输出点和平台能力；backend 不知道
-   DSH 会话、命令、agent 和审批语义。核心只知道自己的 DSH `UserMessage` id，用于
-   输出流控的插话锚点，不把它当作平台身份。
+   DSH 会话、命令语义、agent 和审批语义；只可静态读取核心命令目录做输入补全。
+   核心只知道自己的 DSH `UserMessage` id，用于输出流控的插话锚点，不把它当作平台身份。
 4. **dsh-tui 是默认行为基线。**
    dsh-imi 的用户可见行为默认照 dsh-tui；无法映射到 IM 的行为（没有输入框、菜单、
    可替换 transcript、dock 等）时，先记录到需求定义记录，不自行发明。
@@ -96,7 +96,7 @@ IM 客户端 ── IM 协议 ── IM 服务器/网关
 | 层 | 负责 |
 |---|---|
 | 核心 | 单窗口、窗口设置、偏好、命令、审批/问答、会话创建/恢复、preset 选择/持久化、DSH Host 调用、输出流控 |
-| backend | IM 连接/登录/重连、消息过滤、剔除 `@bot`、引用拼装、输出点、长文本分段、发送队列、平台限长/重试 |
+| backend | IM 连接/登录/重连、消息过滤、剔除 `@bot`、引用拼装、输出点、长文本分段、发送队列、平台限长/重试、可选的输入联想（只读核心命令目录） |
 | DSH Host | agent、工具、会话、命令、permission、working directory、审批/问答 waterfall、agent preset 注册/挂载 |
 
 核心不负责：判断是否 `@`/私聊/引用、记录 sender/message id、维护输出点、平台分段、重放 `send`。
@@ -124,7 +124,7 @@ backend 不负责：创建/恢复会话、解析命令、审批/问答业务语�
 
 ## 6. 文档
 
-- [backend 合同](backend-contract.md)：core↔backend 的四个函数、过滤、引用、输出点、发送。
+- [backend 合同](backend-contract.md)：core↔backend 的四个函数、核心命令目录、过滤、引用、输出点、发送。
 - [输出流控](output-flow.md)：完整块、工具窗口（默认 500ms）、OutputFifo、临时零间隔/目标 A（含压缩）、idle 折叠、N 与压缩开始/摘要块、自动唤醒标记/唤醒锚点、单消费者发送链。
 - [需求索引](../requirements/README.md)：窗口/会话、输入/插话/`/esc`、交互、输出、底栏、工具、命令。
 - [研究索引](../research/README.md)：DSH 事件序列、异步消息、dsh-tui 行为证据。

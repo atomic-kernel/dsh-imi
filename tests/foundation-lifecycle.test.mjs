@@ -6,8 +6,12 @@ import { createInstanceGuard, createRuntime } from '../src/lifecycle.mjs'
 const CORE = Object.freeze({
   backend: 'fake-tui',
   toolSettleDelayMs: 500,
-  toolArgMaxChars: 100,
   outputIntervalSec: 0,
+  argsLineWidth: 150,
+  toolResultsLineWidth: 500,
+  textResultsLineWidth: 10000,
+  separator: '〰︎〰︎ .｡oO ( 🐳 ) 〰︎〰︎',
+  markdown: false,
 })
 const RAW = Object.freeze({ backend: 'fake-tui', server: '127.0.0.1:1' })
 

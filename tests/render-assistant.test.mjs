@@ -3,13 +3,19 @@ import assert from 'node:assert/strict';
 
 import { render } from '../src/output/render.mjs';
 
+const SEP = '〰︎〰︎ .｡oO ( 🐳 ) 〰︎〰︎';
+
 const DEFAULT_PREFS = {
   showTools: { pattern: /.*/, maxArgLines: 1 },
   showToolsResult: { pattern: /.*/, maxResultLines: 20 },
   showThinking: { enabled: true, maxLines: 20 },
   showCompact: false,
   showSubagentResult: true,
-  toolArgMaxChars: 100,
+  argsLineWidth: 150,
+  toolResultsLineWidth: 500,
+  textResultsLineWidth: 10000,
+  separator: SEP,
+  markdown: false,
 };
 
 function prefs({
@@ -18,7 +24,11 @@ function prefs({
   showThinking,
   showCompact,
   showSubagentResult,
-  toolArgMaxChars,
+  argsLineWidth,
+  toolResultsLineWidth,
+  textResultsLineWidth,
+  separator,
+  markdown,
 } = {}) {
   return {
     showTools: { ...DEFAULT_PREFS.showTools, ...showTools },
@@ -26,7 +36,11 @@ function prefs({
     showThinking: { ...DEFAULT_PREFS.showThinking, ...showThinking },
     showCompact: showCompact ?? DEFAULT_PREFS.showCompact,
     showSubagentResult: showSubagentResult ?? DEFAULT_PREFS.showSubagentResult,
-    toolArgMaxChars: toolArgMaxChars ?? DEFAULT_PREFS.toolArgMaxChars,
+    argsLineWidth: argsLineWidth ?? DEFAULT_PREFS.argsLineWidth,
+    toolResultsLineWidth: toolResultsLineWidth ?? DEFAULT_PREFS.toolResultsLineWidth,
+    textResultsLineWidth: textResultsLineWidth ?? DEFAULT_PREFS.textResultsLineWidth,
+    separator: separator ?? DEFAULT_PREFS.separator,
+    markdown: markdown ?? DEFAULT_PREFS.markdown,
   };
 }
 
@@ -54,24 +68,24 @@ test('A1 text only', () => {
   assert.equal(render(assistant({ text: 'hello' }), prefs()), 'hello');
 });
 
-test('A2 thinking duration is floor seconds and sections use blank lines', () => {
+test('A2 plain thinking and body use the configured separator', () => {
   assert.equal(
     render(assistant({ reasoningText: 'think', text: 'hello', thinkingMs: 12300 }), prefs()),
-    '[思考] · 12s\nthink\n\nhello',
+    `[思考] · 12s\nthink\n${SEP}\nhello`,
   );
 });
 
 test('A3 duration below 1s is omitted', () => {
   assert.equal(
     render(assistant({ reasoningText: 'think', text: 'hello', thinkingMs: 999 }), prefs()),
-    '[思考]\nthink\n\nhello',
+    `[思考]\nthink\n${SEP}\nhello`,
   );
 });
 
 test('A4 undefined duration is omitted', () => {
   assert.equal(
     render(assistant({ reasoningText: 'think', text: 'hello' }), prefs()),
-    '[思考]\nthink\n\nhello',
+    `[思考]\nthink\n${SEP}\nhello`,
   );
 });
 
@@ -98,7 +112,7 @@ test('A7 thinking lines are truncated with a standalone ellipsis', () => {
       assistant({ reasoningText: 'a\nb', thinkingMs: 5000, text: 't' }),
       prefs({ showThinking: { maxLines: 1 } }),
     ),
-    '[思考] · 5s\na\n…\n\nt',
+    `[思考] · 5s\na\n...\n${SEP}\nt`,
   );
 });
 
@@ -108,7 +122,7 @@ test('A8 zero thinking lines keeps only the header', () => {
       assistant({ reasoningText: 'a\nb\nc', thinkingMs: 5000, text: 't' }),
       prefs({ showThinking: { maxLines: 0 } }),
     ),
-    '[思考] · 5s\n\nt',
+    `[思考] · 5s\n${SEP}\nt`,
   );
 });
 
@@ -117,7 +131,7 @@ test('A9 absorbed bash segment follows the body', () => {
     text: 'ok',
     segments: [bashSegment({ result: { text: 'hi', isError: false } })],
   });
-  assert.equal(render(block, prefs()), 'ok\n\n[bash] (echo hi)\nhi');
+  assert.equal(render(block, prefs()), `ok\n${SEP}\n[bash] (echo hi)\nhi`);
 });
 
 test('A10 filtered result leaves only the call header', () => {
@@ -127,7 +141,7 @@ test('A10 filtered result leaves only the call header', () => {
   });
   assert.equal(
     render(block, prefs({ showToolsResult: { pattern: /^read$/ } })),
-    'ok\n\n[bash] (echo hi)',
+    `ok\n${SEP}\n[bash] (echo hi)`,
   );
 });
 
@@ -153,7 +167,10 @@ test('A13 multiple absorbed tool segments keep call order', () => {
       bashSegment({ command: 'b', result: { text: 'b-out', isError: false } }),
     ],
   });
-  assert.equal(render(block, prefs()), '[bash] (a)\na-out\n\n[bash] (b)\nb-out');
+  assert.equal(
+    render(block, prefs()),
+    `[bash] (a)\na-out\n${SEP}\n[bash] (b)\nb-out`,
+  );
 });
 
 test('A14 generic tool segment', () => {
@@ -168,7 +185,7 @@ test('A14 generic tool segment', () => {
   assert.equal(render(block, prefs()), '[mytool] ({"x":1})\nok');
 });
 
-test('A15 generic error in A uses the normal call header', () => {
+test('A15 generic error uses the normal call header plus the error marker', () => {
   const block = assistant({
     segments: [{
       callId: 'call-generic',
@@ -183,11 +200,11 @@ test('A15 generic error in A uses the normal call header', () => {
   });
   assert.equal(
     render(block, prefs()),
-    '[mytool] ({"x":1})\nToolError: EACCES — denied',
+    '[mytool] ({"x":1})\n[dsh错误：工具失败]\nToolError: EACCES — denied',
   );
 });
 
-test('A16 specialized error in A keeps the specialized call header', () => {
+test('A16 specialized error in A uses the same marker', () => {
   const block = assistant({
     segments: [bashSegment({
       result: {
@@ -199,7 +216,7 @@ test('A16 specialized error in A keeps the specialized call header', () => {
   });
   assert.equal(
     render(block, prefs()),
-    '[bash] (echo hi)\nToolError: EACCES — denied',
+    '[bash] (echo hi)\n[dsh错误：工具失败]\nToolError: EACCES — denied',
   );
 });
 
@@ -224,34 +241,119 @@ test('A19 zero thinking lines with only thinking keeps the duration header', () 
   );
 });
 
+test('A20 assistant body is not escaped in markdown', () => {
+  const body = '# title\n\n```js\nx\n```';
+  assert.equal(render(assistant({ text: body }), prefs({ markdown: true })), body);
+});
+
+test('A21 text lines are width-truncated and the marker is not budgeted', () => {
+  const long = 'x'.repeat(12);
+  assert.equal(
+    render(assistant({ text: long }), prefs({ textResultsLineWidth: 10 })),
+    `${'x'.repeat(10)}...`,
+  );
+});
+
+test('A22 markdown thinking blockquote and width exclude the > prefix', () => {
+  const block = assistant({ reasoningText: 'x'.repeat(12), thinkingMs: 2000, text: 'body' });
+  assert.equal(
+    render(block, prefs({ markdown: true, textResultsLineWidth: 10 })),
+    `_思考 · 2s_\n> ${'x'.repeat(10)}...\n\n---\n\nbody`,
+  );
+});
+
+test('A23 markdown thinking keeps empty lines as bare >', () => {
+  assert.equal(
+    render(assistant({ reasoningText: 'a\n\nb' }), prefs({ markdown: true })),
+    '_思考_\n> a\n>\n> b',
+  );
+});
+
+test('A24 markdown A sections use thematic breaks', () => {
+  const block = assistant({
+    reasoningText: 'think',
+    thinkingMs: 3000,
+    text: 'body',
+    segments: [bashSegment({ result: { text: 'hi', isError: false } })],
+  });
+  assert.equal(
+    render(block, prefs({ markdown: true })),
+    [
+      '_思考 · 3s_',
+      '> think',
+      '',
+      '---',
+      '',
+      'body',
+      '',
+      '---',
+      '',
+      '**bash**(`echo hi`)',
+      '',
+      '---',
+      '',
+      '```text',
+      'hi',
+      '```',
+    ].join('\n'),
+  );
+});
+
+test('A25b line and width truncation keep both markers as ...', () => {
+  const block = assistant({ reasoningText: 'abcdef\nsecond', thinkingMs: 5000, text: 't' });
+  assert.equal(
+    render(block, prefs({ showThinking: { maxLines: 1 }, textResultsLineWidth: 1 })),
+    `[思考] · 5s\na...\n...\n${SEP}\nt`,
+  );
+  assert.equal(
+    render(block, prefs({ showThinking: { maxLines: 1 }, textResultsLineWidth: 2 })),
+    `[思考] · 5s\nab...\n...\n${SEP}\nt`,
+  );
+});
+
+test('A26b leading/trailing whitespace-only lines are trimmed', () => {
+  assert.equal(render(assistant({ text: '\n  \nhello\n ' }), prefs()), 'hello');
+});
+
+test('A25 empty separator behaves like a blank line', () => {
+  const block = assistant({ reasoningText: 'r', text: 't' });
+  assert.equal(render(block, prefs({ separator: '' })), '[思考]\nr\n\nt');
+});
+
 test('empty block and unknown kind render to empty string', () => {
   assert.equal(render(null, prefs()), '');
   assert.equal(render({ kind: 'unknown' }, prefs()), '');
 });
 
-test('E1 attempt with thinking and body', () => {
+test('E1 attempt reuses assistant rendering and appends the warning', () => {
   assert.equal(
     render({ kind: 'attempt', reasoningText: 'r', text: 't' }, prefs()),
-    '[尝试]\nr\n\nt',
+    `[思考]\nr\n${SEP}\nt\n[WARNING：回合中断]`,
   );
 });
 
 test('E2 attempt with only thinking', () => {
-  assert.equal(render({ kind: 'attempt', reasoningText: 'r', text: '' }, prefs()), '[尝试]\nr');
+  assert.equal(
+    render({ kind: 'attempt', reasoningText: 'r', text: '' }, prefs()),
+    '[思考]\nr\n[WARNING：回合中断]',
+  );
 });
 
-test('E3 attempt with only thinking is empty when thinking is off', () => {
+test('E3 attempt with only thinking is warning-only when thinking is off', () => {
   assert.equal(
     render(
       { kind: 'attempt', reasoningText: 'r', text: '' },
       prefs({ showThinking: { enabled: false } }),
     ),
-    '',
+    '[WARNING：回合中断]',
   );
 });
 
 test('E4 attempt with only body', () => {
-  assert.equal(render({ kind: 'attempt', reasoningText: '', text: 't' }, prefs()), '[尝试]\nt');
+  assert.equal(
+    render({ kind: 'attempt', reasoningText: '', text: 't' }, prefs()),
+    't\n[WARNING：回合中断]',
+  );
 });
 
 test('E5 attempt thinking lines are truncated', () => {
@@ -260,18 +362,21 @@ test('E5 attempt thinking lines are truncated', () => {
       { kind: 'attempt', reasoningText: 'r1\nr2', text: 't' },
       prefs({ showThinking: { maxLines: 1 } }),
     ),
-    '[尝试]\nr1\n…\n\nt',
+    `[思考]\nr1\n...\n${SEP}\nt\n[WARNING：回合中断]`,
   );
 });
 
-test('E6 whitespace-only attempt body is empty', () => {
-  assert.equal(render({ kind: 'attempt', reasoningText: '', text: '  \n ' }, prefs()), '');
+test('E6 whitespace-only attempt body still emits the warning', () => {
+  assert.equal(
+    render({ kind: 'attempt', reasoningText: '', text: '  \n ' }, prefs()),
+    '[WARNING：回合中断]',
+  );
 });
 
 test('E7 already joined multi-block attempt text is preserved', () => {
   assert.equal(
     render({ kind: 'attempt', reasoningText: 'r\n(block2)', text: '' }, prefs()),
-    '[尝试]\nr\n(block2)',
+    '[思考]\nr\n(block2)\n[WARNING：回合中断]',
   );
 });
 
@@ -281,7 +386,21 @@ test('E8 zero thinking lines with only thinking keeps the attempt header', () =>
       { kind: 'attempt', reasoningText: 'r', text: '' },
       prefs({ showThinking: { maxLines: 0 } }),
     ),
-    '[尝试]',
+    '[思考]\n[WARNING：回合中断]',
+  );
+});
+
+test('E9 markdown attempt separates the warning with a blank line', () => {
+  assert.equal(
+    render({ kind: 'attempt', reasoningText: '', text: 't' }, prefs({ markdown: true })),
+    't\n\n[WARNING：回合中断]',
+  );
+});
+
+test('E10 empty attempt is never empty', () => {
+  assert.equal(
+    render({ kind: 'attempt', reasoningText: '', text: '' }, prefs()),
+    '[WARNING：回合中断]',
   );
 });
 
@@ -306,10 +425,4 @@ test('questionnaire segment inside A is skipped', () => {
     }],
   });
   assert.equal(render(block, prefs()), 'ok');
-});
-
-test('assistant and attempt bodies are not subject to the 1000-character cap', () => {
-  const long = 'x'.repeat(1200);
-  assert.equal(render(assistant({ text: long }), prefs()), long);
-  assert.equal(render({ kind: 'attempt', reasoningText: '', text: long }, prefs()), `[尝试]\n${long}`);
 });

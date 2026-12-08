@@ -44,7 +44,7 @@ DSH session/event + agent 事件
 
 - 状态机拥有：`mainAgent`、`status`、`delivery`、`zero`、目标指针、`openBlocks`、FIFO、flush timer、`calls`、`runAnchor`、指标、发送链、`closed`。
 - `render(block, prefs)` 是纯函数：输入块和当前窗口显示偏好快照，输出文本；空文本 = 空块丢弃。它不改变块、原因、目标或 FIFO；更新 `prefs` 由 core 的 `/show-*` 命令负责。
-- 状态机只读 `toolSettleDelayMs`、`outputIntervalSec`；`toolArgMaxChars` 与 `/show-*` 归渲染器。本版没有交互超时配置。
+- 状态机只读 `toolSettleDelayMs`、`outputIntervalSec`；三个宽度、`separator`、`markdown` 与 `/show-*` 归渲染器/窗口偏好；`flush` 只从 `prefsSnapshot()` 读分隔与 markdown 来决定块间和 footer 拼接。本版没有交互超时配置。
 - core 负责输入分流、创建 `UserMessage`、`agent.steer/followup`、命令、审批/问卷、会话创建/恢复/切换；状态机只做输出流控。
 - backend 负责发送队列、分段、输出点和失败语义，见 [backend 合同](backend-contract.md)。
 
@@ -243,7 +243,7 @@ InteractionToken = {}      // 对象身份
 
 - 所有块的 `id` 由机器内单调计数器生成，全块唯一；`FifoItem.id` 与来源块一致。
 - `A.segments` 只由 A 窗口内、同一 turn/step 的非问卷 `tool/call` 创建；每段按 `callId` 回填结果。
-- `B` 自带 call 信息；`C` 只需要工具名（`[工具结果] 工具名` / `[工具失败] 工具名`），因此 `CallRecord` 只存 `name` 与 owner 块 id；`B` 不再重复存 `callId`。
+- `B` 自带 call 信息；`C` 只需要工具名（`[工具结果] 工具名`，错误另加 `[dsh错误：工具失败]` 标记），因此 `CallRecord` 只存 `name` 与 owner 块 id；`B` 不再重复存 `callId`。
 - `calls` 的值：问卷调用为 `null`；其它为 `CallRecord`。`null` 与「查不到」必须区分。
 - `FifoItem` 只保留目标匹配需要的 `id`、最终文本和指标快照；不携带块类型或目标标记。footer 只取最后一项的指标，目标只按 id 匹配，idle 标记按 `hadB` 判定，N/idle 顺序按 FIFO 顺序，均不需要 `kind`。
 - `effectiveSec() = (zero.user || zero.turn || zero.interaction !== undefined || zero.compaction) ? 0 : configuredSec`。
@@ -619,15 +619,20 @@ Prefs = {
   showThinking:     { enabled, maxLines },
   showCompact:      boolean,
   showSubagentResult: boolean,
-  toolArgMaxChars:  number,
+  argsLineWidth:    number,
+  toolResultsLineWidth: number,
+  textResultsLineWidth: number,
+  separator:        string,
+  markdown:         boolean,
 }
 ```
 
 - `renderer.prefsSnapshot() -> Prefs` 是 core 注入的只读快照接口，返回当前窗口的显示偏好；`finalize` 在同步回调里取一次。状态机不读 `/show-*` 配置。
-- `render(block, prefs) -> string`：覆盖 A/B/C/E/N/K 的文本、`/show-*` 过滤、行数截断、工具参数截断、文件名/错误拼装；具体文案/截断规则见 [工具与渲染](../requirements/tools-and-rendering.md)，本文不复制。
+- `render(block, prefs) -> string`：覆盖 A/B/C/E/N/K 的文本、`/show-*` 过滤、行数/宽度截断、bash 状态行与 stdout/stderr 拆分、read/write/edit 信封与 `meta.diffs`、文件名/错误拼装、plain/markdown 形状；具体文案/截断规则见 [工具与渲染](../requirements/tools-and-rendering.md)，本文不复制。
 - `render` 不改块、不读状态机、不产生副作用；同一 `(block, prefs)` 必须得到同一文本。
 - `/show-*` 只影响 render，不改变块创建、窗口、目标归属或非空块的 FIFO 顺序；块已经进入 FIFO 后不再重渲染。
 - 工具调用/结果过滤顺序：先 `/show-tools` 判断 call；call 不可见时整个 `call + result` 段不渲染。call 可见时再用 `/show-tools-result` 判断 result：A/B 结果被过滤时只渲染调用头；C 没有调用头，call 或 result 任一不可见时直接为空。
+- 工具专用格式只经 `render.mjs` 的 `toolCall` / `resultSection` 两个 dispatch 点扩展。当前 generic 已能显示 grep/glob 等纯文本工具（参数压一行、结果按行数/宽度预算），不要提前为它们加专用格式；当 3+ 个工具需要不同的 call/result 形状时，再引入纯数据表（name → call/result 函数），不引入 presenter 类或插件系统。C 没有 args，需要 args 才能格式化的结果只能用于 A/B。
 - 渲染需要的字段：
   - A：`reasoningText`、`thinkingMs`、`text`、`segments`（`callId/name/argsRaw/result`）。
   - B：`name`、`argsRaw`、`result?`。
@@ -795,7 +800,7 @@ makeResult(rec, result):
 - B 的 result 在窗口内回填并立即关闭；窗口已过则先关闭 B（只带调用信息），再发 C。
 - 查不到记录的孤立 result（含恢复路径补的 synthetic result）只告警，不建 C，不影响 A 窗口/目标。
 - 问卷结果命中 `null` 哨兵时静默返回，不建 C、不告警。
-- 结果文本 trim 为空：非错误渲染 `（无输出）`，错误按工具渲染规则；C 的可见性先过 `/show-tools` 再过 `/show-tools-result`，由 renderer 处理。
+- 结果文本 trim 为空：按工具渲染规则输出 `(no output)`（write/edit 先看宿主句/diff；B=0 不显示占位）；bash 先剥离末尾状态行；错误按错误规则。C 的可见性先过 `/show-tools` 再过 `/show-tools-result`，由 renderer 处理。
 - C 的指标取创建时 `latestSnapshot()`。
 - `calls` 在 `turn/end`、idle、reset/close 清理。正常路径下所有 `tool/result` 都早于 `turn/end`（DSH 工具 batch 在 step 结束前 settle），因此清理后到达的结果是孤立 result，不会作为 C 排到 idle 标记之后；窗口过期产生的正常 C 发生在 `turn/end` 之前，不受清理影响。`turn/end` 之后到达的迟到 result 按孤立 result 告警；idle 再清一次是防御缺少 `turn/end` 的异常路径，正常路径无差异。
 
@@ -906,8 +911,10 @@ flush(footerStatus = status):
   if (fifo.length === 0) return false
   batch = fifo.splice(0)
   // running footer 不再取消任何唤醒标记
-  enqueue(batch.map(item => item.text).join('\n\n')
-          + '\n' + footer(footerStatus, metrics.currentCtx(), batch[batch.length - 1].metrics))
+  prefs = prefsSnapshot()
+  enqueue(joinSections(batch.map(item => item.text), prefs)
+          + footerSeparator(prefs)
+          + footer(footerStatus, metrics.currentCtx(), batch[batch.length - 1].metrics))
   clearSentTargets(batch)
   return true
 
@@ -926,7 +933,7 @@ cancelFlushTimer():
 ```
 
 - 只有三种 flush：生效 0 的立即 flush、生效 >0 的 interval timer、idle 特殊 flush；`flush('running')` 只是 idle 特殊 flush、`step/start` 边界 flush 与 `turn/start` 的 footer 状态，不是新类型。
-- 一次 flush 只入队一条逻辑消息；块之间 `\n\n`，正文与 footer 之间一个 `\n`；footer 在 flush 时生成一次，`tps/ttft` 取 batch 最后一项的 metrics，ctx 取 flush 时当前值、status 取传入的 `footerStatus`（idle 异常开放 B 时为 `running`）。
+- 一次 flush 只入队一条逻辑消息；块之间按 `joinSections` 拼接（plain `\n<separator>\n`，空 separator 为 `\n\n`；markdown `\n\n---\n\n`）；正文与 footer 之间 plain 一个 `\n`、markdown 空行（`footerSeparator`）。footer 在 flush 时生成一次，`tps/ttft` 取 batch 最后一项的 metrics，ctx 取 flush 时当前值、status 取传入的 `footerStatus`（idle 异常开放 B 时为 `running`）。
 - 生效 0：每个完整块关闭后立即 flush；边界一次关闭多个块时由调用点先 drain 再 `pump`，合并为一个气泡、一个 footer。
 - 生效 >0：FIFO 非空且无 timer 时启动一次性 timer；已有 timer 不因新块重置。到点 flush 当前 FIFO；之后再有新块重新启动 timer。
 - `pushItem` 只加块；原因/配置变化用 `restart()`。

@@ -4,8 +4,16 @@
 // raw 里原样透传给 backend。错误带键名，不打印完整 raw（可能含凭据相关值）。
 // 零依赖、零 DSH import。
 
+import {
+  DEFAULT_ARGS_LINE_WIDTH,
+  DEFAULT_MARKDOWN,
+  DEFAULT_SEPARATOR,
+  DEFAULT_TEXT_RESULTS_LINE_WIDTH,
+  DEFAULT_TOOL_RESULTS_LINE_WIDTH,
+  MIN_WIDTH,
+} from './output/format.mjs'
+
 const DEFAULT_TOOL_SETTLE_DELAY_MS = 500
-const DEFAULT_TOOL_ARG_MAX_CHARS = 100
 const DEFAULT_OUTPUT_INTERVAL_SEC = 0
 const OPTIONAL_STRINGS = ['provider', 'model', 'reasoningEffort', 'permissionPreset', 'preset']
 
@@ -25,6 +33,30 @@ function finiteNumber(raw, key, fallback, { min, max = Infinity }) {
   if (value === undefined) return fallback
   if (typeof value !== 'number' || !Number.isFinite(value)) invalidConfig(key, 'a finite number', value)
   if (value < min || value > max) invalidConfig(key, `a number in [${min}, ${max}]`, value)
+  return value
+}
+
+function positiveInteger(raw, key, fallback) {
+  const value = raw[key]
+  if (value === undefined) return fallback
+  if (!Number.isSafeInteger(value) || value < MIN_WIDTH) {
+    invalidConfig(key, `an integer >= ${MIN_WIDTH}`, value)
+  }
+  return value
+}
+
+function singleLineString(raw, key, fallback) {
+  const value = raw[key]
+  if (value === undefined) return fallback
+  if (typeof value !== 'string') invalidConfig(key, 'a single-line string', value)
+  if (/[\r\n]/u.test(value)) invalidConfig(key, 'a single-line string', value)
+  return value
+}
+
+function booleanValue(raw, key, fallback) {
+  const value = raw[key]
+  if (value === undefined) return fallback
+  if (typeof value !== 'boolean') invalidConfig(key, 'a boolean', value)
   return value
 }
 
@@ -51,8 +83,12 @@ export function parseConfig(input) {
   const core = {
     backend,
     toolSettleDelayMs: finiteNumber(raw, 'toolSettleDelayMs', DEFAULT_TOOL_SETTLE_DELAY_MS, { min: 0 }),
-    toolArgMaxChars: finiteNumber(raw, 'toolArgMaxChars', DEFAULT_TOOL_ARG_MAX_CHARS, { min: 1 }),
     outputIntervalSec: finiteNumber(raw, 'outputIntervalSec', DEFAULT_OUTPUT_INTERVAL_SEC, { min: 0, max: 86400 }),
+    argsLineWidth: positiveInteger(raw, 'argsLineWidth', DEFAULT_ARGS_LINE_WIDTH),
+    toolResultsLineWidth: positiveInteger(raw, 'toolResultsLineWidth', DEFAULT_TOOL_RESULTS_LINE_WIDTH),
+    textResultsLineWidth: positiveInteger(raw, 'textResultsLineWidth', DEFAULT_TEXT_RESULTS_LINE_WIDTH),
+    separator: singleLineString(raw, 'separator', DEFAULT_SEPARATOR),
+    markdown: booleanValue(raw, 'markdown', DEFAULT_MARKDOWN),
   }
 
   for (const key of OPTIONAL_STRINGS) {

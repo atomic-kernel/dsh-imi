@@ -70,6 +70,8 @@
 
 ## 3. 各命令
 
+- 命令回复：dsh-imi 生成的多行列表（`/help`、`/status`、`/sessions`、`/models`、`/skills`、`/preset`）在 markdown 下用空行连接；宿主透传的 `result.text`（`/goal`、`/compact`）原样显示，不做段落化或改写。
+
 ### `/help`
 
 - 输出固定格式：
@@ -325,7 +327,11 @@ dsh plugin --profile <profile-name> add <dsh-imi源码目录>
     reasoningEffort: max
     permissionPreset: workspace-write
     toolSettleDelayMs: 500
-    toolArgMaxChars: 100
+    argsLineWidth: 150
+    toolResultsLineWidth: 500
+    textResultsLineWidth: 10000
+    separator: '〰︎〰︎ .｡oO ( 🐳 ) 〰︎〰︎'
+    markdown: false
     outputIntervalSec: 0
 ```
 
@@ -344,11 +350,17 @@ dsh plugin --profile <profile-name> add <dsh-imi源码目录>
 | `reasoningEffort` | `max` | 偏好缺失时的默认推理强度 |
 | `permissionPreset` | DSH 默认 | 偏好缺失时的默认权限 |
 | `toolSettleDelayMs` | `500` | 工具合并窗口；`0` = 不等待；必须 >= 0 |
-| `toolArgMaxChars` | `100` | 工具参数/命令行截断；必须 >= 1 |
+| `argsLineWidth` | `150` | call 侧单行最大字符数（bash 命令行、read/write/edit 路径、通用参数）；正整数 >= 1 |
+| `toolResultsLineWidth` | `500` | 工具结果/错误文本单行最大字符数；正整数 >= 1 |
+| `textResultsLineWidth` | `10000` | A/E 思考与正文单行最大字符数；正整数 >= 1 |
+| `separator` | `〰︎〰︎ .｡oO ( 🐳 ) 〰︎〰︎` | 仅 plain 的段/块分隔行；单行字符串，允许空串（等价空行），不允许换行 |
+| `markdown` | `false` | 是否启用 markdown 渲染；只影响 render 文本和拼接，不改变块/FIFO/footer 生成 |
 | `outputIntervalSec` | `0` | 配置值；0 立即，>0 聚合；临时零间隔期间按 0 生效；必须 >= 0 且 <= 86400（24H） |
 
-- 未知键忽略；不打印警告。
+- 未知键忽略；不打印警告。旧键 `toolArgMaxChars` 已删除，不再保留 alias；它作为未知键被忽略，宽度回退到 `argsLineWidth` 默认值。
 - 数值越界/类型错误时插件加载失败，错误信息带键名。
+- 三个宽度只限制单行长度，不改变行数；行数仍由 `/show-tools` 的 `maxArgLines`、`/show-tools-result` 的 `maxResultLines` 控制。
+- `textResultsLineWidth` 只覆盖 A/E 的思考与正文；N 异步通知、K 压缩摘要不截断。
 - backend 只读自己关心的键；core 忽略不认识的键。
 - `/output-interval`、`/show-*` 只影响当前窗口，不持久化。
 - 共享偏好只持久化 model/effort/permission/preset，不持久化 cwd、output-interval、show 配置。

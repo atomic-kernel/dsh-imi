@@ -20,7 +20,7 @@ import {
   userMessage,
 } from '../helpers/acceptance-events.mjs'
 import { assertBodyContains, assertFooter, assertSendTexts } from '../helpers/acceptance-asserts.mjs'
-import { COMPACT_START_TEXT } from '../helpers/golden-texts.mjs'
+import { COMPACT_START_TEXT, SECTION_SEPARATOR } from '../helpers/golden-texts.mjs'
 
 function prepareTurn(h, { turn = 1, step = 1, time = 1000 } = {}) {
   h.emit(turnStart(turn, time))
@@ -66,7 +66,7 @@ test('A reasoning and text merge into one thinking section with duration', async
   await h.advance(500)
 
   const bubble = h.texts()[0]
-  assertBodyContains(bubble, ['[思考] · 12s', 'think', '', 'hello'])
+  assertBodyContains(bubble, ['[思考] · 12s', 'think', SECTION_SEPARATOR, 'hello'])
   assertFooter(bubble, { status: 'running', tps: '10 tps', ttft: '1.0s' })
 })
 
@@ -84,7 +84,7 @@ test('A absorbs same-window tool call/result as one segment and one footer', asy
   await h.advance(500)
 
   assert.equal(h.texts().length, 1)
-  assertBodyContains(h.texts()[0], ['hello', '', '[bash] (echo hi)', 'hi'])
+  assertBodyContains(h.texts()[0], ['hello', SECTION_SEPARATOR, '[bash] (echo hi)', 'hi'])
   assertFooter(h.texts()[0], { status: 'running' })
 })
 
@@ -146,7 +146,7 @@ test('orphan tool/result only warns and never produces C', async () => {
   assert.ok(h.warnings.some(line => line.includes('orphan tool/result')))
 })
 
-test('attempt block renders [尝试] and idle closes with D', async () => {
+test('attempt block renders thinking/body and the warning, then idle closes with D', async () => {
   const h = createMachineHarness({ agentStatus: 'running' })
   prepareTurn(h, { time: 1000 })
   h.emit(assistantAttempt({
@@ -162,8 +162,9 @@ test('attempt block renders [尝试] and idle closes with D', async () => {
   await h.settle()
 
   assert.equal(h.texts().length, 2)
-  assert.equal(h.texts()[0].split('\n')[0], '[尝试]')
-  assert.match(h.texts()[0], /hmm\n\npartial\nctx /u)
+  assert.equal(h.texts()[0].split('\n')[0], '[思考]')
+  assertBodyContains(h.texts()[0], ['hmm', SECTION_SEPARATOR, 'partial', '[WARNING：回合中断]'])
+  assertFooter(h.texts()[0], {})
   assert.equal(h.texts()[1], '[状态变更] idle')
 })
 

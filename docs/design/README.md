@@ -6,13 +6,13 @@
 ## 文档
 
 - [架构与设计原则](architecture.md)：定位、原则、进程/窗口边界、职责、安全与限制。
-- [backend 合同](backend-contract.md)：backend 导出的函数、过滤、引用、输出点、发送语义。
+- [backend 合同](backend-contract.md)：backend 导出的函数、核心命令目录、过滤、引用、输出点、发送语义。
 - [输出流控](output-flow.md)：完整块、工具窗口（默认 500ms）、OutputFifo、临时零间隔/目标 A（含压缩）、idle 折叠、N 与压缩开始/摘要块、自动唤醒标记/唤醒锚点、单消费者发送链；状态显示/idle 标记的需求见 [status-flow](../requirements/status-flow.md)。
 
 ## 原则
 
 - 一个进程只加载一个 backend 实现、只创建一个实例。
-- 只有文本过界：核心不知道平台 message id、sender、群/私聊、输出点；只知道自己的 DSH `UserMessage` id（输出流控用）；backend 不知道 DSH 会话/命令。
+- 只有文本过界：核心不知道平台 message id、sender、群/私聊、输出点；只知道自己的 DSH `UserMessage` id（输出流控用）；backend 不知道 DSH 会话/命令语义，只可静态读取核心命令目录做输入补全。
 - 用户可见行为默认照 dsh-tui；无法映射到 IM 的行为先确认，不自行发明。
 - 需求只写最终用户可见行为，不写事件名、timer、数据结构或算法。
 - 输出使用 `assistant/message`（非流式）；完整块进入 FIFO 时不带指标 footer，footer 在 flush 时生成一次；异步 N 与压缩开始/摘要块都是普通完整块。一条逻辑消息只有一个 footer，backend 分段不得拆开 footer，最后一条物理气泡承载 footer。

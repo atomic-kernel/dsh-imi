@@ -42,7 +42,7 @@ test('async notification text is truncated to 20 lines with an ellipsis', async 
   const body = h.texts()[0].split('\n').slice(0, -1).join('\n')
   assert.equal(body.split('\n').length, 22) // label + 20 lines + ellipsis
   assert.equal(body.split('\n')[0], '[webhook]')
-  assert.equal(body.split('\n').at(-1), '…')
+  assert.equal(body.split('\n').at(-1), '...')
 })
 
 test('an auto-wake marker is not cancelled by a later visible N', async () => {

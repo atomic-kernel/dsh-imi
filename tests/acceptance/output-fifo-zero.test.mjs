@@ -22,6 +22,7 @@ import {
 import {
   DISCARD_TEXT,
   LOST_TEXT,
+  SECTION_SEPARATOR,
   steerFail,
 } from '../helpers/golden-texts.mjs'
 
@@ -45,7 +46,7 @@ test('interval >0 batches blocks and the first timer is not reset by new blocks'
   await h.advance(1)
 
   assert.equal(h.texts().length, 1)
-  assertBodyContains(h.texts()[0], ['a', '', 'b'])
+  assertBodyContains(h.texts()[0], ['a', SECTION_SEPARATOR, 'b'])
   assertFooter(h.texts()[0], { status: 'running' })
 
   h.emit(assistantMessage({ text: 'c', time: 3000 }))

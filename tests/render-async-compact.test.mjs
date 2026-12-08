@@ -9,14 +9,19 @@ const DEFAULT_PREFS = {
   showThinking: { enabled: true, maxLines: 20 },
   showCompact: false,
   showSubagentResult: true,
-  toolArgMaxChars: 100,
+  argsLineWidth: 150,
+  toolResultsLineWidth: 500,
+  textResultsLineWidth: 10000,
+  separator: '〰︎〰︎ .｡oO ( 🐳 ) 〰︎〰︎',
+  markdown: false,
 };
 
-function prefs({ showCompact, showSubagentResult } = {}) {
+function prefs({ showCompact, showSubagentResult, markdown } = {}) {
   return {
     ...DEFAULT_PREFS,
     showCompact: showCompact ?? DEFAULT_PREFS.showCompact,
     showSubagentResult: showSubagentResult ?? DEFAULT_PREFS.showSubagentResult,
+    markdown: markdown ?? DEFAULT_PREFS.markdown,
   };
 }
 
@@ -50,7 +55,7 @@ test('N4 remaining async labels', () => {
 
 test('N5 async text keeps first 20 lines and appends ellipsis', () => {
   const text = Array.from({ length: 21 }, (_, index) => `l${index + 1}`).join('\n');
-  const expected = `${Array.from({ length: 20 }, (_, index) => `l${index + 1}`).join('\n')}\n…`;
+  const expected = `${Array.from({ length: 20 }, (_, index) => `l${index + 1}`).join('\n')}\n...`;
   assert.equal(render({ kind: 'async', source: 'tool-jobs', text }, prefs()), `[任务]\n${expected}`);
 });
 
@@ -59,13 +64,20 @@ test('N6 empty and whitespace-only async text is empty', () => {
   assert.equal(render({ kind: 'async', source: 'tool-jobs', text: ' \n ' }, prefs()), '');
 });
 
-test('N7 async text is not subject to the 1000-character line cap', () => {
+test('N7 async text is not subject to the result line cap', () => {
   const text = 'x'.repeat(1200);
   assert.equal(render({ kind: 'async', source: 'webhook', text }, prefs()), `[webhook]\n${text}`);
 });
 
 test('N8 unknown async source is empty', () => {
   assert.equal(render({ kind: 'async', source: 'unknown', text: 'x' }, prefs()), '');
+});
+
+test('N9 markdown async label is bold and followed by a blank line', () => {
+  assert.equal(
+    render({ kind: 'async', source: 'tool-jobs', text: 'done' }, prefs({ markdown: true })),
+    '**[任务]**\n\ndone',
+  );
 });
 
 test('K1 compaction start is always visible', () => {
@@ -102,5 +114,19 @@ test('K5 compaction summary is not truncated', () => {
   assert.equal(
     render({ kind: 'compact', phase: 'summary', summaryText: summary }, prefs({ showCompact: true })),
     `[压缩摘要]\n${summary}`,
+  );
+});
+
+test('K6 markdown compaction labels are bold', () => {
+  assert.equal(
+    render({ kind: 'compact', phase: 'start' }, prefs({ markdown: true })),
+    '**[压缩]** 已开始压缩。',
+  );
+  assert.equal(
+    render(
+      { kind: 'compact', phase: 'summary', summaryText: 'sum' },
+      prefs({ markdown: true, showCompact: true }),
+    ),
+    '**[压缩摘要]**\n\nsum',
   );
 });

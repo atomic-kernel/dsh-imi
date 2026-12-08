@@ -43,7 +43,7 @@ D（idle 标记之一）、自动唤醒标记与 `[插话]` 成功（running 状
 - `outputIntervalSec` 是 `/output-interval` 设置的配置值，范围 0..86400（24H）；`effectiveOutputIntervalSec` 是实际生效值：临时零间隔期间为 0，否则等于配置值。
 - 生效 interval = 0：每个完整块关闭后立即 flush，正常等价于单元素 FIFO；边界一次关闭多个块时合并为一次 flush（一个气泡、一个 footer），见 3.1、3.2.2.3 与 status-flow.md。
 - 生效 interval > 0：FIFO 非空时启动一次性定时器，到点把当前 FIFO 合并成一个气泡发送。
-- 合并按 FIFO 顺序，块之间用空行分隔；空块不入队。
+- 合并按 FIFO 顺序，块之间按 [工具与渲染](tools-and-rendering.md) §2 的分隔规则拼接（plain 用 `separator`，markdown 用 `---`）；空块不入队。
 - 一次 flush 只入队一条逻辑消息（对应一次 `imi_backend_send()` 调用）；发送失败后的通用失败气泡是发送链的独立补偿，不计入该 flush。footer 在 flush 时生成。
 - 目标 A/原因清除以 flush 入发送链为准，不等待 backend 送达结果。`send` 失败只记日志并补一条通用 `[发送失败] 消息未送达。`，不重试/不重放；除审批/问卷提示需要 await 结果、且交互仍 active 时按 fail-closed 处理外（见 3.2.2.4），其它输出不关心 `send` 的返回值。idle 标记、发送失败补偿气泡本身不保证可见。
 - 实时命令、审批/问答提示、错误文本不进入 FIFO，直接进发送链，**不带 footer**。
@@ -92,7 +92,7 @@ D（idle 标记之一）、自动唤醒标记与 `[插话]` 成功（running 状
 ### 2.3 C：独立工具结果
 
 - 除问卷工具结果外，C 是 `turn/end` 之前到达、且“`callId` 有记录（记录只来自 `tool/call`），但没有可接收的开放 A/B”的 `tool/result`；包括对应 A/B 已关闭。
-- 结果文本 trim 后为空时，非错误结果渲染 `（无输出）`；错误结果按 [工具与渲染](tools-and-rendering.md) 的错误规则。
+- 结果文本 trim 后为空时，非错误结果按 [工具与渲染](tools-and-rendering.md) 的空结果规则渲染（通用 C 为 `(no output)`，bash/read/write/edit 见各自章节）；错误结果按同一文档的错误规则。
 - C 也先看 call 可见性：调用被 `/show-tools` 过滤时结果不渲染；调用可见但结果被 `/show-tools-result` 过滤时也不渲染。
 - **孤立 result**：`callId` 查不到记录（包括恢复路径为没有 `tool/call` 的 call 补的合成结果）、result 没有 `callId`，或 result 在 `turn/end` 之后到达时，只记录 warning；恢复场景的异常由现有回合级提示（错误气泡、`/esc` 确认等）体现。
 - 查不到记录的孤立 result 不会触发 A 的提前关闭。

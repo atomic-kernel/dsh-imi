@@ -32,8 +32,14 @@ async function makeEnv(t, options = {}) {
   return { dir, ctx, agent, handle, output, controller, prefsDir: join(dir, 'prefs') }
 }
 
-test('display-prefs defaults, setter updates and frozen snapshot', () => {
-  const display = createDisplayPrefs({ toolArgMaxChars: 77 })
+test('display-prefs defaults, config widths, setter updates and frozen snapshot', () => {
+  const display = createDisplayPrefs({
+    argsLineWidth: 77,
+    toolResultsLineWidth: 88,
+    textResultsLineWidth: 99,
+    separator: '',
+    markdown: true,
+  })
   const first = display.snapshot()
   assert.equal(first.showTools.pattern.source, '.*')
   assert.equal(first.showTools.maxArgLines, 1)
@@ -41,7 +47,11 @@ test('display-prefs defaults, setter updates and frozen snapshot', () => {
   assert.deepEqual({ ...first.showThinking }, { enabled: true, maxLines: 20 })
   assert.equal(first.showCompact, false)
   assert.equal(first.showSubagentResult, true)
-  assert.equal(first.toolArgMaxChars, 77)
+  assert.equal(first.argsLineWidth, 77)
+  assert.equal(first.toolResultsLineWidth, 88)
+  assert.equal(first.textResultsLineWidth, 99)
+  assert.equal(first.separator, '')
+  assert.equal(first.markdown, true)
   assert.equal(Object.isFrozen(first), true)
 
   display.setShowTools(/bash/, 3)
@@ -57,7 +67,22 @@ test('display-prefs defaults, setter updates and frozen snapshot', () => {
   assert.deepEqual({ ...next.showThinking }, { enabled: false, maxLines: -1 })
   assert.equal(next.showCompact, true)
   assert.equal(next.showSubagentResult, false)
-  assert.equal(next.toolArgMaxChars, 77)
+  assert.equal(next.argsLineWidth, 77)
+  assert.equal(next.markdown, true)
+})
+
+test('display-prefs falls back to format defaults for missing/invalid config', () => {
+  const display = createDisplayPrefs({
+    argsLineWidth: 0,
+    toolResultsLineWidth: 1.5,
+    textResultsLineWidth: '10',
+  })
+  const snapshot = display.snapshot()
+  assert.equal(snapshot.argsLineWidth, 150)
+  assert.equal(snapshot.toolResultsLineWidth, 500)
+  assert.equal(snapshot.textResultsLineWidth, 10000)
+  assert.equal(snapshot.separator, '〰︎〰︎ .｡oO ( 🐳 ) 〰︎〰︎')
+  assert.equal(snapshot.markdown, false)
 })
 
 test('/model idle applies route, drops unsupported effort, writes model only', async (t) => {

@@ -1,6 +1,7 @@
 // input 模块入口（design §2–§4）。串行 FIFO、分流、close；依赖全部注入。
 // 零 DSH import；UserMessage 由 delivery.mjs 用 plain object 构造。
 
+import { paragraphLines } from '../output/format.mjs'
 import { createCommands } from './commands.mjs'
 import { createCompact } from './compact.mjs'
 import { deliverMessage } from './delivery.mjs'
@@ -56,10 +57,19 @@ export function createInputController({ ctx, logger, session, output, interactio
   let tail = Promise.resolve()
   const closeAbort = new AbortController()
 
-  function reply(text) {
-    if (closed) return
+  function isMarkdown() {
     try {
-      void Promise.resolve(output.sendRealtime(text)).catch(() => {})
+      return session.prefsSnapshot()?.markdown === true
+    } catch {
+      return false
+    }
+  }
+
+  function reply(text, options = {}) {
+    if (closed) return
+    const value = options.raw === true || !isMarkdown() ? text : paragraphLines(text)
+    try {
+      void Promise.resolve(output.sendRealtime(value)).catch(() => {})
     } catch (error) {
       logger.warn('[dsh-imi:input] sendRealtime failed: %o', error)
     }

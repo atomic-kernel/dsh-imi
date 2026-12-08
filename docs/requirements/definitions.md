@@ -75,8 +75,8 @@
 
 - A/B 的工具窗口是需求：`toolSettleDelayMs` 默认 500ms；A 即使没有 tool-call 也启动，B 有自己的窗口，0 表示不等待；C/E 不受窗口影响。详见 [完整块与输出顺序](output-flow.md)。
 - 临时零间隔：用户消息、每个 `turn/start`、审批/问卷展示期间生效 interval 临时 0；用户消息持续到模型可见后首条可发送 A，`turn/start` 持续到该 turn 首条 A，审批/问卷持续到交互结束；`idle` 强制恢复（idle 标记/状态显示见 [状态显示与转变时序](status-flow.md)）；`/output-interval` 修改配置不清除临时零间隔。详见 [完整块与输出顺序](output-flow.md) 3.2。
-- 独立结果：`[工具结果] <工具名>` + 结果；错误 `[工具失败] <工具名>`。
-- 尝试：`[尝试]` + 思考/正文；无失败标记、不合并。
+- 独立结果：`[工具结果] <工具名>` + 结果；错误在头部后加 `[dsh错误：工具失败]` 标记。
+- 尝试：复用 A 的思考/正文渲染，末尾固定 `[WARNING：回合中断]`；不显示 `[尝试]`、不合并。
 - 异步：展示 `tool-jobs` / `subagent-settled` / `agent-message` / `team-message` /
   `webhook` / `schedule`，标签 `[任务]` / `[子 agent]` / `[agent]` / `[team]` /
   `[webhook]` / `[schedule]`；最多 20 行；不去重、不扩展来源；N 是普通 FIFO 完整块，
@@ -85,8 +85,8 @@
   仍是 tool/call，不受影响。off 只隐藏结论，不隐藏唤醒；非用户唤醒每个 run 立即发 `[状态变更] 模型自动唤醒`，不受本开关影响。
 - `/show-compact` 默认 off；`compaction/start` 的 K_start 总是显示，on 时额外显示 `[压缩摘要]` K_summary；两者都是普通 FIFO 完整块。无论 K_summary 是否显示，`compaction/start` 到 `compaction/end` 生效 interval 临时为 0，end 后恢复。
 - 思考：`[思考] · 12s` + 文本；整数秒、>=1s 显示；默认 on、20 行；按 dsh-tui 活跃区间口径用 data.stream 重建，接受少量偏差。
-- bash：结果原样显示；不拆 stdout/stderr、不解析 exit code；默认 20 行。
-- read/write/edit：路径 + 结果文本；不做结构化行号/diff。
+- bash：剥离末尾状态行（exit 0 不显示），按 `[stderr]` 行拆 stdout/stderr；默认 20 行预算，两路各 `ceil(N/2)` 并互相借额度。
+- read/write/edit：路径 + 结果文本；write/edit 用 `meta.diffs` 显示 `-`/`+` 行（write 新建无 diff）。
 - 通用工具：不显示时长；错误只显示 `name: code — detail`。
 - footer 固定为：
   `ctx 13k/64k (20%) · running · 12 tps · ttft 0.8s`
@@ -128,7 +128,7 @@
 - 不做一条气泡回答多题。
 - 不做 conversation 历史重放、session 标题、后台会话面板。
 - 不做后台会话：任何切换前先停止当前会话（`/new` 运行中拒绝、`/resume` 先中断旧 turn），旧会话 dispose；这是有意与 dsh-tui 的 park 行为不同。
-- 不做工具时长、结构化 diff、bash stdout/stderr 拆分/exit code 解析。
+- 不做工具时长；不做富卡片/行号视图；bash 只按文本约定拆分 stdout/stderr 和末尾状态行。
 - 不做异步通知去重、来源扩展、生成式摘要。
 - 不做 `/output-interval`、`/show-*` 持久化。
 - 不做 `/whoami`、backend bot 身份接口。

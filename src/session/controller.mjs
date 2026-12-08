@@ -37,7 +37,7 @@ function safeString(value) {
  * @param {object} deps
  * @param {object} deps.ctx - 注入 agents/sessionPersistence/permissionPresets/llm/
  *   agentDefaultModel/workingDirectory/logger 的宿主 ctx。
- * @param {object} [deps.config] - {provider?,model?,reasoningEffort?,permissionPreset?,toolArgMaxChars?}
+ * @param {object} [deps.config] - {provider?,model?,reasoningEffort?,permissionPreset?,argsLineWidth?,toolResultsLineWidth?,textResultsLineWidth?,separator?,markdown?}
  * @param {object} deps.output - 冻结 output machine 接口
  *   {resetOutputState,beginInputLossBatch,endInputLossBatch,attachMainAgent}
  * @param {object|null} [deps.presets] - preset controller（optional；无名册时省略）

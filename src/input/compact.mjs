@@ -6,7 +6,7 @@ import { COMPACT_DONE, COMPACT_GATE, COMPACT_NO_SESSION, COMPACT_RUNNING, ERROR_
 const hasText = value => typeof value === 'string' && value.trim() !== ''
 
 /**
- * @param {{ctx:object, session:object, output:object, reply:(text:string)=>void,
+ * @param {{ctx:object, session:object, output:object, reply:(text:string, options?:{raw?:boolean})=>void,
  *   isClosed:()=>boolean, logger:object}} deps
  */
 export function createCompact({ ctx, session, output, reply, isClosed, logger }) {
@@ -60,10 +60,10 @@ export function createCompact({ ctx, session, output, reply, isClosed, logger })
       }
       const result = exec.result
       if (result?.kind === 'success') {
-        reply(hasText(result.text) ? result.text : COMPACT_DONE)
+        reply(hasText(result.text) ? result.text : COMPACT_DONE, { raw: true })
         return
       }
-      reply(hasText(result?.text) ? result.text : ERROR_COMMAND)
+      reply(hasText(result?.text) ? result.text : ERROR_COMMAND, { raw: true })
     } catch (error_) {
       logger.warn('[dsh-imi:input] compact settle failed: %o', error_)
     }

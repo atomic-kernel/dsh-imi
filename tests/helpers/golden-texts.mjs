@@ -18,6 +18,7 @@ export const ESC_INTERRUPTED_TEXT = '[已中断] 当前回合已停止。'
 export const ESC_COMPACT_CANCELLED_TEXT = '[已取消] 压缩已停止。'
 export const COMPACT_DONE_TEXT = '上下文已压缩。'
 export const COMPACT_START_TEXT = '[压缩] 已开始压缩。'
+export const SECTION_SEPARATOR = '〰︎〰︎ .｡oO ( 🐳 ) 〰︎〰︎'
 
 export function steerFail(reason) {
   return `[插话] 未送入：${reason}`

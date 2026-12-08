@@ -30,7 +30,11 @@ export const PROFILE_PATCH_TEMPLATE = `- id: dsh-imi
     reasoningEffort: max
     permissionPreset: workspace-write
     toolSettleDelayMs: 500
-    toolArgMaxChars: 100
+    argsLineWidth: 150
+    toolResultsLineWidth: 500
+    textResultsLineWidth: 10000
+    separator: '〰︎〰︎ .｡oO ( 🐳 ) 〰︎〰︎'
+    markdown: false
     outputIntervalSec: 0
 `
 

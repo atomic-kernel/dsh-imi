@@ -1,27 +1,15 @@
 // input 固定文案（design §11）。全部为用户可见文本；不在此解析参数或改状态。
 
+import { COMMANDS } from './command-catalog.mjs'
+
+// /help 的命令名、参数提示与说明全部来自命令目录，避免与 backend 联想清单漂移。
+function helpLine({ name, usage, description }) {
+  return `/${name}${usage === undefined ? '' : ` ${usage}`} — ${description}`
+}
+
 export const HELP = [
   '可用命令：',
-  '/help — 显示帮助',
-  '/new [路径] — 准备新会话',
-  '/resume <序号|id> — 恢复会话',
-  '/sessions — 列出最近会话',
-  '/status — 显示窗口和会话状态',
-  '/model [provider/model] — 查看/切换模型',
-  '/models — 列出可用模型',
-  '/effort <effort> — 设置推理强度',
-  '/permission [名称] — 查看/切换权限',
-  '/preset [id|status] — 查看/切换 Agent preset',
-  '/esc — 中断/取消当前交互或回合',
-  '/skills — 列出可用 skills',
-  '/goal ... — 透传宿主 goal 命令',
-  '/compact — 压缩上下文',
-  '/output-interval <秒> — 设置输出聚合间隔',
-  '/show-tools <正则> <行数> — 工具调用过滤/命令行行数',
-  '/show-tools-result <正则> <行数> — 工具结果过滤/行数',
-  '/show-thinking [on/off] <行数> — 思考显示/行数',
-  '/show-compact [on/off] — 压缩摘要块显示',
-  '/show-subagent-result [on/off] — 子 agent 结论显示',
+  ...COMMANDS.map(helpLine),
 ].join('\n')
 
 export const ERROR_COMMAND = '[错误] 命令执行失败。'

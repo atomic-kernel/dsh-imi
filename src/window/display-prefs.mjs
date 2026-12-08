@@ -1,9 +1,22 @@
 // 窗口级 /show-* 显示偏好（内存，不持久化）。
 // presentation 的 render 只消费完整 Prefs 快照；pattern 由 input 编译成无 g/y 的 RegExp。
-// 默认值：showTools /.*\/1 行、showToolsResult /.*\/20 行、showThinking on/20 行、
-// showCompact off、showSubagentResult on、toolArgMaxChars=config（默认 100）。
+// 默认值：showTools /.*/、1 行；showToolsResult /.*/、20 行；showThinking on、20 行；
+// showCompact off；showSubagentResult on；宽度/分隔/markdown 来自 config。
+
+import {
+  DEFAULT_ARGS_LINE_WIDTH,
+  DEFAULT_MARKDOWN,
+  DEFAULT_SEPARATOR,
+  DEFAULT_TEXT_RESULTS_LINE_WIDTH,
+  DEFAULT_TOOL_RESULTS_LINE_WIDTH,
+  MIN_WIDTH,
+} from '../output/format.mjs'
 
 const DEFAULT_PATTERN = /.*/
+
+function width(value, fallback) {
+  return Number.isSafeInteger(value) && value >= MIN_WIDTH ? value : fallback
+}
 
 function snapshotOf(prefs) {
   return Object.freeze({
@@ -21,12 +34,17 @@ function snapshotOf(prefs) {
     }),
     showCompact: prefs.showCompact,
     showSubagentResult: prefs.showSubagentResult,
-    toolArgMaxChars: prefs.toolArgMaxChars,
+    argsLineWidth: prefs.argsLineWidth,
+    toolResultsLineWidth: prefs.toolResultsLineWidth,
+    textResultsLineWidth: prefs.textResultsLineWidth,
+    separator: prefs.separator,
+    markdown: prefs.markdown,
   })
 }
 
 /**
- * @param {{toolArgMaxChars?:number}} [config]
+ * @param {{argsLineWidth?:number, toolResultsLineWidth?:number,
+ *   textResultsLineWidth?:number, separator?:string, markdown?:boolean}} [config]
  * @returns {{snapshot:()=>object, setShowTools:Function, setShowToolsResult:Function,
  *   setShowThinking:Function, setShowCompact:Function, setShowSubagentResult:Function}}
  */
@@ -37,9 +55,11 @@ export function createDisplayPrefs(config = {}) {
     showThinking: { enabled: true, maxLines: 20 },
     showCompact: false,
     showSubagentResult: true,
-    toolArgMaxChars: Number.isSafeInteger(config.toolArgMaxChars) && config.toolArgMaxChars >= 1
-      ? config.toolArgMaxChars
-      : 100,
+    argsLineWidth: width(config.argsLineWidth, DEFAULT_ARGS_LINE_WIDTH),
+    toolResultsLineWidth: width(config.toolResultsLineWidth, DEFAULT_TOOL_RESULTS_LINE_WIDTH),
+    textResultsLineWidth: width(config.textResultsLineWidth, DEFAULT_TEXT_RESULTS_LINE_WIDTH),
+    separator: typeof config.separator === 'string' ? config.separator : DEFAULT_SEPARATOR,
+    markdown: config.markdown === true ? true : DEFAULT_MARKDOWN,
   }
 
   return {

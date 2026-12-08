@@ -26,6 +26,7 @@
   - 测试：根 `tests/`（模块单测）、`tests/acceptance/`（需求验收 L1/L2/L3）、`tests/helpers/`。
   - fake-tui：`backends/fake-tui/{src,tests,app,docs}`，按 protocol.md 重写。
   - fake-gateway：`tools/fake-gateway/`，DeepSeek Messages SSE 模拟网关（16 场景，验收用，不发布）。
+- 命令目录：`src/input/command-catalog.mjs` 导出 `COMMANDS`（20 个 `{name, usage?, description}`）；`commands.mjs` 启动校验 handlers，`texts.mjs` 用它生成 `/help`；供 backend 静态 import 做输入联想。
 - 模块状态（均已完成开发 + 交叉审核 signoff）：output、presentation、foundation、session、presets、input、interactions、fake-tui、fake-gateway。
 - 真实 IM backend（2026-12-07）：新增 `backends/qq`（QQ 开放平台 Bot，官方 SDK）与 `backends/wechat`（微信个人号 iLink，纯 HTTP）；各自含 `src/tests/docs/login`，注册在 `src/backends.mjs`；协议调研见各自 `docs/protocol.md`。
 - 验收状态：
@@ -34,6 +35,8 @@
   - 双 env 开启 L3 的 `npm test`：838 pass / 0 skip / 0 fail（L3 opt-in，已实跑）。
   - L3 额外覆盖：`/preset` 列表、preset-patch row 注入 standard（persona marker + `bash` 工具出现在真实模型请求）、`/compact` 由 preset 提供。
   - `import('./src/index.mjs')` 成功；真实 `dsh --profile` boot 已由 L3 覆盖。
+  - 2026-12-08 输出格式改造后：核心+验收 703 tests（701 pass / 1 skip / 1 环境失败）；完整 `npm test` 873 tests（866 pass / 1 skip / 6 环境失败）。失败均为本机缺 `@tencent-connect/qqbot-nodejs` 与 `qrcode-terminal`，不为它改产品代码。
+- 输出格式（2026-12-08）：plain/markdown 双模式；`argsLineWidth`/`toolResultsLineWidth`/`textResultsLineWidth` 单行宽度、`separator`（仅 plain）、`markdown` 配置；A/E 共用思考+正文渲染，E 固定 `[WARNING：回合中断]`；bash 末尾状态行 + stdout/stderr 拆分 + `ceil(N/2)` 预算；read/write/edit 信封与 `meta.diffs`；错误统一 `[dsh错误：工具失败]`；N/K markdown 标签；核心生成的多行命令回复在 markdown 下段落化，宿主透传结果原样。
 - 配置/打包：
   - 根 `package.json`：包名 `@deepseek-harness-imi/dsh-imi`，bundle + plugin、`exports["."]`/`"./preset-patch"`、`files` 含 `src`/`backends/*/src`/`backends/*/login`/`cordis.patch.yml`/`README.md`；依赖 `@tencent-connect/qqbot-nodejs`（QQ）与 `qrcode-terminal`（微信登录二维码）；test/setup-profile scripts。
   - 根 `cordis.patch.yml`：insert `agent-preset-registry` + `dsh-cordis-host-runner` + `@deepseek-harness-imi/dsh-imi`（最小默认 config）；preset 拥有的 host row 置 disabled；`tool-ask-user` 改由标准 preset 提供。
@@ -90,3 +93,4 @@ cordis.patch.yml            bundle patch
 - QQ/微信只做文本且只支持单账号；QQ 摘要/被动额度、微信 10 条/context_token 与主动发送失活是平台限制，未做真机验证。
 - QQ `outboundQuote: last-input` 首版与 `none` 相同（被动回复始终带 msg_id，未加 messageReference）；微信首版只允许 `outboundQuote: none`。
 - 微信登录需要扫码/PIN/可能实名；`binded_redirect` 在本机已有有效凭据时沿用旧凭据，否则报错。
+- 输出格式已知限制：`[stderr]`/状态行按文本约定识别，内容本身出现同样行可能拆错或被隐藏；stdout 的 `[output truncated; ...]` 在 `[stderr]` 之前，可能留在正文并占预算；write 新建时 `meta.diffs` 为空，不显示 `+` 行；diff 只显示非空行，单个空 context 行会丢失；奇数 `maxResultLines` 两路都向上取整，最多 `2*ceil(N/2)` 行；markdown 下审批/问卷提示仍单换行。

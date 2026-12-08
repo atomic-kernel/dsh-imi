@@ -32,7 +32,11 @@ const DEFAULT_CORE = {
   permissionPreset: 'workspace-write',
   toolSettleDelayMs: 500,
   outputIntervalSec: 0,
-  toolArgMaxChars: 100,
+  argsLineWidth: 150,
+  toolResultsLineWidth: 500,
+  textResultsLineWidth: 10000,
+  separator: '〰︎〰︎ .｡oO ( 🐳 ) 〰︎〰︎',
+  markdown: false,
 }
 
 const STREAM = { expandAssistantStream, isTokenDelta, firstRecordTime, firstTokenTime }

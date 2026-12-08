@@ -16,7 +16,7 @@
 - backend 生命周期与 dsh-imi 插件/窗口一致：进程/插件启动时初始化一次，退出时 `stop` 一次；
   运行中只重复调用 `imi_backend_send` 和 `imi_core_input`。同一进程内不重新 `start`。
 
-## 1. 导出函数
+## 1. 导出接口
 
 ```js
 // backend 实现导出
@@ -78,6 +78,25 @@ export async function imi_core_input(text) {}
 - 正常生命周期下不会在 bind 前调用；若未绑定或已解绑，端口记录 warn 并忽略，不抛到 backend。
 - 核心处理失败由核心记录并回报到当前输出点；backend 不关心。
 
+### 核心命令目录（静态导出）
+
+backend 做 `/` 联想或 Tab 补全时，可直接静态 import：
+
+```js
+import { COMMANDS } from '../../../src/input/command-catalog.mjs'
+
+const line = command =>
+  `/${command.name}${command.usage ? ` ${command.usage}` : ''} — ${command.description}`
+```
+
+- 每个条目是 `{ name, usage?, description }`：`name` 不带 `/`；`usage` 是可选参数提示（如 `[路径]`）；`description` 是一句说明。
+- 只读：数组和每个条目都 `Object.freeze`；顺序为 `/help` 顺序，仅供展示，不是语义。
+- 这是源码级静态数据，不是运行时接口：没有 ctx 服务、getter、IPC/RPC，也不在 `start` 时协商。
+- 目录表示“核心认识哪些命令”，不表示“当前一定可执行”；running gate、审批/问卷模态仍由核心判定。
+- 目录不是入站过滤器：目录外的 `/xxx` 可能是 skill 或普通文本，backend 必须原样交给 `imi_core_input`。
+- 动态 skill 名不在目录内；补全只覆盖核心命令。
+- `src/input/commands.mjs` 启动时校验该目录的命令名与 handlers 一致；`src/input/texts.mjs` 用同一条目的 `name/usage/description` 生成 `/help`，没有第二份说明文案。
+
 ## 2. backend 负责什么
 
 - IM 连接、登录、认证失败重试、断线重连；
@@ -89,10 +108,11 @@ export async function imi_core_input(text) {}
 - 按输出点发送；
 - 平台限长分段；
 - 发送队列、并发安全、顺序、内部重试/超时、有限时间返回；
+- 可选的输入联想/补全（只读核心命令目录，不改变命令语义）；
 - 可选的出站引用；
 - 渠道运行态（连接、账号、输出点、队列）。
 
-backend **不**负责：DSH 会话、命令、agent、审批/问答语义、窗口状态、偏好文件、会话持久化。
+backend **不**负责：DSH 会话、命令语义/执行、agent、审批/问答语义、窗口状态、偏好文件、会话持久化。
 
 ## 3. 入站过滤
 

@@ -111,7 +111,8 @@ test('writeProfilePatch writes / replaces / appends / skips', () => {
     assert.equal(text, PROFILE_PATCH_TEMPLATE)
     for (const key of ['backend: fake-tui', 'server: 127.0.0.1:7474', 'provider: deepseek-official',
       'model: deepseek-flash', 'reasoningEffort: max', 'permissionPreset: workspace-write',
-      'toolSettleDelayMs: 500', 'toolArgMaxChars: 100', 'outputIntervalSec: 0']) {
+      'toolSettleDelayMs: 500', 'argsLineWidth: 150', 'toolResultsLineWidth: 500',
+      'textResultsLineWidth: 10000', 'separator:', 'markdown: false', 'outputIntervalSec: 0']) {
       assert.equal(text.includes(key), true, `template missing ${key}`)
     }
 

@@ -1,6 +1,7 @@
 // 20 条核心命令：gate、参数、session 结果码→文案（design §7、§11、§12）。
 // 命令不产生 agent user message；回复一律走 reply（sendRealtime，不 await）。
 
+import { COMMANDS } from './command-catalog.mjs'
 import { runEsc } from './esc.mjs'
 import { isUserInvocable, renderSkills, skillView } from './skills.mjs'
 import { parseOutputInterval, parseShowRule, parseShowThinking } from './slash.mjs'
@@ -14,7 +15,7 @@ const hasWarnings = res => Array.isArray(res?.warnings) && res.warnings.length >
 /**
  * @param {{ctx:object, session:object, output:object, compact:object,
  *   presentation:{formatCtx:Function}, closeSignal:AbortSignal,
- *   reply:(text:string)=>void, isClosed:()=>boolean, logger:object}} deps
+ *   reply:(text:string, options?:{raw?:boolean})=>void, isClosed:()=>boolean, logger:object}} deps
  */
 export function createCommands({ ctx, session, output, compact, presentation, closeSignal, reply, isClosed, logger }) {
   const { formatCtx } = presentation
@@ -559,15 +560,33 @@ export function createCommands({ ctx, session, output, compact, presentation, cl
       }
       const result = execution.result
       if (result?.kind === 'success') {
-        if (typeof result.text === 'string' && result.text.trim() !== '') reply(result.text)
+        if (typeof result.text === 'string' && result.text.trim() !== '') {
+          reply(result.text, { raw: true })
+        }
         return
       }
-      reply(typeof result?.text === 'string' && result.text.trim() !== '' ? result.text : T.ERROR_COMMAND)
+      reply(
+        typeof result?.text === 'string' && result.text.trim() !== '' ? result.text : T.ERROR_COMMAND,
+        { raw: true },
+      )
     },
 
     compact() {
       compact.start()
     },
+  }
+
+  // COMMANDS 是 backend 可见的稳定命令目录；与 handlers 不一致时
+  // 插件加载失败，避免联想出无法执行的命令或漏列。
+  const declaredNames = COMMANDS.map(command => command.name)
+  const declared = new Set(declaredNames)
+  const missing = declaredNames.filter(name => !Object.hasOwn(handlers, name))
+  const extra = Object.keys(handlers).filter(name => !declared.has(name))
+  if (declared.size !== declaredNames.length || missing.length > 0 || extra.length > 0) {
+    throw new Error(
+      `dsh-imi: COMMANDS out of sync with command handlers `
+      + `(missing: ${missing.join(', ') || 'none'}; extra: ${extra.join(', ') || 'none'})`,
+    )
   }
 
   function has(name) {

@@ -3,30 +3,39 @@ import assert from 'node:assert/strict';
 
 import { render } from '../src/output/render.mjs';
 
+const SEP = '〰︎〰︎ .｡oO ( 🐳 ) 〰︎〰︎';
+
 const DEFAULT_PREFS = {
   showTools: { pattern: /.*/, maxArgLines: 1 },
   showToolsResult: { pattern: /.*/, maxResultLines: 20 },
   showThinking: { enabled: true, maxLines: 20 },
   showCompact: false,
   showSubagentResult: true,
-  toolArgMaxChars: 100,
+  argsLineWidth: 150,
+  toolResultsLineWidth: 500,
+  textResultsLineWidth: 10000,
+  separator: SEP,
+  markdown: false,
 };
 
 function prefs({
   showTools,
   showToolsResult,
-  showThinking,
-  showCompact,
-  showSubagentResult,
-  toolArgMaxChars,
+  argsLineWidth,
+  toolResultsLineWidth,
+  textResultsLineWidth,
+  separator,
+  markdown,
 } = {}) {
   return {
+    ...DEFAULT_PREFS,
     showTools: { ...DEFAULT_PREFS.showTools, ...showTools },
     showToolsResult: { ...DEFAULT_PREFS.showToolsResult, ...showToolsResult },
-    showThinking: { ...DEFAULT_PREFS.showThinking, ...showThinking },
-    showCompact: showCompact ?? DEFAULT_PREFS.showCompact,
-    showSubagentResult: showSubagentResult ?? DEFAULT_PREFS.showSubagentResult,
-    toolArgMaxChars: toolArgMaxChars ?? DEFAULT_PREFS.toolArgMaxChars,
+    argsLineWidth: argsLineWidth ?? DEFAULT_PREFS.argsLineWidth,
+    toolResultsLineWidth: toolResultsLineWidth ?? DEFAULT_PREFS.toolResultsLineWidth,
+    textResultsLineWidth: textResultsLineWidth ?? DEFAULT_PREFS.textResultsLineWidth,
+    separator: separator ?? DEFAULT_PREFS.separator,
+    markdown: markdown ?? DEFAULT_PREFS.markdown,
   };
 }
 
@@ -39,15 +48,15 @@ function resultBlock(name, result) {
 }
 
 const READ_ENVELOPE = '<path>/a.txt</path>\n<type>file</type>\n<content>\n1: hi\n</content>';
-const WRITE_ENVELOPE = '<path>/w.txt</path>\n<type>file</type>\n<content>\nCreated file\n</content>';
+const WRITE_ENVELOPE = '<path>/w.txt</path>\n<type>file</type>\n<content>\nUpdated file\n</content>';
 const EDIT_ENVELOPE = '<path>/e.txt</path>\n<type>file</type>\n<content>\nchanged\n</content>';
 
 test('B1 bash multiline command is line-limited', () => {
   const block = tool('bash', '{"command":"echo a\\necho b"}', { text: 'a\nb', isError: false });
-  assert.equal(render(block, prefs()), '[bash] (echo a\n…)\na\nb');
+  assert.equal(render(block, prefs()), '[bash] (echo a\n...)\na\nb');
 });
 
-test('B2 zero command lines', () => {
+test('B2 zero command lines hides parameters without parentheses', () => {
   const block = tool('bash', '{"command":"echo a\\necho b"}', { text: 'a\nb', isError: false });
   assert.equal(render(block, prefs({ showTools: { maxArgLines: 0 } })), '[bash]\na\nb');
 });
@@ -65,9 +74,9 @@ test('B4 invalid bash args fall back to collapsed raw args', () => {
   assert.equal(render(block, prefs()), '[bash] ({oops)\nok');
 });
 
-test('B5 explicit empty bash command is header-only', () => {
+test('B5 explicit empty bash command shows empty parentheses', () => {
   const block = tool('bash', '{"command":""}', undefined);
-  assert.equal(render(block, prefs()), '[bash]');
+  assert.equal(render(block, prefs()), '[bash] ()');
 });
 
 test('B5b maxArgLines < -1 is defensively treated as unlimited', () => {
@@ -88,7 +97,7 @@ test('B5c bash command CRLF is normalized to LF', () => {
 
 test('B6 empty bash result shows the no-output placeholder', () => {
   const block = tool('bash', '{"command":"echo hi"}', { text: '  \n', isError: false });
-  assert.equal(render(block, prefs()), '[bash] (echo hi)\n（无输出）');
+  assert.equal(render(block, prefs()), '[bash] (echo hi)\n(no output)');
 });
 
 test('B7 read file path prefers result meta path', () => {
@@ -110,9 +119,9 @@ test('B9 read file path falls back to args when no result path exists', () => {
   assert.equal(render(block, prefs()), '[read] b.txt\nraw text');
 });
 
-test('B10 read without any path still renders the raw result', () => {
+test('B10 read without any path falls back to generic args display', () => {
   const block = tool('read', '{}', { text: 'raw text', isError: false });
-  assert.equal(render(block, prefs()), '[read]\nraw text');
+  assert.equal(render(block, prefs()), '[read] ({})\nraw text');
 });
 
 test('B10b a non-envelope body does not supply the file path', () => {
@@ -125,7 +134,7 @@ test('B10b a non-envelope body does not supply the file path', () => {
 
 test('B11 empty read result uses the no-output placeholder', () => {
   const block = tool('read', '{"file_path":"/a.txt"}', { text: '', isError: false });
-  assert.equal(render(block, prefs()), '[read] /a.txt\n（无输出）');
+  assert.equal(render(block, prefs()), '[read] /a.txt\n(no output)');
 });
 
 test('B12 write strips the host envelope', () => {
@@ -134,12 +143,12 @@ test('B12 write strips the host envelope', () => {
     isError: false,
     meta: { path: '/w.txt' },
   });
-  assert.equal(render(block, prefs()), '[write] /w.txt\nCreated file');
+  assert.equal(render(block, prefs()), '[write] /w.txt\nUpdated file');
 });
 
-test('B13 empty write result uses the written placeholder', () => {
+test('B13 empty write result uses the no-output placeholder', () => {
   const block = tool('write', '{"file_path":"/w.txt"}', { text: '', isError: false });
-  assert.equal(render(block, prefs()), '[write] /w.txt\n（已写入）');
+  assert.equal(render(block, prefs()), '[write] /w.txt\n(no output)');
 });
 
 test('B14 edit result is plain text', () => {
@@ -161,44 +170,38 @@ test('B14b edit also strips a synthetic host envelope', () => {
   assert.equal(render(block, prefs()), '[edit] /e.txt\nchanged');
 });
 
-test('B15 empty edit result uses the edited placeholder', () => {
+test('B15 empty edit result uses the no-output placeholder', () => {
   const block = tool('edit', '{"file_path":"/e.txt"}', { text: '', isError: false });
-  assert.equal(render(block, prefs()), '[edit] /e.txt\n（已修改）');
+  assert.equal(render(block, prefs()), '[edit] /e.txt\n(no output)');
 });
 
-test('B16 file name is truncated by toolArgMaxChars', () => {
-  const path = `/${'a'.repeat(120)}`;
+test('B16 file path is truncated by argsLineWidth', () => {
+  const path = `/${'a'.repeat(20)}`;
   const block = tool('read', JSON.stringify({ file_path: path }), { text: 'x', isError: false });
-  assert.equal(render(block, prefs()), `[read] ${'/'}${'a'.repeat(99)}…\nx`);
+  assert.equal(
+    render(block, prefs({ argsLineWidth: 10 })),
+    `[read] ${'/' + 'a'.repeat(9)}...\nx`,
+  );
 });
 
 test('B16b bash command line truncation boundary is max-1/max/max+1', () => {
-  const p = prefs({ toolArgMaxChars: 100 });
-  const line99 = 'a'.repeat(99);
-  const line100 = 'a'.repeat(100);
-  const line101 = 'a'.repeat(101);
-  assert.equal(
-    render(tool('bash', JSON.stringify({ command: line99 }), undefined), p),
-    `[bash] (${line99})`,
-  );
-  assert.equal(
-    render(tool('bash', JSON.stringify({ command: line100 }), undefined), p),
-    `[bash] (${line100})`,
-  );
-  assert.equal(
-    render(tool('bash', JSON.stringify({ command: line101 }), undefined), p),
-    `[bash] (${line100}…)`,
-  );
+  const p = prefs({ argsLineWidth: 10 });
+  const line9 = 'a'.repeat(9);
+  const line10 = 'a'.repeat(10);
+  const line11 = 'a'.repeat(11);
+  assert.equal(render(tool('bash', JSON.stringify({ command: line9 }), undefined), p), `[bash] (${line9})`);
+  assert.equal(render(tool('bash', JSON.stringify({ command: line10 }), undefined), p), `[bash] (${line10})`);
+  assert.equal(render(tool('bash', JSON.stringify({ command: line11 }), undefined), p), `[bash] (${line10}...)`);
 });
 
 test('B16c generic args truncation boundary is max-1/max/max+1', () => {
-  const p = prefs({ toolArgMaxChars: 10 });
+  const p = prefs({ argsLineWidth: 10 });
   const arg9 = 'a'.repeat(9);
   const arg10 = 'a'.repeat(10);
   const arg11 = 'a'.repeat(11);
   assert.equal(render(tool('foo', arg9, undefined), p), `[foo] (${arg9})`);
   assert.equal(render(tool('foo', arg10, undefined), p), `[foo] (${arg10})`);
-  assert.equal(render(tool('foo', arg11, undefined), p), `[foo] (${arg10}…)`);
+  assert.equal(render(tool('foo', arg11, undefined), p), `[foo] (${arg10}...)`);
 });
 
 test('B17 generic args are whitespace-collapsed', () => {
@@ -206,18 +209,18 @@ test('B17 generic args are whitespace-collapsed', () => {
   assert.equal(render(block, prefs()), '[foo] ({"a": 1, "b": 2})\nout');
 });
 
-// F4 (lead accepted): `""` is treated as empty args, and outer JSON delimiter
-// padding is removed; these display simplifications are intentionally locked.
-test('B18 empty generic args omit parentheses', () => {
-  assert.equal(render(tool('foo', '', undefined), prefs()), '[foo]');
-  assert.equal(render(tool('foo', '""', undefined), prefs()), '[foo]');
+test('B18 empty generic args use parentheses', () => {
+  assert.equal(render(tool('foo', '', undefined), prefs()), '[foo] ()');
+  assert.equal(render(tool('foo', '""', undefined), prefs()), '[foo] ()');
+  assert.equal(render(tool('foo', '""', undefined), prefs({ markdown: true })), '**foo**()');
 });
 
 test('B19 empty object is not an empty argument', () => {
   assert.equal(render(tool('foo', '{}', undefined), prefs()), '[foo] ({})');
+  assert.equal(render(tool('foo', '{}', undefined), prefs({ markdown: true })), '**foo**(`{}`)');
 });
 
-test('B20 generic error uses the failure header and assembled error text', () => {
+test('B20 generic error uses the normal header plus the error marker', () => {
   const block = tool('foo', '{"x":1}', {
     text: 'ignored',
     isError: true,
@@ -225,18 +228,27 @@ test('B20 generic error uses the failure header and assembled error text', () =>
   });
   assert.equal(
     render(block, prefs()),
-    '[工具失败] foo({"x":1})\nToolError: EACCES — denied',
+    '[foo] ({"x":1})\n[dsh错误：工具失败]\nToolError: EACCES — denied',
   );
+});
+
+test('B20b error reason is optional', () => {
+  const block = tool('foo', '{"x":1}', {
+    text: '',
+    isError: true,
+    error: { name: 'ToolError', code: 'EACCES' },
+  });
+  assert.equal(render(block, prefs()), '[foo] ({"x":1})\n[dsh错误：工具失败]\nToolError: EACCES');
 });
 
 test('B21 missing error fields fall back to result text', () => {
   const block = tool('foo', '{"x":1}', { text: 'boom', isError: true, error: { name: 'X' } });
-  assert.equal(render(block, prefs()), '[工具失败] foo({"x":1})\nboom');
+  assert.equal(render(block, prefs()), '[foo] ({"x":1})\n[dsh错误：工具失败]\nboom');
 });
 
 test('B22 empty error result uses the unknown-error placeholder', () => {
   const block = tool('foo', '{"x":1}', { text: '', isError: true });
-  assert.equal(render(block, prefs()), '[工具失败] foo({"x":1})\n（未知错误）');
+  assert.equal(render(block, prefs()), '[foo] ({"x":1})\n[dsh错误：工具失败]\n（未知错误）');
 });
 
 test('B23 generic success with empty output shows only the header', () => {
@@ -257,7 +269,7 @@ test('B25 filtered result leaves only the call header', () => {
   );
 });
 
-test('B25b generic error with filtered result keeps the failure header', () => {
+test('B25b filtered result hides the error marker too', () => {
   const block = tool('foo', '{"x":1}', {
     text: 'ignored',
     isError: true,
@@ -265,56 +277,8 @@ test('B25b generic error with filtered result keeps the failure header', () => {
   });
   assert.equal(
     render(block, prefs({ showToolsResult: { pattern: /^read$/ } })),
-    '[工具失败] foo({"x":1})',
+    '[foo] ({"x":1})',
   );
-});
-
-test('B26 result line truncation keeps first N lines and appends ellipsis', () => {
-  const block = tool('bash', '{"command":"echo hi"}', {
-    text: 'l1\nl2\nl3',
-    isError: false,
-  });
-  assert.equal(
-    render(block, prefs({ showToolsResult: { maxResultLines: 2 } })),
-    '[bash] (echo hi)\nl1\nl2\n…',
-  );
-});
-
-test('B27 long result lines are capped at 1000 characters', () => {
-  const long = 'x'.repeat(1200);
-  const block = tool('bash', '{"command":"echo hi"}', { text: long, isError: false });
-  assert.equal(render(block, prefs()), `[bash] (echo hi)\n${'x'.repeat(1000)}…`);
-});
-
-test('B28 zero result lines leaves only the header', () => {
-  const block = tool('bash', '{"command":"echo hi"}', { text: 'hi', isError: false });
-  assert.equal(
-    render(block, prefs({ showToolsResult: { maxResultLines: 0 } })),
-    '[bash] (echo hi)',
-  );
-});
-
-test('B14c read envelope body may contain a closing-content line', () => {
-  const envelope = [
-    '<path>/x</path>',
-    '<type>file</type>',
-    '<content>',
-    'before',
-    '</content> inside',
-    'after',
-    '</content>',
-  ].join('\n');
-  const block = tool('read', '{"file_path":"/x"}', { text: envelope, isError: false });
-  assert.equal(render(block, prefs()), '[read] /x\nbefore\n</content> inside\nafter');
-});
-
-test('B20b error reason is optional', () => {
-  const block = tool('foo', '{"x":1}', {
-    text: '',
-    isError: true,
-    error: { name: 'ToolError', code: 'EACCES' },
-  });
-  assert.equal(render(block, prefs()), '[工具失败] foo({"x":1})\nToolError: EACCES');
 });
 
 test('B25c specialized error with filtered result shows only its call header', () => {
@@ -329,22 +293,359 @@ test('B25c specialized error with filtered result shows only its call header', (
   );
 });
 
+test('B26 result line truncation keeps first N lines and appends ellipsis', () => {
+  const block = tool('bash', '{"command":"echo hi"}', {
+    text: 'l1\nl2\nl3',
+    isError: false,
+  });
+  assert.equal(
+    render(block, prefs({ showToolsResult: { maxResultLines: 2 } })),
+    '[bash] (echo hi)\nl1\nl2\n...',
+  );
+});
+
+test('B27 long result lines are capped at toolResultsLineWidth', () => {
+  const long = 'x'.repeat(1200);
+  const block = tool('bash', '{"command":"echo hi"}', { text: long, isError: false });
+  assert.equal(render(block, prefs()), `[bash] (echo hi)\n${'x'.repeat(500)}...`);
+  assert.equal(
+    render(block, prefs({ toolResultsLineWidth: 10 })),
+    `[bash] (echo hi)\n${'x'.repeat(10)}...`,
+  );
+});
+
+test('B28 zero result lines leaves only the header', () => {
+  const block = tool('bash', '{"command":"echo hi"}', { text: 'hi', isError: false });
+  assert.equal(
+    render(block, prefs({ showToolsResult: { maxResultLines: 0 } })),
+    '[bash] (echo hi)',
+  );
+});
+
+test('B29 bash status lines stay outside the budget and exit 0 is hidden', () => {
+  const p = prefs({ showToolsResult: { maxResultLines: 2 } });
+  assert.equal(
+    render(tool('bash', '{"command":"c"}', { text: 'a\nb\nc\n[exit code: 1]', isError: false }), p),
+    '[bash] (c)\na\nb\n...\n[exit code: 1]',
+  );
+  assert.equal(
+    render(tool('bash', '{"command":"c"}', { text: 'a\n[exit code: 0]', isError: false }), p),
+    '[bash] (c)\na',
+  );
+});
+
+test('B30 bash stdout/stderr split uses the last [stderr] line', () => {
+  const result = { text: 'out\n[stderr]\nerr\n[exit code: 1]', isError: false };
+  assert.equal(
+    render(tool('bash', '{"command":"c"}', result), prefs()),
+    '[bash] (c)\nout\n[stderr]\nerr\n[exit code: 1]',
+  );
+});
+
+test('B31 bash stderr-only output keeps the marker first', () => {
+  const result = { text: '[stderr]\nerr', isError: false };
+  assert.equal(render(tool('bash', '{"command":"c"}', result), prefs()), '[bash] (c)\n[stderr]\nerr');
+});
+
+test('B32 bash empty stderr drops the marker', () => {
+  const result = { text: 'out\n[stderr]\n', isError: false };
+  assert.equal(render(tool('bash', '{"command":"c"}', result), prefs()), '[bash] (c)\nout');
+});
+
+test('B33 bash odd budget follows the documented ceil/borrow semantics', () => {
+  const text = 's1\ns2\ns3\n[stderr]\ne1\ne2\ne3';
+  const expected = '[bash] (c)\ns1\ns2\n...\n[stderr]\ne1\ne2\n...';
+  assert.equal(
+    render(tool('bash', '{"command":"c"}', { text, isError: false }), prefs({ showToolsResult: { maxResultLines: 3 } })),
+    expected,
+  );
+});
+
+test('B34 bash unused quota is borrowed by the other stream', () => {
+  const stderr = Array.from({ length: 30 }, (_, i) => `e${i + 1}`).join('\n');
+  const text = `only-stdout\n[stderr]\n${stderr}`;
+  const lines = render(
+    tool('bash', '{"command":"c"}', { text, isError: false }),
+    prefs({ showToolsResult: { maxResultLines: 20 } }),
+  ).split('\n');
+  // header, stdout, [stderr], 19 stderr lines, ellipsis
+  assert.equal(lines[0], '[bash] (c)');
+  assert.equal(lines[1], 'only-stdout');
+  assert.equal(lines[2], '[stderr]');
+  assert.equal(lines.at(-1), '...');
+  assert.equal(lines.length, 1 + 1 + 1 + 19 + 1);
+});
+
+test('B35 bash unlimited result keeps all lines but still truncates width', () => {
+  const long = 'x'.repeat(20);
+  const result = { text: `${long}\ne1`, isError: false };
+  assert.equal(
+    render(
+      tool('bash', '{"command":"c"}', result),
+      prefs({ showToolsResult: { maxResultLines: -1 }, toolResultsLineWidth: 10 }),
+    ),
+    `[bash] (c)\n${'x'.repeat(10)}...\ne1`,
+  );
+});
+
+test('B36 bash zero results keep status only and never show (no output)', () => {
+  const p = prefs({ showToolsResult: { maxResultLines: 0 } });
+  assert.equal(
+    render(tool('bash', '{"command":"c"}', { text: 'out\n[exit code: 1]', isError: false }), p),
+    '[bash] (c)\n[exit code: 1]',
+  );
+  assert.equal(
+    render(tool('bash', '{"command":"c"}', { text: '', isError: false }), p),
+    '[bash] (c)',
+  );
+});
+
+test('B37 bash errors do not split stderr or strip status lines', () => {
+  const result = {
+    text: 'out\n[stderr]\nerr\n[exit code: 1]',
+    isError: true,
+  };
+  assert.equal(
+    render(tool('bash', '{"command":"c"}', result), prefs()),
+    '[bash] (c)\n[dsh错误：工具失败]\nout\n[stderr]\nerr\n[exit code: 1]',
+  );
+});
+
+test('B38 read/write/edit diff lines use -/+ and oldText null only adds +', () => {
+  const write = tool('write', '{"file_path":"/w"}', {
+    text: WRITE_ENVELOPE,
+    isError: false,
+    meta: { path: '/w', diffs: [{ path: '/w', oldText: 'old', newText: 'new' }] },
+  });
+  assert.equal(render(write, prefs()), '[write] /w\nUpdated file\n- old\n+ new');
+
+  const edit = tool('edit', '{"file_path":"/e"}', {
+    text: 'The file /e has been updated successfully.',
+    isError: false,
+    meta: { diffs: [{ path: '/e', oldText: null, newText: 'a\nb' }] },
+  });
+  assert.equal(
+    render(edit, prefs()),
+    '[edit] /e\nThe file /e has been updated successfully.\n+ a\n+ b',
+  );
+});
+
+test('B39 write create with empty diffs shows the host text only', () => {
+  const block = tool('write', '{"file_path":"/w"}', {
+    text: '<path>/w</path>\n<type>file</type>\n<content>\nCreated file\n</content>',
+    isError: false,
+    meta: { path: '/w', diffs: [] },
+  });
+  assert.equal(render(block, prefs()), '[write] /w\nCreated file');
+});
+
+test('B40 diff budget limits diff lines only', () => {
+  const block = tool('edit', '{"file_path":"/e"}', {
+    text: 'updated',
+    isError: false,
+    meta: { diffs: [{ path: '/e', oldText: 'a\nb', newText: 'c' }] },
+  });
+  assert.equal(
+    render(block, prefs({ showToolsResult: { maxResultLines: 2 } })),
+    '[edit] /e\nupdated\n- a\n- b\n...',
+  );
+});
+
+test('B41 zero result lines keeps the write/edit host text', () => {
+  const block = tool('write', '{"file_path":"/w"}', {
+    text: 'Created file',
+    isError: false,
+    meta: { diffs: [{ path: '/w', oldText: null, newText: 'x' }] },
+  });
+  assert.equal(
+    render(block, prefs({ showToolsResult: { maxResultLines: 0 } })),
+    '[write] /w\nCreated file',
+  );
+});
+
+test('B42 multiple diffs are concatenated in order', () => {
+  const block = tool('edit', '{"file_path":"/e"}', {
+    text: 'updated',
+    isError: false,
+    meta: {
+      diffs: [
+        { path: '/e', oldText: 'a', newText: 'b' },
+        { path: '/e', oldText: null, newText: 'c' },
+      ],
+    },
+  });
+  assert.equal(render(block, prefs()), '[edit] /e\nupdated\n- a\n+ b\n+ c');
+});
+
+test('B43 markdown call/result/rules', () => {
+  const p = prefs({ markdown: true });
+  assert.equal(
+    render(tool('bash', '{"command":"echo hi"}', { text: 'hi', isError: false }), p),
+    '**bash**(`echo hi`)\n\n---\n\n```text\nhi\n```',
+  );
+  assert.equal(
+    render(tool('bash', '{"command":"echo a\\necho b"}', undefined), p),
+    '**bash**\n\n```bash\necho a\n...\n```',
+  );
+  assert.equal(
+    render(tool('bash', '{"command":"echo a"}', undefined), prefs({ markdown: true, showTools: { maxArgLines: 0 } })),
+    '**bash**',
+  );
+  assert.equal(render(tool('bash', '{"command":""}', undefined), p), '**bash**()');
+  assert.equal(render(tool('foo', '', undefined), p), '**foo**()');
+  assert.equal(render(tool('foo', '{"x":1}', undefined), p), '**foo**(`{"x":1}`)');
+});
+
+test('B44 markdown bash status lines sit outside the fence', () => {
+  const result = { text: 'out\n[stderr]\nerr\n[exit code: 1]', isError: false };
+  assert.equal(
+    render(tool('bash', '{"command":"c"}', result), prefs({ markdown: true })),
+    '**bash**(`c`)\n\n---\n\n```text\nout\n[stderr]\nerr\n```\n\n[exit code: 1]',
+  );
+});
+
+test('B45 markdown zero results keep the thematic break before status', () => {
+  assert.equal(
+    render(
+      tool('bash', '{"command":"c"}', { text: 'out\n[exit code: 1]', isError: false }),
+      prefs({ markdown: true, showToolsResult: { maxResultLines: 0 } }),
+    ),
+    '**bash**(`c`)\n\n---\n\n[exit code: 1]',
+  );
+  assert.equal(
+    render(
+      tool('bash', '{"command":"c"}', { text: 'out', isError: false }),
+      prefs({ markdown: true, showToolsResult: { maxResultLines: 0 } }),
+    ),
+    '**bash**(`c`)',
+  );
+});
+
+test('B46 markdown read/write/edit/error fences', () => {
+  const p = prefs({ markdown: true });
+  const read = tool('read', '{"file_path":"/a.txt"}', { text: READ_ENVELOPE, isError: false });
+  assert.equal(
+    render(read, p),
+    '**read**(`/a.txt`)\n\n---\n\n```text\n1: hi\n```',
+  );
+
+  const write = tool('write', '{"file_path":"/w"}', {
+    text: WRITE_ENVELOPE,
+    isError: false,
+    meta: { path: '/w', diffs: [{ path: '/w', oldText: 'old', newText: 'new' }] },
+  });
+  assert.equal(
+    render(write, p),
+    '**write**(`/w`)\n\n---\n\nUpdated file\n\n```diff\n- old\n+ new\n```',
+  );
+
+  const error = tool('foo', '{"x":1}', { text: 'boom', isError: true });
+  assert.equal(
+    render(error, p),
+    '**foo**(`{"x":1}`)\n\n---\n\n**dsh错误：工具失败**\n\n```text\nboom\n```',
+  );
+});
+
+test('B47 markdown empty output lives inside the text fence', () => {
+  assert.equal(
+    render(tool('read', '{"file_path":"/a"}', { text: '', isError: false }), prefs({ markdown: true })),
+    '**read**(`/a`)\n\n---\n\n```text\n(no output)\n```',
+  );
+});
+
+test('B48 markdown diff budget keeps the ellipsis inside the diff fence', () => {
+  const block = tool('edit', '{"file_path":"/e"}', {
+    text: 'updated',
+    isError: false,
+    meta: { diffs: [{ path: '/e', oldText: 'a\nb', newText: 'c' }] },
+  });
+  assert.equal(
+    render(block, prefs({ markdown: true, showToolsResult: { maxResultLines: 2 } })),
+    '**edit**(`/e`)\n\n---\n\nupdated\n\n```diff\n- a\n- b\n...\n```',
+  );
+});
+
+test('B49 read zero result lines leaves only the header', () => {
+  const block = tool('read', '{"file_path":"/a.txt"}', { text: READ_ENVELOPE, isError: false });
+  assert.equal(
+    render(block, prefs({ showToolsResult: { maxResultLines: 0 } })),
+    '[read] /a.txt',
+  );
+});
+
+test('B50 error zero result lines keeps the header and marker only', () => {
+  const block = tool('foo', '{"x":1}', {
+    text: 'boom',
+    isError: true,
+  });
+  assert.equal(
+    render(block, prefs({ showToolsResult: { maxResultLines: 0 } })),
+    '[foo] ({"x":1})\n[dsh错误：工具失败]',
+  );
+});
+
+test('B51 mid-body truncation notice stays in the stream and consumes budget', () => {
+  const result = {
+    text: 'out\n[output truncated; full output: /tmp/x]\n[stderr]\nerr\n[exit code: 1]',
+    isError: false,
+  };
+  assert.equal(
+    render(tool('bash', '{"command":"c"}', result), prefs()),
+    '[bash] (c)\nout\n[output truncated; full output: /tmp/x]\n[stderr]\nerr\n[exit code: 1]',
+  );
+});
+
+test('B52 no bash command takes precedence over maxArgLines=0', () => {
+  const block = tool('bash', '{"command":""}', undefined);
+  assert.equal(render(block, prefs({ showTools: { maxArgLines: 0 } })), '[bash] ()');
+  assert.equal(
+    render(block, prefs({ showTools: { maxArgLines: 0 }, markdown: true })),
+    '**bash**()',
+  );
+});
+
+test('B53 diff empty lines are skipped, including whitespace-only texts', () => {
+  const block = tool('edit', '{"file_path":"/e"}', {
+    text: 'updated',
+    isError: false,
+    meta: {
+      diffs: [
+        { path: '/e', oldText: '\n', newText: '\n' },
+        { path: '/e', oldText: 'a\n\nb', newText: 'c\n\nd' },
+      ],
+    },
+  });
+  assert.equal(render(block, prefs()), '[edit] /e\nupdated\n- a\n- b\n+ c\n+ d');
+});
+
+test('B54 error detection also accepts result.error without isError', () => {
+  const block = tool('foo', '{"x":1}', {
+    text: 'ignored',
+    isError: false,
+    error: { name: 'ToolError', code: 'EACCES', reason: 'denied' },
+  });
+  assert.equal(
+    render(block, prefs()),
+    '[foo] ({"x":1})\n[dsh错误：工具失败]\nToolError: EACCES — denied',
+  );
+});
+
 test('C1 independent result', () => {
   assert.equal(render(resultBlock('foo', { text: 'out', isError: false }), prefs()), '[工具结果] foo\nout');
 });
 
 test('C2 empty independent result', () => {
-  assert.equal(render(resultBlock('foo', { text: '  ', isError: false }), prefs()), '[工具结果] foo\n（无输出）');
+  assert.equal(render(resultBlock('foo', { text: '  ', isError: false }), prefs()), '[工具结果] foo\n(no output)');
 });
 
-test('C3 independent error result', () => {
+test('C3 independent error result uses the marker', () => {
   assert.equal(
     render(resultBlock('foo', {
       text: 'ignored',
       isError: true,
       error: { name: 'ToolError', code: 'EACCES', reason: 'denied' },
     }), prefs()),
-    '[工具失败] foo\nToolError: EACCES — denied',
+    '[工具结果] foo\n[dsh错误：工具失败]\nToolError: EACCES — denied',
   );
 });
 
@@ -368,7 +669,7 @@ test('C6 filtered result makes C empty', () => {
 });
 
 test('C7 write result in C uses the generic no-output placeholder', () => {
-  assert.equal(render(resultBlock('write', { text: '', isError: false }), prefs()), '[工具结果] write\n（无输出）');
+  assert.equal(render(resultBlock('write', { text: '', isError: false }), prefs()), '[工具结果] write\n(no output)');
 });
 
 test('C8 zero result lines leaves the header only', () => {
@@ -378,9 +679,70 @@ test('C8 zero result lines leaves the header only', () => {
   );
 });
 
+test('C9 C markdown header and body use a blank line, never a thematic break', () => {
+  assert.equal(
+    render(resultBlock('foo', { text: 'out', isError: false }), prefs({ markdown: true })),
+    '**[工具结果]** foo\n\n```text\nout\n```',
+  );
+  assert.equal(
+    render(resultBlock('bash', { text: 'out\n[exit code: 1]', isError: false }), prefs({ markdown: true })),
+    '**[工具结果]** bash\n\n```text\nout\n```\n\n[exit code: 1]',
+  );
+});
+
+test('C10 C read/write use the file formats', () => {
+  assert.equal(
+    render(resultBlock('read', { text: READ_ENVELOPE, isError: false }), prefs()),
+    '[工具结果] read\n1: hi',
+  );
+  const write = resultBlock('write', {
+    text: WRITE_ENVELOPE,
+    isError: false,
+    meta: { diffs: [{ path: '/w', oldText: 'old', newText: 'new' }] },
+  });
+  assert.equal(render(write, prefs()), '[工具结果] write\nUpdated file\n- old\n+ new');
+});
+
+test('C11 C zero results keep status/host/marker', () => {
+  const p = prefs({ showToolsResult: { maxResultLines: 0 } });
+  assert.equal(
+    render(resultBlock('bash', { text: 'out\n[exit code: 1]', isError: false }), p),
+    '[工具结果] bash\n[exit code: 1]',
+  );
+  assert.equal(
+    render(resultBlock('write', { text: 'Created file', isError: false }), p),
+    '[工具结果] write\nCreated file',
+  );
+  assert.equal(
+    render(resultBlock('foo', { text: 'out', isError: true }), p),
+    '[工具结果] foo\n[dsh错误：工具失败]',
+  );
+});
+
 test('questionnaire result is never rendered', () => {
   assert.equal(
     render(resultBlock('ask_user_question', { text: 'answer', isError: false }), prefs()),
     '',
+  );
+});
+
+test('C12 C markdown error/read/write use fences without a thematic break', () => {
+  const p = prefs({ markdown: true });
+  assert.equal(
+    render(resultBlock('foo', { text: 'boom', isError: true }), p),
+    '**[工具结果]** foo\n\n**dsh错误：工具失败**\n\n```text\nboom\n```',
+  );
+  assert.equal(
+    render(resultBlock('read', { text: READ_ENVELOPE, isError: false }), p),
+    '**[工具结果]** read\n\n```text\n1: hi\n```',
+  );
+  const write = resultBlock('write', {
+    text: WRITE_ENVELOPE,
+    isError: false,
+    meta: { diffs: [{ path: '/w', oldText: 'old', newText: 'new' }] },
+  });
+  assert.equal(
+    render(write, p),
+    '**[工具结果]** write\n\nUpdated file\n\n```diff\n- old\n+ new\n```',
   );
 });

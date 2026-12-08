@@ -81,7 +81,7 @@ imi_core_input(text)        // backend -> core；一次一条有效气泡
 - **一次用户气泡 = 一次 `imi_core_input()` = 一次 dsh-tui 输入框 Enter 提交。**
   多行、引用、附件仍是一条输入；backend 不得拆分/合并用户气泡。
 - 只有文本过界。核心不知道平台 message id、发送者、群/私聊、回复目标、输出点和平台能力；只知道自己的 DSH `UserMessage` id 用于输出流控锚点。
-- backend 不知道 DSH 会话、命令、agent、审批/实现。
+- backend 不知道 DSH 会话、命令语义、agent、审批/实现；只可静态读取核心命令名清单做输入补全。
 - 一次 `send` = 一条逻辑消息；长度不受核心限制，backend 自动按平台限制拆成多条物理气泡。
 - `send` 允许并发调用；backend 保证并发安全、有限时间返回、物理气泡顺序 == 调用顺序。
   核心必须保证调用顺序；`send` 不得在同一同步栈内调用 `imi_core_input`，入站消息由
@@ -125,9 +125,16 @@ dsh --profile <profile-name>
     ...
     # 通用配置
     model: deepseek-flash
+    markdown: false
+    separator: '〰︎〰︎ .｡oO ( 🐳 ) 〰︎〰︎'
+    argsLineWidth: 150
+    toolResultsLineWidth: 500
+    textResultsLineWidth: 10000
 ```
 
 `backend` 是短名，不是包名；backend 专用键和通用键在同一个 `config` 下扁平排列。
+默认输出 plain；`markdown: true` 时工具卡、思考、结果 fence 使用 markdown 文本，
+不改变块/FIFO/footer。markdown 下 dsh-imi 生成的多行列表回复用空行分段；`/goal`、`/compact` 等宿主返回文本原样显示。输出格式细节见 [工具与渲染](docs/requirements/tools-and-rendering.md)。
 同一个 profile 可以用环境变量跑多个 bot 进程；不同 backend 用不同 profile：
 
 ```sh
@@ -194,6 +201,7 @@ dsh --profile <profile-name>
 - `/show-compact` 默认 off；`/show-subagent-result` 默认 on；两者只影响当前窗口。
 - `/show-tools`/`/show-tools-result` 不影响问卷提示和 `ask_user_question` 的调用/结果；问卷走专用格式。
 - 未注册的 `/xxx` 不报错；旧 `/stop`、`/cancel` 不再执行，会作为普通文本进入模型；`/plan` 本期不是核心命令，也按普通消息。
+- 后端可静态 import `src/input/command-catalog.mjs` 的 `COMMANDS`（`name` + 可选 `usage` + `description`）做输入联想/Tab 补全；核心不提供运行时接口。
 - `/new` 后没有 session id；`/status` 显示“下一条会创建会话的输入将在 <cwd> 新建会话”。
 - idle 手动压缩中，`/new`、`/resume`、`/compact` 都回 `压缩进行中，先 /esc 取消压缩。`
 - 命令的 `@` / 私聊投递规则由 backend 决定；fake-tui 的规则见其文档。

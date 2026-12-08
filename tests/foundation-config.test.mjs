@@ -17,8 +17,12 @@ test('parseConfig applies core defaults and keeps raw untouched', () => {
   assert.deepEqual(core, {
     backend: 'fake-tui',
     toolSettleDelayMs: 500,
-    toolArgMaxChars: 100,
     outputIntervalSec: 0,
+    argsLineWidth: 150,
+    toolResultsLineWidth: 500,
+    textResultsLineWidth: 10000,
+    separator: '〰︎〰︎ .｡oO ( 🐳 ) 〰︎〰︎',
+    markdown: false,
   })
   assert.equal(raw.server, '127.0.0.1:1')
   assert.deepEqual(raw.allowedUsers, [])
@@ -30,19 +34,34 @@ test('parseConfig applies core defaults and keeps raw untouched', () => {
   assert.equal(raw.backend, 'fake-tui')
 })
 
-test('parseConfig accepts boundary values, decimals and unknown keys', () => {
+test('parseConfig accepts boundary values and unknown keys', () => {
   const { raw, core } = parseConfig({
     backend: 'fake-tui',
     toolSettleDelayMs: 0,
-    toolArgMaxChars: 1.5,
     outputIntervalSec: 86400,
+    argsLineWidth: 1,
+    toolResultsLineWidth: 1,
+    textResultsLineWidth: 1,
+    separator: '',
+    markdown: true,
     somethingBackendSpecific: true,
   })
   assert.equal(core.toolSettleDelayMs, 0)
-  assert.equal(core.toolArgMaxChars, 1.5)
   assert.equal(core.outputIntervalSec, 86400)
+  assert.equal(core.argsLineWidth, 1)
+  assert.equal(core.toolResultsLineWidth, 1)
+  assert.equal(core.textResultsLineWidth, 1)
+  assert.equal(core.separator, '')
+  assert.equal(core.markdown, true)
   assert.equal(raw.somethingBackendSpecific, true)
   assert.equal('somethingBackendSpecific' in core, false)
+})
+
+test('the removed toolArgMaxChars key is ignored, not validated', () => {
+  const { raw, core } = parseConfig({ backend: 'fake-tui', toolArgMaxChars: 0 })
+  assert.equal(raw.toolArgMaxChars, 0)
+  assert.equal('toolArgMaxChars' in core, false)
+  assert.equal(core.argsLineWidth, 150)
 })
 
 test('parseConfig optional strings: present non-empty kept, empty is absent', () => {
@@ -83,11 +102,30 @@ test('parseConfig numeric validation reports the offending key', () => {
   for (const value of [-1, NaN, Infinity, '1', null, true]) {
     expectInvalid({ backend: 'fake-tui', toolSettleDelayMs: value }, /invalid config "toolSettleDelayMs"/)
   }
-  for (const value of [0, -1, NaN, '1', null]) {
-    expectInvalid({ backend: 'fake-tui', toolArgMaxChars: value }, /invalid config "toolArgMaxChars"/)
-  }
   for (const value of [-0.1, 86400.1, NaN, Infinity, '0', null]) {
     expectInvalid({ backend: 'fake-tui', outputIntervalSec: value }, /invalid config "outputIntervalSec"/)
+  }
+})
+
+test('parseConfig width validation requires an integer >= 1', () => {
+  for (const key of ['argsLineWidth', 'toolResultsLineWidth', 'textResultsLineWidth']) {
+    for (const value of [0, -1, 1.5, NaN, Infinity, '10', null, true]) {
+      expectInvalid({ backend: 'fake-tui', [key]: value }, new RegExp(`invalid config "${key}"`))
+    }
+  }
+})
+
+test('parseConfig separator must be a single-line string', () => {
+  for (const value of [1, false, {}, null]) {
+    expectInvalid({ backend: 'fake-tui', separator: value }, /invalid config "separator"/)
+  }
+  expectInvalid({ backend: 'fake-tui', separator: 'a\nb' }, /invalid config "separator"/)
+  expectInvalid({ backend: 'fake-tui', separator: 'a\rb' }, /invalid config "separator"/)
+})
+
+test('parseConfig markdown must be a boolean', () => {
+  for (const value of [1, 0, 'true', null]) {
+    expectInvalid({ backend: 'fake-tui', markdown: value }, /invalid config "markdown"/)
   }
 })
 
@@ -100,10 +138,10 @@ test('parseConfig rejects non-string optional string keys', () => {
 
 test('parseConfig error messages do not dump the rest of the config', () => {
   try {
-    parseConfig({ backend: 'fake-tui', passwordEnv: 'MY_SECRET_NAME', toolArgMaxChars: 0 })
+    parseConfig({ backend: 'fake-tui', passwordEnv: 'MY_SECRET_NAME', argsLineWidth: 0 })
     assert.fail('should throw')
   } catch (error) {
-    assert.match(error.message, /toolArgMaxChars/)
+    assert.match(error.message, /argsLineWidth/)
     assert.doesNotMatch(error.message, /MY_SECRET_NAME/)
   }
 })

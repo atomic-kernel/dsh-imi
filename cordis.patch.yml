@@ -33,7 +33,11 @@
         allowedUsers: []
         outboundQuote: none
         toolSettleDelayMs: 500
-        toolArgMaxChars: 100
+        argsLineWidth: 150
+        toolResultsLineWidth: 500
+        textResultsLineWidth: 10000
+        separator: '〰︎〰︎ .｡oO ( 🐳 ) 〰︎〰︎'
+        markdown: false
         outputIntervalSec: 0
 
 # Rows owned by the standard/ptc/cordis/minimal preset declarations. Disabling

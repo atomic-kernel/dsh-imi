@@ -17,7 +17,7 @@ import {
   assertSendTexts,
   footerFields,
 } from '../helpers/acceptance-asserts.mjs'
-import { FAIL_TEXT } from '../helpers/golden-texts.mjs'
+import { FAIL_TEXT, SECTION_SEPARATOR } from '../helpers/golden-texts.mjs'
 
 test('send false inserts one FAIL_TEXT after the failed message, then continues', async () => {
   const h = createMachineHarness({ agentStatus: 'running' })
@@ -191,7 +191,7 @@ test('idle aggregate footer uses the last block metrics + current ctx + idle sta
   await h.settle()
 
   assert.equal(h.texts().length, 1)
-  assertBodyContains(h.texts()[0], ['a', '', 'b'])
+  assertBodyContains(h.texts()[0], ['a', SECTION_SEPARATOR, 'b'])
   assertFooter(h.texts()[0], { status: 'idle', ctx: '0/64k (0%)', tps: '30' })
 })
 
