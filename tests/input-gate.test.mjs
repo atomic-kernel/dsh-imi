@@ -4,7 +4,7 @@ import { createHost } from './input-helpers.mjs'
 
 const COMMANDS = [
   ['help', ''], ['skills', ''], ['sessions', ''], ['status', ''], ['esc', ''],
-  ['new', ''], ['resume', '1'], ['model', ''], ['reasoning', ''], ['permission', ''], ['preset', ''],
+  ['new', ''], ['resume', '1'], ['model', ''], ['effort', ''], ['permission', ''], ['preset', ''],
   ['output-interval', '1'], ['show-tools', ''], ['show-tools-result', ''],
   ['show-thinking', ''], ['show-compact', ''], ['show-subagent-result', ''],
   ['goal', ''], ['compact', ''],
@@ -40,7 +40,7 @@ test('running gate rejects /new, /model, /compact and /preset', async () => {
   assert.equal(host.calls.filter(call => call.type === 'execute').length, 0)
 
   await host.controller.handleInput('/resume 1')
-  await host.controller.handleInput('/reasoning high')
+  await host.controller.handleInput('/effort high')
   await host.controller.handleInput('/permission workspace-write')
   await host.controller.handleInput('/status')
   await host.controller.handleInput('/help')

@@ -41,7 +41,7 @@ function safeString(value) {
  * @param {object} deps.output - 冻结 output machine 接口
  *   {resetOutputState,beginInputLossBatch,endInputLossBatch,attachMainAgent}
  * @param {object|null} [deps.presets] - preset controller（optional；无名册时省略）
- * @param {{prefsDir?:string,mruFile?:string,startCwd?:string}} [deps.dirs]
+ * @param {{prefsDir?:string,mruFile?:string,startCwd?:string,home?:string}} [deps.dirs]
  * @param {() => number} [deps.now] - MRU 时间注入（测试）
  * @returns {object} controller（design §3）
  */
@@ -266,7 +266,7 @@ export function createSessionController({ ctx, config = {}, output, presets = nu
   async function prepareNew(rawPath) {
     if (isRunning()) return running()
 
-    const resolved = await resolveNewDirectory(rawPath, state.cwd)
+    const resolved = await resolveNewDirectory(rawPath, state.cwd, { home: dirs.home })
     if (!resolved.ok) return invalidDir(resolved.path)
     if (isRunning()) return running() // stat await 期间可能开始 turn；切换前再复核
 

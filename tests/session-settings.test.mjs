@@ -93,7 +93,7 @@ test('/model rejects running and invalid routes without writing prefs', async (t
   })
 })
 
-test('/reasoning validates, applies to active session, writes effort pref', async (t) => {
+test('/effort validates, applies to active session, writes effort pref', async (t) => {
   const env = await makeEnv(t)
   await env.controller.ensureSession()
   env.ctx.llm.resolveCallConfig = async () => ({})
@@ -110,7 +110,7 @@ test('/reasoning validates, applies to active session, writes effort pref', asyn
   assert.equal((await new PrefsStore(env.prefsDir).readAll()).effort, 'low')
 })
 
-test('/reasoning works while running (next step) and rejects missing route', async (t) => {
+test('/effort works while running (next step) and rejects missing route', async (t) => {
   const env = await makeEnv(t)
   await env.controller.ensureSession()
   env.agent.status = 'running'
@@ -118,7 +118,7 @@ test('/reasoning works while running (next step) and rejects missing route', asy
   assert.deepEqual(await env.controller.setReasoning('medium'), { code: 'ok', effort: 'medium' })
   assert.equal(env.agent.ops.selects.at(-1).reasoningEffort, 'medium')
 
-  // 无会话且无默认 route：/reasoning 返回 invalid。
+  // 无会话且无默认 route：/effort 返回 invalid。
   const other = await makeEnv(t, {
     ctx: { agentDefaultModel: { currentSelection: () => undefined } },
     config: {},

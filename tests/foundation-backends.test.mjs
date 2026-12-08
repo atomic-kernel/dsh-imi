@@ -9,8 +9,8 @@ const backend = {
   imi_backend_send: async () => true,
 }
 
-test('knownBackends contains the fake-tui short name', () => {
-  assert.deepEqual(knownBackends(), ['fake-tui'])
+test('knownBackends contains the built-in backend short names', () => {
+  assert.deepEqual(knownBackends(), ['fake-tui', 'qq', 'wechat'])
 })
 
 test('loadBackend uses the static map and injected importer', async () => {
@@ -26,14 +26,14 @@ test('loadBackend uses the static map and injected importer', async () => {
 
 test('unknown short names fail without importing anything', async () => {
   let imported = false
-  for (const name of ['qq', '__proto__', 'constructor', 'hasOwnProperty', '', 7, undefined, null]) {
+  for (const name of ['nope', '__proto__', 'constructor', 'hasOwnProperty', '', 7, undefined, null]) {
     await assert.rejects(
       loadBackend(name, async () => { imported = true; return backend }),
       /unknown backend/,
     )
   }
   assert.equal(imported, false)
-  await assert.rejects(loadBackend('qq', async () => backend), /known: fake-tui/)
+  await assert.rejects(loadBackend('nope', async () => backend), /known: fake-tui, qq, wechat/)
 })
 
 test('import failure is wrapped with the backend name and cause', async () => {
@@ -57,4 +57,13 @@ test('missing contract exports are rejected', async () => {
 
 test('assertBackendModule returns the module unchanged', () => {
   assert.equal(assertBackendModule(backend, 'fake-tui'), backend)
+})
+
+test('qq and wechat backends load with the contract exports', async () => {
+  for (const name of ['qq', 'wechat']) {
+    const module = await loadBackend(name)
+    assert.equal(typeof module.imi_backend_start, 'function', `${name} start`)
+    assert.equal(typeof module.imi_backend_stop, 'function', `${name} stop`)
+    assert.equal(typeof module.imi_backend_send, 'function', `${name} send`)
+  }
 })

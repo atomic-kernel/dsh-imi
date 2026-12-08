@@ -13,6 +13,8 @@ export const PREF_FILE = Object.freeze({
   preset: 'agent-preset.json',
 })
 
+const DEFAULT_EFFORT = 'max'
+
 const nonEmpty = value => typeof value === 'string' && value !== ''
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 
@@ -39,7 +41,7 @@ export function parsePreset(raw) {
 }
 
 /**
- * 逐项解析优先级：共享偏好 > profile 配置 > DSH 默认。
+ * 逐项解析优先级：共享偏好 > profile 配置 > 默认 effort=max（model 仍退 DSH 默认）。
  * model 必须是完整对；permission 必须属于 presetNames；坏值静默回退。
  * @param {{model?:object, effort?:string, permission?:string}} raw - PrefsStore.readAll()
  * @param {{provider?:string, model?:string, reasoningEffort?:string, permissionPreset?:string}} config
@@ -61,8 +63,7 @@ export function resolveSettings(raw = {}, config = {}, defaults = {}) {
   const model = rawRoute ?? configRoute ?? defaultRoute
 
   const configEffort = nonEmpty(config.reasoningEffort) ? config.reasoningEffort : undefined
-  const defaultEffort = nonEmpty(selection?.reasoningEffort) ? selection.reasoningEffort : undefined
-  const effort = raw.effort ?? configEffort ?? defaultEffort
+  const effort = raw.effort ?? configEffort ?? DEFAULT_EFFORT
 
   const names = defaults.presetNames === undefined ? undefined : new Set(defaults.presetNames)
   const usablePreset = value => nonEmpty(value) && (names === undefined || names.has(value))

@@ -108,7 +108,7 @@ Esc 是分层的，按“面板 > 输入框局部层 > turn 中断”处理：
 
 - `/model`：运行中拒绝，toast `model-switch-while-working`；不排队、不延后。
   `TUI/lib/types/dsh-adapter/channel/model-switch.js:10-14`、`:39-43`
-- `/effort`（dsh-imi 叫 `/reasoning`）：运行中允许，立即写 selection 和 state，
+- `/effort`（dsh-imi 同名）：运行中允许，立即写 selection 和 state，
   对下一步生效，已准备步骤不受影响。
   `TUI/lib/types/dsh-adapter/channel/model-actions.js:199-208`；
   `DSH/node_modules/@deepseek-ai/dsh-agent/lib/types/runtime-types.d.ts:47-63`

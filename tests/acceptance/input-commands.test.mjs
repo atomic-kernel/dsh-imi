@@ -2,7 +2,8 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { createWindowHost } from '../helpers/acceptance-host.mjs'
@@ -123,14 +124,33 @@ test('/new while running is rejected without stopping the turn', async () => {
   }
 })
 
-test('/new with a missing directory reports the resolved absolute path and preserves the session', async () => {
+test('/new creates a missing directory and disposes the old session', async () => {
   const h = await host()
   try {
     await h.inputText('hello')
     await completeTurn(h, { reply: 'hi' })
     const id = h.agent.session.header.id
-    await h.inputText('/new /definitely/not/here')
-    assert.deepEqual(h.texts.slice(-1), ['目录不存在：/definitely/not/here'])
+    const target = join(h.dirs.startCwd, 'created', 'nested')
+    await h.inputText(`/new ${target}`)
+    assert.deepEqual(h.texts.slice(-1), [`已准备新会话，下一条会创建会话的输入将在 ${target} 新建。`])
+    assert.equal(h.agent, null)
+    assert.ok(h.services.disposeCalls.includes(id))
+    assert.equal(existsSync(target), true)
+  } finally {
+    await h.close()
+  }
+})
+
+test('/new keeps the session when the target is a file', async () => {
+  const h = await host()
+  try {
+    await h.inputText('hello')
+    await completeTurn(h, { reply: 'hi' })
+    const id = h.agent.session.header.id
+    const file = join(h.dirs.startCwd, 'not-a-dir')
+    await writeFile(file, '')
+    await h.inputText(`/new ${file}`)
+    assert.deepEqual(h.texts.slice(-1), [`目录不存在：${file}`])
     assert.equal(h.agent.session.header.id, id)
   } finally {
     await h.close()
@@ -153,6 +173,21 @@ test('/new succeeds, disposes the old session, and the next input uses the new c
 
     await h.inputText('next')
     assert.equal(h.agent.session.header.cwd, subdir)
+  } finally {
+    await h.close()
+  }
+})
+
+test('/models lists the model catalog without creating a session', async () => {
+  const h = await host()
+  try {
+    await h.inputText('/models')
+    assert.deepEqual(h.texts, [[
+      '可用模型：',
+      '* deepseek-official/deepseek-flash — DeepSeek-V4.1-Flash',
+      '  myds/deepseek-flash — DeepSeek-V4.1-Flash',
+    ].join('\n')])
+    assert.equal(h.agent, null)
   } finally {
     await h.close()
   }
@@ -200,14 +235,14 @@ test('/model is rejected while running and shows the current route when idle', a
   }
 })
 
-test('/reasoning and /permission show and update window facts', async () => {
+test('/effort and /permission show and update window facts', async () => {
   const h = await host()
   try {
     await h.inputText('hello')
     await completeTurn(h, { reply: 'hi' })
-    await h.inputText('/reasoning')
+    await h.inputText('/effort')
     assert.deepEqual(h.texts.slice(-1), ['effort: high'])
-    await h.inputText('/reasoning low')
+    await h.inputText('/effort low')
     assert.deepEqual(h.texts.slice(-1), ['effort: low'])
     await h.inputText('/permission')
     assert.deepEqual(h.texts.slice(-1), ['permission: workspace-write'])
@@ -305,7 +340,7 @@ test('running gate: representative allowed commands still reply while running', 
     await check('/help', '可用命令：')
     await check('/status', 'session: ')
     await check('/sessions', '')
-    await check('/reasoning low', 'effort: low')
+    await check('/effort low', 'effort: low')
     await check('/permission read-only', 'permission: read-only')
     await check('/show-tools', '工具调用过滤：')
     await check('/output-interval 1', '输出间隔：1s')
@@ -316,7 +351,7 @@ test('running gate: representative allowed commands still reply while running', 
   }
 })
 
-test('/new resolves a relative path against the window cwd and keeps ~ literal', async () => {
+test('/new resolves a relative path against the window cwd and expands ~', async () => {
   const h = await host()
   try {
     await h.inputText('hello')
@@ -326,8 +361,10 @@ test('/new resolves a relative path against the window cwd and keeps ~ literal',
     const cwd = join(h.dirs.startCwd, 'relative-dir')
     assert.deepEqual(h.texts.slice(-1), [`已准备新会话，下一条会创建会话的输入将在 ${cwd} 新建。`])
 
+    const homeTarget = join(h.dirs.home, 'nope')
     await h.inputText('/new ~/nope')
-    assert.deepEqual(h.texts.slice(-1), [`目录不存在：${join(h.dirs.startCwd, 'relative-dir', '~', 'nope')}`])
+    assert.deepEqual(h.texts.slice(-1), [`已准备新会话，下一条会创建会话的输入将在 ${homeTarget} 新建。`])
+    assert.equal(existsSync(homeTarget), true)
   } finally {
     await h.close()
   }

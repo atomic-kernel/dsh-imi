@@ -18,7 +18,7 @@ import {
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
 
-test('root manifest is a bundle + plugin with zero dependencies', () => {
+test('root manifest is a bundle + plugin with declared backend dependencies', () => {
   const manifest = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'))
   assert.equal(manifest.name, '@deepseek-harness-imi/dsh-imi')
   assert.equal(manifest.private, true)
@@ -29,12 +29,13 @@ test('root manifest is a bundle + plugin with zero dependencies', () => {
   assert.equal(manifest.exports['./package.json'], './package.json')
   assert.deepEqual(manifest.dsh, { bundle: { patch: './cordis.patch.yml' } })
   assert.equal(manifest.engines.node, '>=22')
-  assert.equal(manifest.dependencies, undefined)
+  assert.equal(typeof manifest.dependencies['@tencent-connect/qqbot-nodejs'], 'string')
+  assert.equal(typeof manifest.dependencies['qrcode-terminal'], 'string')
   assert.equal(manifest.peerDependencies, undefined)
   assert.equal(manifest.devDependencies, undefined)
   assert.equal(manifest.scripts.test, 'node --test tests/*.test.mjs tests/acceptance/*.test.mjs backends/*/tests/*.test.mjs tools/*/tests/*.test.mjs')
   assert.equal(manifest.scripts['setup-profile'], 'node scripts/setup-profile.mjs')
-  for (const entry of ['src', 'backends/*/src', 'cordis.patch.yml', 'README.md']) {
+  for (const entry of ['src', 'backends/*/src', 'backends/*/login', 'cordis.patch.yml', 'README.md']) {
     assert.equal(manifest.files.includes(entry), true, `files missing ${entry}`)
   }
 })
@@ -109,7 +110,7 @@ test('writeProfilePatch writes / replaces / appends / skips', () => {
     const text = readFileSync(missing, 'utf8')
     assert.equal(text, PROFILE_PATCH_TEMPLATE)
     for (const key of ['backend: fake-tui', 'server: 127.0.0.1:7474', 'provider: deepseek-official',
-      'model: deepseek-flash', 'reasoningEffort: high', 'permissionPreset: workspace-write',
+      'model: deepseek-flash', 'reasoningEffort: max', 'permissionPreset: workspace-write',
       'toolSettleDelayMs: 500', 'toolArgMaxChars: 100', 'outputIntervalSec: 0']) {
       assert.equal(text.includes(key), true, `template missing ${key}`)
     }

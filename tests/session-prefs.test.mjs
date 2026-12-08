@@ -17,7 +17,7 @@ test('parseModel requires a complete non-empty pair', () => {
   assert.equal(parsePermission({ permissionPreset: 'workspace-write' }), 'workspace-write')
 })
 
-test('resolveSettings priority: shared > profile > DSH default, permission checked against names', () => {
+test('resolveSettings priority: shared > profile > default effort=max, permission checked against names', () => {
   const defaults = {
     selection: { provider: 'dp', model: 'dm', reasoningEffort: 'low' },
     permissionPreset: 'danger-full-access',
@@ -42,7 +42,7 @@ test('resolveSettings priority: shared > profile > DSH default, permission check
 
   assert.deepEqual(resolveSettings({}, {}, defaults), {
     model: { provider: 'dp', model: 'dm' },
-    effort: 'low',
+    effort: 'max',
     permission: 'danger-full-access',
   })
 
@@ -52,7 +52,7 @@ test('resolveSettings priority: shared > profile > DSH default, permission check
     permission: 'unknown',
   }, {}, defaults), {
     model: { provider: 'dp', model: 'dm' },
-    effort: 'low',
+    effort: 'max',
     permission: 'danger-full-access',
   })
 })

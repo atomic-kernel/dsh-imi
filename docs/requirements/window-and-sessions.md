@@ -17,7 +17,7 @@
 - 启动时没有活动会话；窗口设置从共享偏好 seed。
 - 默认 cwd：从进程启动目录向上找最近的 git worktree root；找不到就用启动目录。不读 cwd 配置。
 - 第一条会创建会话的输入自动用窗口设置创建会话并投递：普通消息、`/<skill名>`、`/goal`。
-- 其它核心命令不创建会话；`/model`、`/reasoning`、`/permission` 等只改窗口/偏好。
+- 其它核心命令不创建会话；`/model`、`/effort`、`/permission` 等只改窗口/偏好。
 
 ## 3. `/new [路径]`
 
@@ -38,9 +38,10 @@
 
 正常空闲时：
 
-1. 校验路径：绝对路径原样，相对路径按当前窗口 cwd 解析；目录必须存在。
-   不展开 `~`、环境变量或 shell 语法；按字面路径处理。
-2. 路径非法时保留当前会话并回 `目录不存在：<路径>`。
+1. 解析路径：绝对路径原样，相对路径按当前窗口 cwd 解析；开头 `~` / `~/` 展开到用户 home。
+   不展开 `~user`、环境变量或 shell 语法；`~` 嵌在路径中间按字面处理。
+2. 目录不存在时递归创建（`mkdir -p`）；创建失败或目标不是目录时保留当前会话并回
+   `目录不存在：<路径>`。
 3. 合法时：
    - dispose 当前会话（不删除历史）；
    - 更新窗口 cwd；
@@ -165,7 +166,7 @@ ctx: 13k/64k (20%)
 ```
 
 - 用户级共享，不按 bot 分 key。
-- 启动时 seed 窗口；`/model`、`/reasoning`、`/permission` 写偏好 + 窗口；有活动会话时按命令规则应用。preset 的默认值规则见 [Agent presets](agent-presets.md)。
+- 启动时 seed 窗口；`/model`、`/effort`、`/permission` 写偏好 + 窗口；有活动会话时按命令规则应用。preset 的默认值规则见 [Agent presets](agent-presets.md)。
 - `/new` 重新读取偏好；`/resume` 会话覆盖显示，但不回写偏好。
 - `/resume` 后再 `/new` 会回到最后一次 `/model` / `/permission` 的共享偏好。
 - cwd 不落偏好：启动 git root；`/new <路径>` 更新；`/resume` 从会话更新；进程重启回启动目录。

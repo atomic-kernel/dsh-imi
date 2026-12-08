@@ -26,24 +26,25 @@ ctx 13k/64k (20%) · running · 12 tps · ttft 0.8s
 - footer 属于**真正发出的气泡**，不是单个输出块的固有字段；作用域（0 模式单块/边界合并、>0 聚合）见 [完整块与输出顺序](output-flow.md) §1。
 - 本文的“气泡”指一次 `imi_backend_send()` 的逻辑消息。backend 可以按平台限制拆成多条物理气泡；footer 只在逻辑消息末尾生成一次，backend 分段不得拆开 footer，最后一条物理气泡承载 footer。
 - 一个气泡只有一个 footer；助手气泡里吸收的工具段不单独出 footer。
-- D（`[状态变更] idle`）与自动唤醒标记（`[状态变更] 模型自动唤醒`）都没有 footer；如果 idle 提示是带 `idle` footer 的聚合气泡，则 footer 正常存在。
+- D（`[状态变更] idle`）、自动唤醒标记（`[状态变更] 模型自动唤醒`）与 `[插话]` 成功都没有 footer；如果 idle 提示是带 `idle` footer 的聚合气泡，则 footer 正常存在。
 - N/K 是普通完整块，footer 随 flush 生成，不是 status-only footer；N 作为聚合最后一块时用 N 创建时的指标快照。`running → idle` 的 idle flush 聚合气泡（最后一块可以是 N/K/其它普通块）就是 idle 标记；手动压缩产生的 K 气泡不是。
 - 目标 A 的 footer 仍按关闭/flush 场景取状态；临时零间隔不改变 footer 口径。
-- 插话成功/未送达/失败、`/esc` 确认等状态提示没有 footer。
+- `[插话]` 成功是 running-only 状态气泡，但和 `[插话] 未送入`、`[消息]` 未送达/失败、`/esc` 确认等状态提示一样没有 footer。
 - `[消息] 已丢弃。`、`[消息] 未送达。`、`[消息] 可能未送达。` 没有 footer。
 - `[发送失败] 消息未送达。` 没有 footer。
-- 实时命令/审批/问卷提示、问卷指导气泡、错误文本**不带 footer**，状态不进入底栏；它们不构成 idle 标记。自动唤醒标记也走旁路、无 footer，但它是 running 状态气泡；它在每个非用户 `idle→running` 时即时产生，即时、无条件、不可被可见 footer/N 取消。
+- 实时命令/审批/问卷提示、问卷指导气泡、错误文本**不带 footer**，状态不进入底栏；它们不构成 idle 标记。自动唤醒标记与 `[插话]` 成功也走旁路、无 footer，但它们是 running 状态气泡；自动唤醒标记在每个非用户 `idle→running` 时即时产生，即时、无条件、不可被可见 footer/N/`[插话]` 成功取消。
 
 ## 2. 状态语义
 
 - **D**：`[状态变更] idle`，独立状态气泡，无 footer、无指标、不进 FIFO。
-- **自动唤醒标记**：`[状态变更] 模型自动唤醒`，独立状态气泡，无 footer、无指标、不进 FIFO；只在非用户 `idle→running` 时发一条，即时、无条件、不被可见 footer/N/`/show-*` 取消。见 [状态显示与转变时序](status-flow.md) §3.4。
+- **自动唤醒标记**：`[状态变更] 模型自动唤醒`，独立状态气泡，无 footer、无指标、不进 FIFO；只在非用户 `idle→running` 时发一条，即时、无条件、不被可见 footer/N/`[插话]` 成功/`/show-*` 取消。见 [状态显示与转变时序](status-flow.md) §3.4。
+- **`[插话]` 成功**：`[插话] 已进入当前回合`，running-only 状态气泡（兼消息终态），无 footer、无指标、不进 FIFO；只在非锚点消息被 claim 时发，不额外开 run 格，必须在本 run 的 idle 标记之前。见 [状态显示与转变时序](status-flow.md) §1.1/§3.1。
 - **idle 标记**：`running → idle` 的 idle flush 产生的聚合气泡，或 D；由触发事件决定，不由 footer 文本决定；手动压缩产生的 K 气泡不是。
 - 手动压缩的 K 块即使 footer 是 `idle`，也只是普通状态气泡：可以显示当前 idle，但不是 idle 标记、不发 D、不参与每 run 一个 idle 标记的判定。
 - **idle 提示**：发送成功的 idle 标记，可以是带 `idle` footer 的聚合气泡，也可以是 D。
 - 只关注主 agent；子 agent 的运行状态不进入底栏。
-- 不再发送通用的 `[状态变更] running` 气泡；用户唤醒不发用户起始气泡，非用户唤醒每个 run 发一条自动唤醒标记。自动唤醒标记不被可见 footer/N 取消，也不参与 idle 标记计数。
-- 每个 run 恰好一个 idle 标记（发送成功时；聚合 footer = idle 或 `[状态变更] idle`）；自动唤醒标记不是 idle 标记，也不参与 idle 标记计数。最后状态气泡、未结算用户消息/可见 N/自动唤醒标记作为状态证据的规则见 [状态显示与转变时序](status-flow.md)。
+- 不再发送通用的 `[状态变更] running` 气泡；用户唤醒不发用户起始气泡，非用户唤醒每个 run 发一条自动唤醒标记。自动唤醒标记不被可见 footer/N/`[插话]` 成功取消，也不参与 idle 标记计数；`[插话]` 成功是后续 claim 的补充 running 证据，不是起始气泡。
+- 每个 run 恰好一个 idle 标记（发送成功时；聚合 footer = idle 或 `[状态变更] idle`）；自动唤醒标记、`[插话]` 成功都不是 idle 标记，也不参与 idle 标记计数。最后状态气泡、未结算用户消息/可见 N/自动唤醒标记/`[插话]` 成功作为状态证据的规则见 [状态显示与转变时序](status-flow.md)。
 - idle 标记只保证是本轮输出的最后一条；异步通知可以出现在它之后。具体顺序见 status-flow.md §6。
 - footer 状态取 idle 或 running 的规则见 §3；临时零间隔只改变发送时机，不改变 footer 口径。
 

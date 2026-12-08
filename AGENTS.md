@@ -11,7 +11,7 @@
 ## 最终决策
 
 - **按文档重写，不迁移旧实现**：旧 adapter、旧 apps、旧 protocol 只作行为参考；新代码按 `docs/` 重新实现。
-- **最终布局**：核心在根 `src/`；每个 backend 独立在 `backends/<backend>/`（`src/`、`tests/`、`app/`、`docs/`）；根 `tests/` 放核心/验收测试；`tools/fake-gateway/` 只作验收工具，不发布。
+- **最终布局**：核心在根 `src/`；每个 backend 独立在 `backends/<backend>/`（`src/`、`tests/`、`app/`、`docs/`、`login/`）；根 `tests/` 放核心/验收测试；`tools/fake-gateway/` 只作验收工具，不发布。
 - **测试分层**：核心测试在根 `tests/`，backend 测试在 `backends/<backend>/tests/`；根 `npm test` 同时收集 tests、acceptance、backends、tools。
 - **旧目录是临时的**：迁移完成即删除 `packages/dsh-imi/`、`apps/`、`packages/protocol/`、旧 `test/`、旧 `scripts/`、`profiles/bot/`；不长期保留兼容层。
 - **profile 重做**：profile 由根 bundle patch + `scripts/setup-profile.mjs` 生成，不迁移旧 profile。
@@ -27,14 +27,15 @@
   - fake-tui：`backends/fake-tui/{src,tests,app,docs}`，按 protocol.md 重写。
   - fake-gateway：`tools/fake-gateway/`，DeepSeek Messages SSE 模拟网关（16 场景，验收用，不发布）。
 - 模块状态（均已完成开发 + 交叉审核 signoff）：output、presentation、foundation、session、presets、input、interactions、fake-tui、fake-gateway。
+- 真实 IM backend（2026-12-07）：新增 `backends/qq`（QQ 开放平台 Bot，官方 SDK）与 `backends/wechat`（微信个人号 iLink，纯 HTTP）；各自含 `src/tests/docs/login`，注册在 `src/backends.mjs`；协议调研见各自 `docs/protocol.md`。
 - 验收状态：
   - `tests/acceptance/*.test.mjs` L1/L2 绿；L3 real-chain 已实跑 PASS（真实 profile + fake-tui + fake-gateway，约 3.8–4.0s）。
-  - 默认 `npm test`：710 pass / 1 skip（L3 opt-in）/ 0 fail（711 tests）。
-  - 双 env 开启 L3 的 `npm test`：711 pass / 0 skip / 0 fail。
+  - 默认 `npm test`：837 pass / 1 skip（L3 opt-in）/ 0 fail（838 tests）。
+  - 双 env 开启 L3 的 `npm test`：838 pass / 0 skip / 0 fail（L3 opt-in，已实跑）。
   - L3 额外覆盖：`/preset` 列表、preset-patch row 注入 standard（persona marker + `bash` 工具出现在真实模型请求）、`/compact` 由 preset 提供。
   - `import('./src/index.mjs')` 成功；真实 `dsh --profile` boot 已由 L3 覆盖。
 - 配置/打包：
-  - 根 `package.json`：包名 `@deepseek-harness-imi/dsh-imi`，bundle + plugin、`exports["."]`/`"./preset-patch"`、`files` 含 `src`/`backends/*/src`/`cordis.patch.yml`/`README.md`、零依赖、test/setup-profile scripts。
+  - 根 `package.json`：包名 `@deepseek-harness-imi/dsh-imi`，bundle + plugin、`exports["."]`/`"./preset-patch"`、`files` 含 `src`/`backends/*/src`/`backends/*/login`/`cordis.patch.yml`/`README.md`；依赖 `@tencent-connect/qqbot-nodejs`（QQ）与 `qrcode-terminal`（微信登录二维码）；test/setup-profile scripts。
   - 根 `cordis.patch.yml`：insert `agent-preset-registry` + `dsh-cordis-host-runner` + `@deepseek-harness-imi/dsh-imi`（最小默认 config）；preset 拥有的 host row 置 disabled；`tool-ask-user` 改由标准 preset 提供。
   - `scripts/setup-profile.mjs`：真实 CLI `dsh plugin --profile <name> add <path>`，完整 config，`--dry-run`/dump 自检。
 - 旧目录已删除：`packages/dsh-imi/`、`apps/`、`packages/protocol/`、旧 `test/`、旧 `scripts/`、`profiles/bot/`。
@@ -45,6 +46,8 @@
 src/                        核心（output/window/session/input/interactions/presets/foundation）
 tests/                      模块单测 + acceptance/ + helpers/
 backends/fake-tui/          backend src/tests/app/docs（重写）
+backends/qq/                QQ 开放平台 Bot backend（src/tests/docs/login）
+backends/wechat/            微信个人号 iLink backend（src/tests/docs/login）
 tools/fake-gateway/         验收用模拟大模型网关（不发布）
 docs/                       requirements / design / research
 scripts/setup-profile.mjs   profile 生成
@@ -64,9 +67,12 @@ cordis.patch.yml            bundle patch
 
 - [x] 删除旧 `packages/dsh-imi/`、`apps/`、`packages/protocol/`、旧 `test/`、旧 `scripts/`、`profiles/bot/`；确认无 import 引用。
 - [x] 更新根 README/AGENTS（当前目录、安装/启动命令、测试命令、限制）。
-- [x] `npm pack --dry-run` 复验发布文件（51 files；含 `src`/`backends/*/src`/patch；不含 tools/scripts/tests/app）。
-- [x] 最终 `npm test`（711 tests，710 pass / 1 skip）并记录结果。
+- [x] `npm pack --dry-run` 复验发布文件（66 files；含 `src`/`backends/*/src`/`backends/*/login`/patch；不含 tools/scripts/tests/docs/app）。
+- [x] 最终 `npm test`（838 tests，837 pass / 1 skip；L3 开启时 838 pass）并记录结果。
 - [x] `/preset` 与 preset-patch 功能：名册注册、会话 create/resume 挂载、窗口切换/锁定/持久化、dsh-tui 同形配置兼容、L3 实跑。
+- [ ] QQ/微信真实账号联调：QQ 开放平台 AppID/Secret + 沙箱/测试群；微信扫码/PIN/实名 + 真实 `getupdates`/`sendmessage`；验证被动回复额度、主动消息额度、`ret=-2` 与 1800/4500 分段。
+- [x] `npm pack --dry-run` 复验新 backend 的发布文件（66 files；含 `backends/*/login` 与依赖声明）。
+- [x] 2026-12-07 交互修正：新增 `/models`（`llm.listProviders/listModels` 文本目录）；`/reasoning` 改名 `/effort`；effort 最终默认 `max`；`/new` 展开 `~/` 并递归创建目录；turn error 仍对用户固定为 `[错误] 当前回合失败。`，但把 `reason.error.message` 写入 logger 便于排查。
 - [ ] 如需提交，由用户决定 commit/push；agent 不自行提交。
 
 ## 已知限制/接受项
@@ -81,3 +87,6 @@ cordis.patch.yml            bundle patch
 - preset 定义是 DSH 版本的静态快照；升级 DSH 后运行 `node scripts/sync-presets.mjs` 重新生成。
 - preset-patch 只替换 preset 声明内的 row config；host row 用普通 profile patch。
 - 包名改为 `@deepseek-harness-imi/dsh-imi` 后，旧 profile 需重新 `dsh plugin add`/重建；setup-profile 只迁移旧 `name: dsh-imi` 行。
+- QQ/微信只做文本且只支持单账号；QQ 摘要/被动额度、微信 10 条/context_token 与主动发送失活是平台限制，未做真机验证。
+- QQ `outboundQuote: last-input` 首版与 `none` 相同（被动回复始终带 msg_id，未加 messageReference）；微信首版只允许 `outboundQuote: none`。
+- 微信登录需要扫码/PIN/可能实名；`binded_redirect` 在本机已有有效凭据时沿用旧凭据，否则报错。

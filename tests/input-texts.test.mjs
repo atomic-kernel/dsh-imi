@@ -10,7 +10,8 @@ const HELP = [
   '/sessions — 列出最近会话',
   '/status — 显示窗口和会话状态',
   '/model [provider/model] — 查看/切换模型',
-  '/reasoning <effort> — 设置推理强度',
+  '/models — 列出可用模型',
+  '/effort <effort> — 设置推理强度',
   '/permission [名称] — 查看/切换权限',
   '/preset [id|status] — 查看/切换 Agent preset',
   '/esc — 中断/取消当前交互或回合',
@@ -101,7 +102,7 @@ test('/sessions and /status texts are exact', async () => {
   ].join('\n'))
 })
 
-test('/model, /reasoning, /permission texts are exact', async () => {
+test('/model, /effort, /permission texts are exact', async () => {
   const host = createHost()
   host.state.results.setModel = { code: 'invalid', reason: '未知路由' }
   await host.controller.handleInput('/model nope/x')
@@ -110,9 +111,9 @@ test('/model, /reasoning, /permission texts are exact', async () => {
   await host.controller.handleInput('/model bad')
   assert.equal(host.sends().at(-1), '用法：/model <provider>/<model>')
 
-  await host.controller.handleInput('/reasoning ultra')
+  await host.controller.handleInput('/effort ultra')
   host.state.results.setReasoning = { code: 'invalid', value: 'ultra' }
-  await host.controller.handleInput('/reasoning ultra')
+  await host.controller.handleInput('/effort ultra')
   assert.equal(host.sends().at(-1), 'effort 无效：ultra')
 
   host.state.results.setPermission = { code: 'ok', name: 'danger-full-access' }

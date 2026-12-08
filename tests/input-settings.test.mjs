@@ -34,24 +34,24 @@ test('/model usage for empty provider/model and running gate', async () => {
   assert.equal(host.calls.filter(call => call.type === 'setModel').length, 0)
 })
 
-test('/reasoning shows current, forwards raw value, maps invalid; running allowed', async () => {
+test('/effort shows current, forwards raw value, maps invalid; running allowed', async () => {
   const host = createHost()
-  await host.controller.handleInput('/reasoning')
+  await host.controller.handleInput('/effort')
   assert.equal(host.sends().at(-1), 'effort: high')
   host.fields.effort = null
-  await host.controller.handleInput('/reasoning')
+  await host.controller.handleInput('/effort')
   assert.equal(host.sends().at(-1), 'effort: --')
 
   host.setRunning(true)
-  await host.controller.handleInput('/reasoning ultra')
+  await host.controller.handleInput('/effort ultra')
   assert.equal(host.calls.find(call => call.type === 'setReasoning').effort, 'ultra')
 
   host.state.results.setReasoning = { code: 'invalid', value: 'ultra' }
-  await host.controller.handleInput('/reasoning ultra')
+  await host.controller.handleInput('/effort ultra')
   assert.equal(host.sends().at(-1), 'effort 无效：ultra')
 
   host.state.results.setReasoning = { code: 'ok', effort: 'max' }
-  await host.controller.handleInput('/reasoning max')
+  await host.controller.handleInput('/effort max')
   assert.equal(host.sends().at(-1), 'effort: max')
 })
 
@@ -75,7 +75,7 @@ test('/permission shows current, forwards raw name, maps invalid', async () => {
 test('settings commands delegate persistence/apply to session (no direct pref writes)', async () => {
   const host = createHost()
   await host.controller.handleInput('/model deepseek-official/deepseek-flash')
-  await host.controller.handleInput('/reasoning high')
+  await host.controller.handleInput('/effort high')
   await host.controller.handleInput('/permission workspace-write')
   assert.ok(host.calls.some(call => call.type === 'setModel'))
   assert.ok(host.calls.some(call => call.type === 'setReasoning'))
@@ -88,6 +88,45 @@ test('statusFields throws: settings view commands fall back to the fixed command
   })
   await host.controller.handleInput('/model')
   assert.equal(host.sends().at(-1), '[错误] 命令执行失败。')
-  await host.controller.handleInput('/reasoning')
+  await host.controller.handleInput('/effort')
   assert.equal(host.sends().at(-1), '[错误] 命令执行失败。')
+})
+
+test('/models lists the provider catalog, marks the current route, and handles empty/args', async () => {
+  const host = createHost()
+  await host.controller.handleInput('/models')
+  assert.equal(host.sends().at(-1), [
+    '可用模型：',
+    '* deepseek-official/deepseek-flash — DeepSeek-V4.1-Flash',
+    '  myds/deepseek-flash — DeepSeek-V4.1-Flash',
+  ].join('\n'))
+
+  host.fields.model = { provider: 'myds', model: 'deepseek-flash' }
+  await host.controller.handleInput('/models')
+  assert.equal(host.sends().at(-1), [
+    '可用模型：',
+    '  deepseek-official/deepseek-flash — DeepSeek-V4.1-Flash',
+    '* myds/deepseek-flash — DeepSeek-V4.1-Flash',
+  ].join('\n'))
+
+  await host.controller.handleInput('/models extra')
+  assert.equal(host.sends().at(-1), '用法：/models')
+
+  host.ctx.llm.listModels = async () => []
+  await host.controller.handleInput('/models')
+  assert.equal(host.sends().at(-1), '没有可用模型。')
+})
+
+test('/models reports a catalog failure as the generic command error', async () => {
+  const host = createHost({
+    ctx: {
+      llm: {
+        listProviders: () => { throw new Error('catalog boom') },
+        listModels: async () => [],
+      },
+    },
+  })
+  await host.controller.handleInput('/models')
+  assert.equal(host.sends().at(-1), '[错误] 命令执行失败。')
+  assert.ok(host.warnings.some(args => String(args[0]).includes('llm.listProviders failed')))
 })

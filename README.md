@@ -11,7 +11,8 @@
 
 1. **dsh-imi 核心**：窗口、命令、审批/问答、偏好、会话生命周期，以及 DSH Host 调用。
 2. **backend 后端**：IM 连接、消息过滤、引用拼装、输出点、分段与发送。
-   `fake-tui` 是其中一个 backend 实现（配套本仓库的 fake chat server/TUI）。
+   当前内置 `fake-tui`（本地验证）、`qq`（QQ 开放平台 Bot）、`wechat`（微信个人号 iLink，
+   仅私聊）；三者的配置、登录与限制见各自 backend 文档。
 
 窗口/会话行为对标 dsh-tui：窗口级设置、第一条非命令/技能消息建会话、`/new`/`/resume` 切会话。
 
@@ -100,10 +101,15 @@ dsh 与插件必须在同一次启动中加载（profile 方式为
 profile；刚创建出来的 profile 内容相同，之后只在各自 `cordis.patch.yml` 里选择 backend 并填配置。
 
 ```sh
+# 源码方式：QQ/微信 backend 有运行时依赖，先在仓库根安装
+npm install
 dsh plugin --profile <profile-name> add <dsh-imi源码目录>
 dsh --profile <profile-name>
 ```
 
+> `dsh plugin add <源码目录>` 走 pnpm 本地链接，不会自动安装源码目录的依赖；
+> 从源码使用时请先 `npm install`。发布包方式安装时依赖由包管理器安装。
+>
 > 本版包名是 `@deepseek-harness-imi/dsh-imi`。旧 profile 需要重新
 > `dsh plugin add`（或重建）；`scripts/setup-profile.mjs` 会把旧行的 `name: dsh-imi`
 > 迁移为新包名，保留该行 config。
@@ -137,11 +143,11 @@ dsh --profile <profile-name>
    从进程 cwd 向上找最近的 git worktree root，找不到才用进程 cwd。
 2. **第一条会创建会话的输入**：普通消息、`/<skill名>`、`/goal` 用窗口状态创建会话并投递；
    不需要 `/new`/`/resume`。
-3. **核心命令/skill**：核心命令不创建会话；`/model`、`/reasoning`、`/permission` 改窗口和共享偏好；
+3. **核心命令/skill**：核心命令不创建会话；`/model`、`/effort`、`/permission` 改窗口和共享偏好；
    `/<skill名>` 按普通输入投递并可在无会话时建会话；`/goal` 无会话时建会话后投递；
    `/compact` 需要活动会话。
 4. **`/new [路径]`**：agent 运行中**拒绝**（先 `/esc`）；idle 手动压缩中拒绝（先 `/esc` 取消压缩）；
-   正常空闲时校验路径 → dispose 当前会话 → 更新窗口 cwd → 重新读共享偏好 → 标记待新建；
+   正常空闲时解析/创建路径（展开 `~`，不存在则递归创建）→ dispose 当前会话 → 更新窗口 cwd → 重新读共享偏好 → 标记待新建；
    下一条会创建会话的输入创建。
 5. **`/resume <序号|id>`**：先检查目标可用；目标=当前直接回执；实际切换时旧 turn 正在运行则先
    中断，再释放当前会话、加载目标；加载失败不回退旧会话；idle 手动压缩中拒绝；
@@ -164,7 +170,8 @@ dsh --profile <profile-name>
 /sessions
 /status
 /model [provider/model]
-/reasoning <effort>
+/models
+/effort <effort>
 /permission [名称]
 /preset [id|status]
 /esc
@@ -245,13 +252,13 @@ dsh-imi 把模型侧的工具/提示词放在 DSH agent preset 名册里，和 d
 
 - 用户级共享，多个 bot 进程只共享“下一次新会话的默认值”，不会覆盖另一个进程的活动会话。
 - preset 默认值同样共享；切换 preset 见 [Agent presets](docs/requirements/agent-presets.md)。
-- `/model`、`/reasoning`、`/permission` 写偏好 + 窗口；有活动会话时按 running gate 应用：
-  `/model` 运行中拒绝，`/reasoning` 下一步生效，`/permission` 立即生效。
+- `/model`、`/effort`、`/permission` 写偏好 + 窗口；有活动会话时按 running gate 应用：
+  `/model` 运行中拒绝，`/effort` 下一步生效，`/permission` 立即生效。
 - `/new` 重新读偏好；`/resume` 会话覆盖显示但不回写偏好。
 - 因此 `/resume` 后再 `/new` 会回到最后一次 `/model` / `/permission` 的共享偏好，
   这是 dsh-tui 的行为。
-- cwd 不落偏好：启动 git root；`/new <路径>` 更新；`/resume` 从会话更新；进程重启回启动目录。
-- 偏好缺失时用 profile 的 `provider` / `model` / `reasoningEffort` / `permissionPreset` 作 fallback，再退 DSH 默认。
+- cwd 不落偏好：启动 git root；`/new <路径>` 更新（`~` 展开，目录不存在则创建）；`/resume` 从会话更新；进程重启回启动目录。
+- 偏好缺失时用 profile 的 `provider` / `model` / `reasoningEffort` / `permissionPreset` 作 fallback；`reasoningEffort` 最终默认 `max`，model 最终退 DSH 默认。
 
 ## 目录
 
@@ -262,7 +269,8 @@ backends/fake-tui/docs/     fake-tui 文档（README、protocol）
 backends/fake-tui/src/      fake-tui backend 实现
 backends/fake-tui/tests/    fake-tui 测试
 backends/fake-tui/app/      fake chat server/TUI
-backends/<其它 backend>/
+backends/qq/{src,tests,docs,login}/      QQ 开放平台 Bot backend
+backends/wechat/{src,tests,docs,login}/  微信个人号 iLink backend
 tools/fake-gateway/         验收用可配置模拟大模型网关（不发布）
 docs/requirements/          对外行为需求
 docs/design/                架构、backend 合同、输出流控（FIFO/临时零间隔/异步 N）
@@ -283,6 +291,8 @@ backend 实现（如 `fake-tui`）在 `backends/<backend>/` 下；每个
 - [研究](docs/research/README.md)：DSH/dsh-tui 的事件序列、异步 job/subagent、输入/插话/Esc、窗口、输出通道、思考、工具、指标与状态研究。
 - [fake-tui backend](backends/fake-tui/docs/README.md)：本地 fake chat server/TUI、配置、过滤与验证。
 - [fake-tui 协议](backends/fake-tui/docs/protocol.md)：fake chat server/TUI 的帧、认证、群组、消息、事件、错误码。
+- [QQ backend](backends/qq/docs/README.md)：配置、登录检查、QQ 平台额度与限制；协议调研见 [protocol.md](backends/qq/docs/protocol.md)。
+- [WeChat backend](backends/wechat/docs/README.md)：扫码登录、配置、私聊与 iLink 限制；协议调研见 [protocol.md](backends/wechat/docs/protocol.md)。
 
 ## 限制
 
@@ -299,9 +309,13 @@ backend 实现（如 `fake-tui`）在 `backends/<backend>/` 下；每个
 - **共享 `DSH_HOME`**：多个 bot 进程共享 sessions/credentials，`/sessions` 会看到所有 bot 的会话。
 - **共享偏好**：`~/.dsh-imi` 是用户级；bot A 的 `/model`、`/preset` 会影响 bot B 下一次 `/new` 的默认值。
 - **审批/问卷是模态**：等待时只接受合法答案和 `/esc`（问卷含 `/reply`）；问卷不受 `/show-*` 影响、不显示普通工具卡；一次只处理一个，提示发到当前输出点。
-- **插话**：运行中普通消息进入当前 run；成功气泡在真正被领取、且不是唤醒锚点时发；唤醒锚点不发成功；没有 dock。
-- **状态与唤醒**：用户消息唤醒 run 不发起始气泡；每条普通消息和每个自动唤醒标记各开一个待结算项，idle 标记或消息首个终态（插话成功/未送入、已丢弃、未送达、普通消息投递前 skill/命令失败）结算；批量丢弃/未送达的单条提示关闭该批全部未结算消息（锚点格除外）；还有待结算项 ⇒ running。非用户唤醒（异步/goal/命令内部/未知 source）每个 run 立即发一条 `[状态变更] 模型自动唤醒`，无固定窗口、不被可见 footer/N 取消。唤醒锚点由 core 台账确定，非锚点领取时发插话成功。
+- **插话**：运行中普通消息进入当前 run；成功气泡在真正被领取、且不是唤醒锚点时发；唤醒锚点不发成功；没有 dock。该成功气泡同时指示 running（running-only 状态气泡），但不替代计数/自动唤醒标记。
+- **状态与唤醒**：用户消息唤醒 run 不发起始气泡；每条普通消息和每个自动唤醒标记各开一个待结算项，idle 标记或消息首个终态（插话成功/未送入、已丢弃、未送达、普通消息投递前 skill/命令失败）结算；批量丢弃/未送达的单条提示关闭该批全部未结算消息（锚点格除外）；还有待结算项 ⇒ running。非用户唤醒（异步/goal/命令内部/未知 source）在没有 core pending 普通消息时每个 run 立即发一条 `[状态变更] 模型自动唤醒`，无固定窗口、不被可见 footer/N/`[插话]` 成功取消；有 pending 时合并唤醒用户优先，可能漏打。唤醒锚点由 core 台账确定，非锚点领取时发插话成功。
 - 暂不支持线程、图片/文件/富文本。
+- **QQ/微信有平台额度**：QQ 被动回复约 C2C 4 条/60 分钟、群 5 条/5 分钟；微信约 10 条
+  `sendmessage`/每个 `context_token`，且长时间无入站后主动发送可能失败。默认
+  `outputIntervalSec=0` 的多工具回合容易超限，建议用 `/show-tools ^$ 0` 或
+  `/output-interval <秒>` 降低气泡数；超限后按 backend 合同返回失败。详见两个 backend 文档。
 - `/plan` 不是核心命令，按普通消息；官方 preset 可能自带 plan mode 工具/提示，dsh-imi 不额外提供 plan 命令或界面。
 - **preset**：内置官方 `standard`/`ptc`/`minimal`/`cordis`，没有 picker，也不包含 dsh-tui 的 `liangshen`；已开始的会话不能原地切换，只能保存下一次默认。
 

@@ -8,7 +8,8 @@ export const HELP = [
   '/sessions — 列出最近会话',
   '/status — 显示窗口和会话状态',
   '/model [provider/model] — 查看/切换模型',
-  '/reasoning <effort> — 设置推理强度',
+  '/models — 列出可用模型',
+  '/effort <effort> — 设置推理强度',
   '/permission [名称] — 查看/切换权限',
   '/preset [id|status] — 查看/切换 Agent preset',
   '/esc — 中断/取消当前交互或回合',
@@ -38,6 +39,11 @@ export const NO_SESSIONS = '没有可恢复的会话。'
 export const MODEL_RUNNING = '模型切换仅在空闲时可用。'
 export const MODEL_EMPTY = 'model: --'
 export const MODEL_USAGE = '用法：/model <provider>/<model>'
+export const MODELS_HEADER = '可用模型：'
+export const MODELS_EMPTY = '没有可用模型。'
+export const MODELS_USAGE = '用法：/models'
+export const modelLine = (provider, model, name, current) =>
+  `${current ? '*' : ' '} ${provider}/${model}${name && name !== model ? ` — ${name}` : ''}`
 
 export const PRESET_RUNNING = '当前回合运行中，先 /esc 中断后再 /preset。'
 export const PRESET_UNAVAILABLE = 'agent presets 不可用。'

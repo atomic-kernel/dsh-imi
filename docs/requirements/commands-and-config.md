@@ -12,7 +12,8 @@
 /sessions
 /status
 /model [provider/model]
-/reasoning <effort>
+/models
+/effort <effort>
 /permission [名称]
 /preset [id|status]
 /esc
@@ -48,7 +49,8 @@
 | `/sessions` | 允许 | 实时输出 |
 | `/status` | 允许 | 实时输出 |
 | `/model` | **拒绝** | 运行中不切换模型 |
-| `/reasoning` | 允许 | 下一步生效 |
+| `/models` | 允许 | 只读，实时列出目录 |
+| `/effort` | 允许 | 下一步生效 |
 | `/permission` | 允许 | 立即生效 |
 | `/preset` | **拒绝** | 运行中不能切换；先 `/esc`；已经开始的会话只保存下一次默认 |
 | `/esc` | 允许 | 分层中断，见 input-turn-control |
@@ -80,7 +82,8 @@
 /sessions — 列出最近会话
 /status — 显示窗口和会话状态
 /model [provider/model] — 查看/切换模型
-/reasoning <effort> — 设置推理强度
+/models — 列出可用模型
+/effort <effort> — 设置推理强度
 /permission [名称] — 查看/切换权限
 /preset [id|status] — 查看/切换 Agent preset
 /esc — 中断/取消当前交互或回合
@@ -125,7 +128,7 @@
 
 - 运行中回 `当前回合运行中，先 /esc 中断后再 /new。`
 - idle 手动压缩进行中回 `压缩进行中，先 /esc 取消压缩。`
-- 路径不存在回 `目录不存在：<路径>`。
+- 路径不存在时递归创建（`mkdir -p`）；创建失败或目标不是目录回 `目录不存在：<路径>`。开头 `~` / `~/` 展开到 home。
 - 成功回 `已准备新会话，下一条会创建会话的输入将在 <cwd> 新建。`
 - 详见 [窗口与会话](window-and-sessions.md)。
 
@@ -181,7 +184,16 @@ ctx: 13k/64k (20%)
 - 成功回 `model: <provider>/<model>`；失败回 `模型切换失败：<原因>`。
 - 成功后更新窗口和共享偏好；有活动会话（空闲）时应用。当前 reasoning effort 不被新模型支持时回到模型默认（不额外提示）。
 
-### `/reasoning <effort>`
+### `/models`
+
+- 不接受参数；带参数回 `用法：/models`。
+- 列出宿主 `llm.listProviders()` / `listModels()` 提供的全部 `provider/model`；
+  `*` 标记当前窗口/会话的 route；没有目录回 `没有可用模型。`。
+- 只读，不创建会话、不改变当前 model；运行中也可用。
+- 单项 provider 读取失败只记录日志并跳过，不影响其它 provider；整体目录读取失败回
+  `[错误] 命令执行失败。`。
+
+### `/effort <effort>`
 
 - 运行中允许；对下一步生效，已准备的步骤不受影响。
 - 无参数回 `effort: <当前值>`。
@@ -310,7 +322,7 @@ dsh plugin --profile <profile-name> add <dsh-imi源码目录>
     outboundQuote: none
     provider: deepseek-official
     model: deepseek-flash
-    reasoningEffort: high
+    reasoningEffort: max
     permissionPreset: workspace-write
     toolSettleDelayMs: 500
     toolArgMaxChars: 100
@@ -329,7 +341,7 @@ dsh plugin --profile <profile-name> add <dsh-imi源码目录>
 | `outboundQuote` | `none` | `none` / `last-input` |
 | `preset` | `standard`（名册默认） | 新会话的 preset 默认值；共享偏好 `agent-preset.json` 优先 |
 | `provider` / `model` | DSH 默认 | 偏好缺失时的默认路由 |
-| `reasoningEffort` | DSH 默认 | 偏好缺失时的默认推理强度 |
+| `reasoningEffort` | `max` | 偏好缺失时的默认推理强度 |
 | `permissionPreset` | DSH 默认 | 偏好缺失时的默认权限 |
 | `toolSettleDelayMs` | `500` | 工具合并窗口；`0` = 不等待；必须 >= 0 |
 | `toolArgMaxChars` | `100` | 工具参数/命令行截断；必须 >= 1 |
@@ -352,7 +364,7 @@ dsh plugin --profile <profile-name> add <dsh-imi源码目录>
 
 - 用户级共享；多个 bot 进程只共享“下一次新会话的默认值”，不覆盖另一个进程的活动会话。
 - 优先级：共享偏好 > profile 配置 > DSH 默认。
-- `/model`、`/reasoning`、`/permission` 写偏好 + 窗口；有活动会话时按 running gate 应用。
+- `/model`、`/effort`、`/permission` 写偏好 + 窗口；有活动会话时按 running gate 应用。
 - `/new` 重新读偏好；`/resume` 会话覆盖显示但不回写偏好。
 - cwd 不落偏好。
 - 偏好文件不写密码、session id、cwd；preset 偏好的规则见 [Agent presets](agent-presets.md)。

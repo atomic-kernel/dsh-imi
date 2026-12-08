@@ -1,4 +1,4 @@
-// 19 条核心命令：gate、参数、session 结果码→文案（design §7、§11、§12）。
+// 20 条核心命令：gate、参数、session 结果码→文案（design §7、§11、§12）。
 // 命令不产生 agent user message；回复一律走 reply（sendRealtime，不 await）。
 
 import { runEsc } from './esc.mjs'
@@ -224,6 +224,55 @@ export function createCommands({ ctx, session, output, compact, presentation, cl
       reply(mapResume(res))
     },
 
+    async models(raw) {
+      const arg = raw.trim()
+      if (arg !== '') {
+        reply(T.MODELS_USAGE)
+        return
+      }
+
+      let providers
+      try {
+        providers = ctx.llm?.listProviders?.() ?? []
+      } catch (error) {
+        logger.warn('[dsh-imi:input] llm.listProviders failed: %o', error)
+        if (!isClosed()) reply(T.ERROR_COMMAND)
+        return
+      }
+      if (!Array.isArray(providers)) providers = []
+
+      const fields = readFields()
+      const current = fields?.model ?? null
+      const lines = []
+      const seen = new Set()
+      for (const provider of providers) {
+        const providerId = typeof provider?.id === 'string' ? provider.id : ''
+        if (!providerId) continue
+        let models
+        try {
+          models = await ctx.llm.listModels(providerId)
+        } catch (error) {
+          logger.warn('[dsh-imi:input] llm.listModels failed for %s: %o', providerId, error)
+          continue
+        }
+        for (const model of Array.isArray(models) ? models : []) {
+          const modelId = typeof model?.id === 'string' ? model.id : ''
+          if (!modelId) continue
+          const key = `${providerId}/${modelId}`
+          if (seen.has(key)) continue
+          seen.add(key)
+          const isCurrent = current?.provider === providerId && current?.model === modelId
+          lines.push(T.modelLine(providerId, modelId, model?.name, isCurrent))
+        }
+      }
+      if (isClosed()) return
+      if (lines.length === 0) {
+        reply(T.MODELS_EMPTY)
+        return
+      }
+      reply(`${T.MODELS_HEADER}\n${lines.join('\n')}`)
+    },
+
     async model(raw) {
       if (gate('model')) return
       const arg = raw.trim()
@@ -267,7 +316,7 @@ export function createCommands({ ctx, session, output, compact, presentation, cl
       }
     },
 
-    async reasoning(raw) {
+    async effort(raw) {
       const arg = raw.trim()
       if (arg === '') {
         const fields = readFields()

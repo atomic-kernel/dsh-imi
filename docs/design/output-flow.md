@@ -102,7 +102,7 @@ STEER_FAIL(reason) = `[插话] 未送入：${reason}`
 | `session/event` `request/context` | 更新 `ctxWindow` |
 | `agent/status` `idle → running` | `status = 'running'`；排除法归因：非用户 → `enqueue(AUTO_WAKE_TEXT)`；用户 → 记录 `runAnchor`；不发用户气泡 |
 | `agent/status` `running → idle` | idle 流程：清 `runAnchor`、清原因、drain、idle footer 或 running footer + D |
-| `agent` `agent/inbox/claimed` | 标记 claimed；message id 不是当前 `runAnchor` 时发插话成功；anchor 不发 |
+| `agent` `agent/inbox/claimed` | 标记 claimed；message id 不是当前 `runAnchor` 时发插话成功（running-only 状态气泡）；anchor 不发 |
 | `agent` `agent/inbox/discarded` | 仅已登记条目：删除；批量内记丢失，批量外发一条 `DISCARD_TEXT`；`settleUser()` |
 | `session/event` `user/message` source `user` | 删除对应投递条目；删除成功且有 `zero.user` 时置 `hasVisible`；不显示 |
 | `session/event` `user/message` 异步白名单 source | 创建 N；普通完整块入 FIFO |
@@ -383,6 +383,7 @@ return { used, window }
 ```text
 inputBegin(id, { steer }):
   if (closed) return false
+  if (delivery.entries.has(id)) { warn('duplicate message id'); return true }
   rec = {
     claimed: false,
     steer: Boolean(steer) && status === 'running',
@@ -398,10 +399,11 @@ inputBegin(id, { steer }):
 claimed(id):
   rec = delivery.get(id)
   if (!rec) return
+  if (rec.claimed) return
   rec.claimed = true
+  rec.steer = false
   if (id !== runAnchor):
-    rec.steer = false
-    enqueue(STEER_OK_TEXT)
+    enqueue(STEER_OK_TEXT)          // running-only 状态气泡兼消息终态
 
 visible(id):
   if (delivery.delete(id) && zero.user) zero.user.hasVisible = true
@@ -416,6 +418,7 @@ inputDeliveryFailed(id, reason):
   rec = delivery.get(id)
   if (!rec) return
   delivery.delete(id)
+  if (directWake === id) directWake = null
   enqueue(rec.steer ? STEER_FAIL(reason) : LOST_TEXT)
   settleUser()
 
@@ -453,7 +456,7 @@ settleUser():
 ### 6.2 `steer` 与成功判定
 
 - 登记时 `steer = core 传入的 steer && status === 'running'`。它只承担“可见前同步失败时用 `STEER_FAIL(reason)` 还是 `LOST_TEXT`”这一件事；成功不再由 `steer` 决定。
-- 成功由 `runAnchor` 判定：claim 时 message id 不是当前 run 的 `runAnchor` 就发 `STEER_OK_TEXT`；是 anchor 就不发，等 run 的 idle 标记。
+- 成功由 `runAnchor` 判定：claim 时 message id 不是当前 run 的 `runAnchor` 就发 `STEER_OK_TEXT`；是 anchor 就不发，等 run 的 idle 标记。成功同时是 running-only 状态气泡（兼消息终态），不额外开 run 格。
 - claim 时清 `steer`；idle 时把 `delivery` 中所有剩余条目的 `steer` 清零并清 `runAnchor`。
 - 因此：
   - 同一 run（含后续 turn）的非 anchor claim 发成功；
@@ -461,7 +464,7 @@ settleUser():
   - 同步 steer 拒绝发生在 claim 之前，仍用插话失败文案；
   - followup / 会话创建失败 `steer` 为 false，用 `LOST_TEXT`。
 - 不需要单独的 `steerEligible` 或 RunToken。
-- claim 之后才出现的丢失走 `LOST_TEXT`（成功气泡已经发出）；如果实际是发送通道失败，再按 UB 处理。
+- claim 之后才出现的丢失走 `LOST_TEXT`（成功状态气泡已经发出）；如果实际是发送通道失败，再按 UB 处理。
 
 ### 6.3 `runAnchor` 与批量
 
@@ -1123,7 +1126,8 @@ on idle -> running:
   if (status === 'running') return
   status = 'running'
 
-  // 用户唤醒：翻转发生在 core 自己的 followup/steer 调用栈内，
+  // 用户唤醒：翻转发生在 core 普通用户输入投递路径
+  // （noteDirectWake 覆盖的 followup/steer）调用栈内，
   // 或翻转时 delivery 中有 pending 的 core 普通消息。
   if (isUserWake()) {
     runAnchor = directUserMessageId ?? firstPendingOrdinaryMessageId
@@ -1134,13 +1138,13 @@ on idle -> running:
   }
 ```
 
-- **辅助量**：`directUserMessageId` = core 在调用可能唤醒的 `agent.followup`/`agent.steer` 前通过 `noteDirectWake(id)` 写入、status 翻转时消费的当前消息 id；`firstPendingOrdinaryMessageId` = delivery 中最早未 claimed 的 core 普通消息 id；`isUserWake` = 二者任一非空。
+- **辅助量**：`directUserMessageId` = core 在调用可能唤醒的 `agent.followup`/`agent.steer` 前通过 `noteDirectWake(id)` 写入、status 翻转时消费的当前消息 id；`firstPendingOrdinaryMessageId` = delivery 中按到达顺序最早未 claimed 的 core 普通消息 id；`isUserWake` = 二者任一非空。
 - **直接用户唤醒**：core 在 `followup`/`steer` 调用栈内观察到翻转，`noteDirectWake` 槽被消费并记下该 message id；未翻转时 core 用 `clearDirectWake` 清掉，避免误归因给后续自动唤醒。
-- **latched / abort re-kick**：翻转发生在 core 栈外；此时取 delivery 中 pending 的第一条普通用户消息（next-turn FIFO 首个）作为 `runAnchor`，不发标记。
-- **自动唤醒**：没有 core 用户消息参与；`runAnchor = null`，立即发 `AUTO_WAKE_TEXT`。
+- **latched / abort re-kick**：翻转发生在 core 栈外；此时取 delivery 中 pending 中按到达顺序最早的一条普通用户消息（next-turn FIFO 首个；登记序 = 到达序）作为 `runAnchor`，不发标记。
+- **自动唤醒**：没有 core 用户消息参与；`runAnchor = null`，立即发 `AUTO_WAKE_TEXT`。命令内部/宿主内部唤醒（`/goal`、goal round、`source.kind=user` 内部消息等）不经过 `noteDirectWake`；无 core 台账 pending 时走此分支，有 pending 时按合并唤醒用户优先（下一条）。
 - 合并 pending（用户 + 异步）取用户优先：有 core 普通消息 pending 时按用户唤醒处理，自动标记可能漏打；这是文档化限制，不影响用户侧计数状态。
-- 未知/未来 source 同自动分支；不依赖 `source.kind` 白名单，也不枚举 source。
-- 自动标记即时、无条件、每 run 至多一条；不等待、不被可见 footer/N/`/show-*` 取消，不撤回。没有 timer、没有 arm/cancel。
+- 未知/未来 source 在没有 core pending 时同自动分支；有 pending 时按合并用户优先。不依赖 `source.kind` 白名单，也不枚举 source。
+- 自动标记即时、无条件、每 run 至多一条；不等待、不被可见 footer/N/`[插话]` 成功/`/show-*` 取消，不撤回。没有 timer、没有 arm/cancel。
 
 ### 12.2 唤醒锚点与广义成功
 
@@ -1151,13 +1155,14 @@ on agent/inbox/claimed({ message }):
   rec.claimed = true
   rec.steer = false                        // claim 后不再用插话失败文案
   if (message.id === runAnchor) return     // anchor 不发成功；close = 该 run 的 idle 标记
-  enqueue(STEER_OK_TEXT)                   // '[插话] 已进入当前回合'
+  enqueue(STEER_OK_TEXT)                   // '[插话] 已进入当前回合'；running-only 状态气泡兼消息终态
 ```
 
 - 覆盖 steer、压缩/维护 latch 的第 2 条起、parked steer、跨 idle 被新 run 领取的非 anchor 消息。
 - `runAnchor` 在 idle/reset/close 清空；同一 run 的后续 turn 仍用同一 anchor。
 - anchor 被丢弃/未送达属异常路径；根据需求总原则不保证计数；正常路径 anchor 会被 claim/可见，close 是 idle 标记。
 - success 先于 run 的 idle 标记：claim 在 turn 结束前，发送链 FIFO 保序。
+- success 同时是 running-only 状态气泡（见 requirements status-flow §1.1），但不是 run 起始标记，不额外开 run 格；它只关闭该消息自己的格。正常路径下 opener 格（anchor +1/自动标记 +1）仍未结，因此回扫 running 与 count>0 一致。
 - `STEER_FAIL` 只用于同步 steer 拒绝；`steer` 字段仍保留，用于区分失败文案。
 - 没有旧的 timer/eligibility 状态；`RunToken` 仍不需要。
 
@@ -1172,11 +1177,15 @@ core 不维护用户侧 count；需求文本只要求用户按事件计数：
 -1  消息首个终态（[插话] 成功 / [插话] 未送入 /
       [消息] 已丢弃 / [消息] 未送达 /
       普通消息投递前 skill/命令失败的 [错误]）
--1  批量 [消息] 已丢弃/未送达：关闭该批全部未结算普通消息（锚点格除外）
-count > 0 ⇒ running；count = 0 ⇒ idle
+-1  批量 [消息] 已丢弃/未送达：每个该批未结算普通消息各 -1（一条提示关闭全部；锚点格除外）
+count > 0 ⇒ running
+count = 0 ⇒ 没有未结算消息/自动标记，按最后一条状态气泡回扫
+            （正常单 agent、无切换路径下为 idle；切换/reset 后不保证）
 ```
 
 - 每条消息在发送时开格；若在成为 anchor 前被丢弃/未送达，该终态关格；成为 anchor 后 close 是 run 的 idle 标记，anchor 的丢弃/未送达属异常、不重复扣。非 anchor 的终态是成功/丢弃/未送达；一条消息只关一次，后到的未送达只是纠正通知。
+- `[插话]` 成功是 running-only 状态气泡兼消息终态：关闭该消息自己的格，不额外开 run 格；正常路径 opener 格仍未结，回扫 running 与 count>0 一致。异常/切换路径不保证。
+- 停泊/未结算 pending 例外：idle 后仍有 pending 时，idle 标记只结束当前 run；不承诺仅凭气泡/count 推断 running/idle，以 `/status` 或下一次 run 为准；不新增停泊格/补发/额外状态气泡。
 - 批量提示（`/esc`、`/resume`、切换、claimed 批量未可见）的一条 `[消息]` 关闭该批全部未结算普通消息（锚点格除外）；`/<skill名>` **投递前**失败的错误也关闭该消息；run 内 skill 失败不在此列，由 run 的 idle 标记关 anchor；核心命令错误不开格，`[错误] 当前回合失败` 是 turn error、绝不作为消息终态。
 - 压缩可见期间不开关计数格；K 块不是 idle 标记；压缩结束后按 anchor/claim 归属开关。
 - scope = 当前可见窗口；多用户 DM/输出点串的不可见 idle 标记可能造成负计数，按单窗口取舍不保证。
@@ -1341,11 +1350,11 @@ async pump():
 3. **单目标指针**：只有 A 能成为目标；目标只按块 id 匹配；没有 generation / RunToken / `targetGenerations` / `steerRun`。
 4. **用户目标时序**：目标 A 必须晚于所有等待输入可见/移除（`delivery.size === 0`）且至少一条可见；新输入只清用户指针；旧 A 晚发/变空不影响新原因。
 5. **turn 目标时序**：`turn/start` 替换 turn 原因并在激活 flush 中先发旧输出；旧 A 不消耗新 turn 目标；`turn/end` 时未发送目标置 `open=false`，等发送/变空。
-6. **空目标、idle 与 N**：空 A 只清匹配指针；同 turn 内等下一 A，turn/end 后（`open=false`）结束；idle 先强制清全部原因再 drain/flush；正常发送成功时每个 run 恰好一个 idle 标记（idle footer 或 D）；N 同步入 FIFO，idle 先 drain 再 flush/D，N 在 idle 标记之前或 idle 气泡 footer 上方，D 之后属新 run；手动 K 的 idle footer 不是 idle 标记。
+6. **空目标、idle 与 N**：空 A 只清匹配指针；同 turn 内等下一 A，turn/end 后（`open=false`）结束；idle 先强制清全部原因再 drain/flush；正常发送成功时每个 run 恰好一个 idle 标记（idle footer 或 D）；N 同步入 FIFO，idle 先 drain 再 flush/D，N 在 idle 标记之前或 idle 气泡 footer 上方，D 之后属新 run；`[插话]` 成功是 running-only 状态气泡，必须在本 run idle 标记之前，idle 之后的成功属于新 run；手动 K 的 idle footer 不是 idle 标记。
 7. **hadB 三分支**：有开放 B 时先以 running footer flush（空则 no-op）再发 D；无开放 B 时 idle footer，FIFO 空才发 D；B 全被过滤也一样按块类型走分支；手动压缩 K 的 idle footer 不是 idle 标记。
 8. **生效 0 原子性**：原因 active 时 `pushItem` 立即 flush；边界 drain 后统一 pump/flush，多个块合并成一个气泡。被动清因不单独 pump；正常路径下 FIFO 已空，边界清因由所在边界随后 flush/pump。
-9. **timer 与自动标记**：flush timer 用 handle 身份校验，取消/替换后旧 callback 只能 no-op；自动唤醒标记没有 timer、没有 arm/cancel/可见 footer 竞争，只在非用户 `idle→running` 时发一条；用户唤醒不发用户起始标记。
-10. **delivery/steer/runAnchor/batch**：pending 跨 idle；claimed 未可见在 A 创建/turn/end/idle 被 `failClaimed()` 清掉并发 `LOST_TEXT`；reset/切换/close 用 `failAll()` 发 `DISCARD_TEXT`；未登记 id 一律 no-op；steer 登记时按 steer+status 置位、claim 消费、idle 清零；`runAnchor` 是 run 级状态，idle/reset/close 清空；claim 时非 anchor 发成功，anchor 不发；同步 batch 只发一条 `DISCARD_TEXT`、不嵌套、reset 清状态。只有发送链 false/throw 的补偿用 `FAIL_TEXT`（UB）。
+9. **timer 与自动标记**：flush timer 用 handle 身份校验，取消/替换后旧 callback 只能 no-op；自动唤醒标记没有 timer、没有 arm/cancel/可见 footer 竞争，只在非用户 `idle→running` 时发一条；用户唤醒不发用户起始标记；`[插话]` 成功不取消自动标记，两者可并存。
+10. **delivery/steer/runAnchor/batch**：pending 跨 idle；claimed 未可见在 A 创建/turn/end/idle 被 `failClaimed()` 清掉并发 `LOST_TEXT`；reset/切换/close 用 `failAll()` 发 `DISCARD_TEXT`；未登记 id 一律 no-op；steer 登记时按 steer+status 置位、claim 消费、idle 清零；`runAnchor` 是 run 级状态，idle/reset/close 清空；claim 时非 anchor 发成功，anchor 不发；`[插话]` 成功是 running-only 状态气泡兼消息终态，只关闭该消息自己的格，不额外开 run 格；同步 batch 只发一条 `DISCARD_TEXT`、不嵌套、reset 清状态。只有发送链 false/throw 的补偿用 `FAIL_TEXT`（UB）。
 11. **调用记录清理**：`calls` 在 `turn/end`、idle、reset/close 清；turn/end 后的迟到 result 只告警，不会成为 C 排到 idle 之后；idle 清是缺少 turn/end 时的简单防御。
 12. **指标与 order**：FifoItem 指标在块关闭/创建时快照；flush 取最后一块 tps/ttft + 当前 ctx 与传入 `footerStatus`；算不出显示 `--`，不输出 `NaN`/`Infinity`/负值；FifoItem 无 kind；所有 close/render/push/flush/pump 在同一同步回调完成。
 13. **closed、reset/attach 与主 agent 边界**：close 后 enqueue 一律 resolve false，pump 不再 send；reset 不置 closed、不清 send chain、不改 configuredSec；只处理 main agent/main session 的 live 事件；`agent/created` 不 pin；旧 agent 的 disposed/status/error 忽略；只有 adopt 成功才 attach；main 非空 reset+pin，main 为空只 pin；attach 前 zero/delivery 保留；`/new` 先清旧 main 再登记下一条输入。
@@ -1359,18 +1368,18 @@ async pump():
 - **文本拼接**：同一 message 多 text 块按顺序用 `\n` 连接，多 reasoning 块同样；空块与截断判定不受影响。
 - **A/B/C 归属与窗口**：多个 B 的 result 按 callId/ownerId 回到各自块；A 内多 call 按 call 顺序；`toolSettleDelayMs = 0` 时 A/B 立即关、后续 result 走 C；窗口过期 result 走 C；孤立 result 只告警；turn/end 清 calls 后旧 result 不变 C。
 - **用户目标 A 与 turn 目标**：输入到目标 A 保持 0；未 claim/未可见不恢复；多条输入全部可见/移除后才选目标；新输入使旧 A 失效；旧 A 晚发/变空不影响新原因；空目标同 turn 等下一 A，turn/end 后变空结束；激活 flush 发上一 turn A 但不消耗新 turn 目标。
-- **输入丢失与 steer/批量**：可见前 discard/同步失败只清该输入；claimed 未可见在 A 创建或 turn/end 清理并发 `LOST_TEXT`；未登记 discarded 不发提示；已可见输入不报未送达；blocked pending 用 `BLOCKED_TEXT` 与 claimed 的 `LOST_TEXT` 分开；failClaimed/failAll/批量各最多一条，单条提示关闭该批全部未结算消息（锚点格除外）；同一 run（含后续 turn）claim 发成功；idle 后 claim：若是新 run 的唤醒锚点 → 不发，否则发成功；同步 steer 拒绝发插话失败；followup/会话创建失败发 `LOST_TEXT`；`/<skill名>` 投递前失败发 `[错误]` 并关闭该消息；`/esc`/`/resume` 批量丢弃发 `DISCARD_TEXT`；切换/dispose 前用 batch 包住一次同步 `agent.cancel()`（`/new`/`/resume`/主 agent 替换在 dispose 旧 agent 前 `beginInputLossBatch`→同步 cancel→`endInputLossBatch`），batch 外不产生逐条提示（宿主/Cordis 卸载按 close/UB 处理）。只有发送链 false/throw 的补偿用 `FAIL_TEXT`（UB）。
+- **输入丢失与 steer/批量**：可见前 discard/同步失败只清该输入；claimed 未可见在 A 创建或 turn/end 清理并发 `LOST_TEXT`；未登记 discarded 不发提示；已可见输入不报未送达；blocked pending 用 `BLOCKED_TEXT` 与 claimed 的 `LOST_TEXT` 分开；failClaimed/failAll/批量各最多一条，单条提示关闭该批全部未结算消息（锚点格除外）；同一 run（含后续 turn）claim 发成功；idle 后 claim：若是新 run 的唤醒锚点 → 不发，否则发成功；同步 steer 拒绝发插话失败并关闭该消息计数格；followup/会话创建失败发 `LOST_TEXT`；`/<skill名>` 投递前失败发 `[错误]` 并关闭该消息；`/esc`/`/resume` 批量丢弃发 `DISCARD_TEXT`；切换/dispose 前用 batch 包住一次同步 `agent.cancel()`（`/new`/`/resume`/主 agent 替换在 dispose 旧 agent 前 `beginInputLossBatch`→同步 cancel→`endInputLossBatch`），batch 外不产生逐条提示（宿主/Cordis 卸载按 close/UB 处理）。只有发送链 false/throw 的补偿用 `FAIL_TEXT`（UB）。
 - **turn/start 与 turn/end**：turn/start 激活 flush 及时发出上一 turn 输出；turn/end 不 flush、不提前关 A；claimed 未可见发 `LOST_TEXT`；`hasVisible=false`；目标已产生未发送保留；pending 保留；blocked 提示只对 `!claimed`；错误按 turn 去重；aborted/max-tokens/blocked 不发错误；calls 清理。
-- **idle**：强制清全部原因/指针；FIFO 非空折 idle footer 不发 D；空 FIFO 发 D；开放 B → running footer + D（即使 B 被过滤/还有 A/N）；无可见块只发 D；timer 与 idle 先后只产生一个 idle 标记；pending 跨 idle；claimed 未可见发 `LOST_TEXT`；手动压缩 K 不发 D；idle 清 calls（防御）。
+- **idle**：强制清全部原因/指针；FIFO 非空折 idle footer 不发 D；空 FIFO 发 D；开放 B → running footer + D（即使 B 被过滤/还有 A/N）；无可见块只发 D；timer 与 idle 先后只产生一个 idle 标记；pending 跨 idle；claimed 未可见发 `LOST_TEXT`；手动压缩 K 不发 D；idle 清 calls（防御）；idle footer 发送失败不改发 D（只走通用失败气泡，该 run 无可见 idle 标记）；idle 后仍有 pending 时状态推断按停泊例外，不保证。
 - **`/output-interval` 与交互**：只改配置，不清原因/目标；0 时 flush 但不强制关窗口 A/B；恢复后使用新配置值；同值设置也重新处理（生效 >0 时取消旧 timer、FIFO 非空按新值重新计时；生效 0 时立即 flush；临时零间隔仍按 0）；参数只接受 0..86400，越界回用法；回复在 FIFO 处理后入队；交互开始 flush 并进入 0；结束只清 interaction；与目标 A 交错时保持 0 到目标发送；旧 token/重复 end 幂等；prompt/指导气泡失败 fail-closed；指导气泡不改变页码/答案；回答不触发用户原因。
 - **压缩**：start 进 0 且 K_start 总显示；summary 可见时展示且不结束 0；隐藏/空摘要不影响 0；active end 才恢复；无 active end/summary 忽略且不动 timer；idle 手动压缩 K 取 idle footer 但不是 idle 标记、不发 D；缺失 end 由 turn-start/idle/reset 兜底；prune/compact-checkpoint 忽略。
 - **N**：step/start 后入 FIFO；>0 时可在 idle 聚合气泡 footer 上方；唤醒型在 idle 之后；不恢复原因/不消耗目标；切换时未 flush 丢弃；不重复 splice/job-settled；可见/隐藏 N 都不清 `runAnchor`、不撤回自动标记；不改变已排队块顺序。
-- **自动唤醒标记/唤醒锚点/广义成功**：非用户 `idle→running` 即时发一条 `[状态变更] 模型自动唤醒`，每 run 至多一条；无 footer、无指标、不进 FIFO、不被 `/show-*`/可见 footer/N 取消；用户唤醒不发用户起始标记，`runAnchor` 记录锚点；非 anchor 的 claim 发 `[插话] 已进入当前回合`，anchor 不发；压缩结束后的翻转/领取按 anchor 归属；跨 idle 被新 run 领取时按新 run 的 anchor 判断；成功先于 idle；结局去重；异常路径（投递失败/被拒绝/被丢弃、`send` 失败、reset/会话切换/agent dispose、交互 fail-closed 等）不保证计数，只要对应提示可见即可。
-- **用户侧计数**：core 不实现用户侧 count；只保证自动标记/`runAnchor`/广义成功/idle 标记事件；用户侧计数与状态判定验收见 [状态显示与转变时序](../requirements/status-flow.md) §7。
+- **自动唤醒标记/唤醒锚点/广义成功**：非用户 `idle→running` 即时发一条 `[状态变更] 模型自动唤醒`，每 run 至多一条；无 footer、无指标、不进 FIFO、不被 `/show-*`/可见 footer/N/`[插话]` 成功取消；用户唤醒不发用户起始标记，`runAnchor` 记录锚点；非 anchor 的 claim 发 `[插话] 已进入当前回合`，anchor 不发；该成功同时是 running-only 状态气泡，但不额外开 run 格，只关闭该消息自己的格；压缩结束后的翻转/领取按 anchor 归属；跨 idle 被新 run 领取时按新 run 的 anchor 判断；成功先于 idle；结局去重；异常路径（投递失败/被拒绝/被丢弃、`send` 失败、reset/会话切换/agent dispose、交互 fail-closed 等）不保证计数，只要对应提示可见即可。
+- **用户侧计数**：core 不实现用户侧 count；只保证自动标记/`runAnchor`/广义成功/idle 标记事件；`[插话]` 成功是 running 状态气泡兼消息终态，不额外开 run 格；count=0 时按最后状态气泡回扫（正常路径 idle，切换/reset 不保证）；停泊 pending 例外不承诺状态推断。用户侧计数与状态判定验收见 [状态显示与转变时序](../requirements/status-flow.md) §7。
 - **发送链与指标**：慢 send 不改顺序；失败气泡插队首且不递归；空 flush 不清目标；一次 flush 一条逻辑消息；footer 只取最后一块 tps/ttft + 当前 ctx 与传入 `footerStatus`；ttft first-wins（含 attempt/block-start）；tps 首 token 过滤与守卫；ctx 投影回退与有限性守卫；thinkingMs 活跃区间（text 间隔不计、多段求和）；interrupted 的 A 仍展示但不更新 `latest`/`lastUsage`、使用上一成功 step 指标或 `--`；0 模式边界合并取 batch 最后一项；算不出显示 `--`。
 - **reset/切换/close**：`/new` 运行中/非法路径不 reset；`/resume` 目标=当前/校验失败不 reset；实际切换开始后加载失败不回退，旧状态已 reset；adopt 成功才 attach；attach 前登记的输入保留；旧 timer/token/interaction 不污染；close 先 failAll 再 closed；closed 后 enqueue resolve false、pump 不再 send；reset 不置 closed/不清 configured/SendChain；reset/dispose 双调用幂等；`/new` 先清旧 main 再登记下一条输入。
-- **问卷与顺序集成**：问卷 call/result 不产生 A 段/B/C；只有问卷调用的 A 按空块丢弃；提示/指导不受 `/show-*` 影响；idle 标记之后到下一 run 前没有旧 run 的 running footer；`[插话]` 只在当前 run idle 前；N 在 idle footer 上方、D 之后属新 run；手动 K 的 idle footer 不是 idle 标记。
-- **状态监听顺序**：测试确认 dsh-imi 的 `agent/status` 监听先于可能同步 `followup` 的其它监听；其它 listener 在 idle 回调里同步 followup 造成的嵌套 running/idle 反序按异常路径处理（不保证 idle 标记/自动标记顺序）。
+- **问卷与顺序集成**：问卷 call/result 不产生 A 段/B/C；只有问卷调用的 A 按空块丢弃；提示/指导不受 `/show-*` 影响；idle 标记之后到下一 run 前没有旧 run 的 running 状态气泡（含 `[插话]` 成功）；`[插话]` 只在当前 run idle 前，作为 running 状态气泡但不额外开 run 格；N 在 idle footer 上方、D 之后属新 run；手动 K 的 idle footer 不是 idle 标记。
+- **状态监听顺序**：测试确认 dsh-imi 的 `agent/status` 监听先于可能同步 `followup` 的其它监听；正常路径 `agent/inbox/claimed` 只发生在 running run 的 preStep 内，claim 必在 `agent/status running` 之后；idle 时 claim 按异常/UB（可选 warn），不得当旧 run 成功。其它 listener 在 idle 回调里同步 followup 造成的嵌套 running/idle 反序按异常路径处理（不保证 idle 标记/自动标记顺序）。
 
 ---
 

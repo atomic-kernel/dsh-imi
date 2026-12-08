@@ -104,7 +104,7 @@ test('ensureSession creates with window settings, seeds permission, attaches, to
   assert.equal(createEvent.options.meta.cwd, env.startCwd)
   assert.equal(createEvent.options.agentOptions.provider, 'p')
   assert.equal(createEvent.options.agentOptions.model, 'm')
-  assert.equal(createEvent.options.agentOptions.reasoningEffort, 'high')
+  assert.equal(createEvent.options.agentOptions.reasoningEffort, 'max')
   assert.deepEqual(env.events.filter(event => event.type !== 'create').map(event => event.type),
     ['permission', 'attach'])
   assert.equal(env.controller.statusFields().hasSession, true)

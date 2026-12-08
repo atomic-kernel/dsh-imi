@@ -21,11 +21,16 @@
   "files": [
     "src",
     "backends/*/src",
+    "backends/*/login",
     "cordis.patch.yml",
     "README.md"
   ],
   "scripts": {
     "test": "node --test tests/*.test.mjs tests/acceptance/*.test.mjs backends/*/tests/*.test.mjs tools/*/tests/*.test.mjs",
     "setup-profile": "node scripts/setup-profile.mjs"
+  },
+  "dependencies": {
+    "@tencent-connect/qqbot-nodejs": "*",
+    "qrcode-terminal": "*"
   }
 }

@@ -1,8 +1,9 @@
-// 窗口 cwd：启动时找最近 git worktree root；/new 路径按字面解析并校验目录。
-// 零 DSH import；不展开 ~/环境变量/shell，不读 cwd 配置。
+// 窗口 cwd：启动时找最近 git worktree root；/new 路径展开 ~、按字面解析并创建目录。
+// 零 DSH import；不展开环境变量/shell，不读 cwd 配置。
 
 import { existsSync } from 'node:fs'
-import { stat } from 'node:fs/promises'
+import { mkdir, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 
 /**
@@ -22,21 +23,45 @@ export function startupCwd(start = process.cwd()) {
   }
 }
 
+/** Expand only a leading `~` / `~/`; `~user` and embedded `~` stay literal. */
+export function expandHome(pathArg, home = homedir()) {
+  const arg = typeof pathArg === 'string' ? pathArg : ''
+  if (arg === '~') return home
+  if (arg.startsWith('~/') || arg.startsWith('~\\')) return join(home, arg.slice(2))
+  return arg
+}
+
 /**
- * 解析并校验 `/new` 路径。`pathArg` 为空时使用当前窗口 cwd。
+ * 解析、校验并按需创建 `/new` 目录。
+ * - 空参数使用当前窗口 cwd；
+ * - 支持开头 `~` / `~/`（不展开 `~user`、环境变量或 shell）；
+ * - 相对路径按窗口 cwd 解析；
+ * - 目录不存在时递归创建；目标已是文件或创建失败时返回失败。
  * 失败时返回解析后的绝对路径，input 用 `目录不存在：<path>` 原文回显。
  * @param {string|undefined} pathArg
  * @param {string} windowCwd 当前窗口 cwd（绝对路径）
+ * @param {{home?: string}} [options] home 注入（测试用）
  * @returns {Promise<{ok:true,cwd:string}|{ok:false,path:string}>}
  */
-export async function resolveNewDirectory(pathArg, windowCwd) {
+export async function resolveNewDirectory(pathArg, windowCwd, { home = homedir() } = {}) {
   const arg = typeof pathArg === 'string' ? pathArg.trim() : ''
-  const target = arg === '' ? resolve(windowCwd) : resolve(windowCwd, arg)
+  const target = arg === ''
+    ? resolve(windowCwd)
+    : resolve(windowCwd, expandHome(arg, home))
+
   try {
+    const info = await stat(target)
+    return info.isDirectory() ? { ok: true, cwd: target } : { ok: false, path: target }
+  } catch {
+    // Missing directory is the normal /new case: create it below.
+  }
+
+  try {
+    await mkdir(target, { recursive: true })
     const info = await stat(target)
     if (info.isDirectory()) return { ok: true, cwd: target }
   } catch {
-    // 不存在/无权限/中间路径不是目录：统一按目录不存在处理。
+    // Permission denied / parent is a file / concurrent removal: report the path.
   }
   return { ok: false, path: target }
 }

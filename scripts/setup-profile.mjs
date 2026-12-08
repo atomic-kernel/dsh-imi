@@ -27,7 +27,7 @@ export const PROFILE_PATCH_TEMPLATE = `- id: dsh-imi
     outboundQuote: none
     provider: deepseek-official
     model: deepseek-flash
-    reasoningEffort: high
+    reasoningEffort: max
     permissionPreset: workspace-write
     toolSettleDelayMs: 500
     toolArgMaxChars: 100

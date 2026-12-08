@@ -518,6 +518,8 @@ function onDiscarded(machine, message) {
 function reportErrorOnce(machine, turn, reason) {
   if (reason === undefined || reason === null || reason.kind !== 'error') return
   if (turn > machine.lastErrorTurn) {
+    const detail = typeof reason.error?.message === 'string' ? reason.error.message.trim() : ''
+    machine.deps.logger.warn(`turn ${turn} failed${detail ? `: ${detail}` : ''}`)
     enqueue(machine, ERROR_TEXT)
     machine.lastErrorTurn = turn
   }

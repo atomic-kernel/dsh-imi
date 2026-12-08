@@ -25,6 +25,13 @@
 - [指标与状态](dsh-metrics-status.md)：tps、ttft、ctx、status 事件顺序。
 - [证据索引](evidence-index.md)：所有关键路径和行号。
 
+## 外部 IM 协议调研
+
+真实 backend 的第三方协议调研放在各 backend 目录，不混入 DSH/dsh-tui 研究：
+
+- [QQ Bot 协议](../../backends/qq/docs/protocol.md)
+- [微信 iLink 协议](../../backends/wechat/docs/protocol.md)
+
 ## 使用原则
 
 - 研究文档可以包含“dsh-tui 有但 dsh-imi 不用”的行为；不要把它当需求。

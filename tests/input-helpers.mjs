@@ -171,6 +171,21 @@ export function createHost(overrides = {}) {
         return state.executeResult
       },
     },
+    llm: {
+      listProviders: () => [
+        { id: 'deepseek-official', name: 'DeepSeek' },
+        { id: 'myds', name: 'MYDS' },
+      ],
+      listModels: async (provider) => {
+        if (provider === 'deepseek-official') {
+          return [{ provider, id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash' }]
+        }
+        if (provider === 'myds') {
+          return [{ provider, id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash' }]
+        }
+        return []
+      },
+    },
     skills: {
       list: async (view) => {
         record({ type: 'skillsList', view })

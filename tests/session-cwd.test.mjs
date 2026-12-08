@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { resolveNewDirectory, startupCwd } from '../src/window/cwd.mjs'
@@ -28,30 +28,43 @@ test('startupCwd falls back to the launch directory outside git', (t) => {
   assert.equal(startupCwd(sub), sub)
 })
 
-test('resolveNewDirectory resolves relative/absolute/literal paths and checks directories', async (t) => {
+test('resolveNewDirectory resolves relative/absolute paths, creates missing dirs and expands ~', async (t) => {
   const root = tempDir(t)
   const cwd = join(root, 'cwd')
   const other = join(root, 'other')
+  const home = join(root, 'home')
   mkdirSync(cwd)
   mkdirSync(other)
+  mkdirSync(home)
   writeFileSync(join(root, 'file.txt'), '')
 
   assert.deepEqual(await resolveNewDirectory(undefined, cwd), { ok: true, cwd })
   assert.deepEqual(await resolveNewDirectory('', cwd), { ok: true, cwd })
   assert.deepEqual(await resolveNewDirectory(other, cwd), { ok: true, cwd: other })
   assert.deepEqual(await resolveNewDirectory('../other', cwd), { ok: true, cwd: other })
+
+  // Existing file is not a usable working directory.
   assert.deepEqual(await resolveNewDirectory('../file.txt', cwd), {
     ok: false,
     path: join(root, 'file.txt'),
   })
-  assert.deepEqual(await resolveNewDirectory('missing', cwd), {
-    ok: false,
-    path: join(cwd, 'missing'),
-  })
 
-  // ~ 不被展开：作为字面目录名相对当前 cwd。
-  assert.deepEqual(await resolveNewDirectory('~/missing', cwd), {
-    ok: false,
-    path: join(cwd, '~', 'missing'),
+  // Missing relative directory is created recursively.
+  const missing = join(cwd, 'missing', 'nested')
+  assert.deepEqual(await resolveNewDirectory('missing/nested', cwd), { ok: true, cwd: missing })
+  assert.equal(existsSync(missing), true)
+
+  // Leading ~ / ~/ expands to the injected home, then gets created.
+  assert.deepEqual(await resolveNewDirectory('~/projects/new', cwd, { home }), {
+    ok: true,
+    cwd: join(home, 'projects', 'new'),
+  })
+  assert.equal(existsSync(join(home, 'projects', 'new')), true)
+  assert.deepEqual(await resolveNewDirectory('~', cwd, { home }), { ok: true, cwd: home })
+
+  // ~user and embedded ~ stay literal (then resolve relative to cwd).
+  assert.deepEqual(await resolveNewDirectory('~other/x', cwd, { home }), {
+    ok: true,
+    cwd: join(cwd, '~other', 'x'),
   })
 })

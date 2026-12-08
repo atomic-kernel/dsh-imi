@@ -193,13 +193,13 @@ test('/model success updates the window route and display', async () => {
   }
 })
 
-test('/reasoning and /permission invalid values keep the old settings', async () => {
+test('/effort and /permission invalid values keep the old settings', async () => {
   const h = await readyHost()
   try {
     h.services.state.callConfigError = new Error('effort unsupported')
-    await h.inputText('/reasoning low')
+    await h.inputText('/effort low')
     assert.deepEqual(h.texts.slice(-1), ['effort 无效：low'])
-    await h.inputText('/reasoning')
+    await h.inputText('/effort')
     assert.deepEqual(h.texts.slice(-1), ['effort: high'])
 
     await h.inputText('/permission nope')

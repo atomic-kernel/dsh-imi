@@ -107,7 +107,7 @@ profile 可以用一行 declarative 配置替换 preset 内某个 row 的 `confi
 - `/new`：下一次会话使用当前默认 preset；运行中仍按 `/new` 自身规则拒绝。
 - `/resume`：使用目标会话记录的 preset；目标会话的 preset 不存在/不可加载时按恢复失败处理
   （`恢复会话失败：<原因>。`），不静默换成默认 preset。
-- `/model`、`/reasoning`、`/permission` 与 preset 独立；各自写共享偏好/应用到当前会话。
+- `/model`、`/effort`、`/permission` 与 preset 独立；各自写共享偏好/应用到当前会话。
 - `/esc`：交互层优先；不负责切换 preset。
 - 等待审批/问卷时命令无效，`/preset` 不例外；先 `/esc` 结束交互。
 

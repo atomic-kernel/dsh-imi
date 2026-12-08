@@ -89,5 +89,5 @@ export function isIdleMarker(text) {
 export function isRunningStateBubble(text) {
   const parsed = parseBubble(text)
   if (parsed.fields !== null) return parsed.fields.status === 'running'
-  return text === '[状态变更] 模型自动唤醒'
+  return text === '[状态变更] 模型自动唤醒' || text === '[插话] 已进入当前回合'
 }

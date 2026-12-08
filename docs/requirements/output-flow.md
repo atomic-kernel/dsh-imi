@@ -33,12 +33,12 @@ DSH 事件是需求语言的一部分，研究文档中出现的事件、概念�
                        自动唤醒标记、广义成功气泡
         └──────────────────────────────→ 直接进发送链（无 footer）
 
-D（idle 标记之一）与自动唤醒标记（running 状态气泡，不是 idle 标记）：见 status-flow.md
+D（idle 标记之一）、自动唤醒标记与 `[插话]` 成功（running 状态气泡，不是 idle 标记）：见 status-flow.md
 ```
 
 - A/B/C/E/N/K_start/K_summary 都是完整块；进入 FIFO 时**不带 footer**。
 - 一次 flush 只生成一个 footer：A/B/C/E/N/K_start/K_summary 的指标 footer 在 flush 时确定。
-- D 与自动唤醒标记都是状态气泡，不带 footer，不进入 FIFO；D 表示 idle，自动唤醒标记表示非用户 `idle→running` 已经开始。自动唤醒标记即时、无条件、每自动 run 至多一条，不被可见 footer/N/`/show-*` 取消，详见 [状态显示与转变时序](status-flow.md) §1/§3.4。
+- D、自动唤醒标记与 `[插话]` 成功都是状态气泡，不带 footer，不进入 FIFO；D 表示 idle，自动唤醒标记表示非用户 `idle→running` 已经开始，`[插话]` 成功表示非锚点消息已被 claim（running）。自动唤醒标记即时、无条件、每自动 run 至多一条，不被可见 footer/N/`[插话]` 成功/`/show-*` 取消，详见 [状态显示与转变时序](status-flow.md) §1/§3.4。
 - flush 只有三种类型：生效 0 的立即 flush；生效 >0 的 interval timer；idle 的特殊 flush。其他事件不定义新的 flush 类型：它们只改变原因/FIFO，或作为实时输出绕过 FIFO。idle 特殊 flush 的细节见 status-flow.md。
 - `outputIntervalSec` 是 `/output-interval` 设置的配置值，范围 0..86400（24H）；`effectiveOutputIntervalSec` 是实际生效值：临时零间隔期间为 0，否则等于配置值。
 - 生效 interval = 0：每个完整块关闭后立即 flush，正常等价于单元素 FIFO；边界一次关闭多个块时合并为一次 flush（一个气泡、一个 footer），见 3.1、3.2.2.3 与 status-flow.md。
@@ -47,10 +47,10 @@ D（idle 标记之一）与自动唤醒标记（running 状态气泡，不是 id
 - 一次 flush 只入队一条逻辑消息（对应一次 `imi_backend_send()` 调用）；发送失败后的通用失败气泡是发送链的独立补偿，不计入该 flush。footer 在 flush 时生成。
 - 目标 A/原因清除以 flush 入发送链为准，不等待 backend 送达结果。`send` 失败只记日志并补一条通用 `[发送失败] 消息未送达。`，不重试/不重放；除审批/问卷提示需要 await 结果、且交互仍 active 时按 fail-closed 处理外（见 3.2.2.4），其它输出不关心 `send` 的返回值。idle 标记、发送失败补偿气泡本身不保证可见。
 - 实时命令、审批/问答提示、错误文本不进入 FIFO，直接进发送链，**不带 footer**。
-- 状态提示、`[插话]` 成功、`[消息] 已丢弃/未送达/可能未送达`、`[发送失败]`、自动唤醒标记也不进入 FIFO，直接进发送链，不带 footer（见 3.3）。
+- 状态提示、`[插话]` 成功、`[消息]` 已丢弃/未送达/可能未送达、`[发送失败]`、自动唤醒标记也不进入 FIFO，直接进发送链，不带 footer（见 3.3）；`[插话]` 成功虽是 running 状态气泡，但仍走旁路、不参与聚合。
 - A/B/C/E/N/K_start/K_summary 的 footer 状态在 flush 时确定；不修改已经入队的文本。
 - 聚合气泡的 footer 在 flush 时生成一次；tps/ttft/ctx 取值见 [状态与底栏](status-footer.md) §7，footer 状态取值见 [状态与底栏](status-footer.md) §3。
-- 完整块的生成/关闭顺序就是 FIFO 顺序、flush 顺序和发送链顺序；临时零间隔只改变 flush 时机，不改变这个顺序。D、自动唤醒标记、N 与 idle 标记的跨源顺序见 status-flow.md。
+- 完整块的生成/关闭顺序就是 FIFO 顺序、flush 顺序和发送链顺序；临时零间隔只改变 flush 时机，不改变这个顺序。D、自动唤醒标记、`[插话]` 成功、N 与 idle 标记的跨源顺序见 status-flow.md。
 
 ## 2. 完整块
 
@@ -281,11 +281,11 @@ D（idle 标记之一）与自动唤醒标记（running 状态气泡，不是 id
 
 ### 3.3 旁路：命令、错误、状态提示、发送失败、自动唤醒标记
 
-- 实时输出没有 footer，不构成 idle 标记；自动唤醒标记是例外：它同样走旁路、无 footer，但它是 running 状态气泡。它在每个非用户 `idle→running` 时即时产生，不等待可见 footer/N；用户唤醒不发用户起始气泡。状态显示与顺序见 status-flow.md。本节“实时旁路”指不经过 FIFO，不代表自动唤醒标记可以延后。
-- `/status`、审批/问卷提示、问卷指导气泡、错误、`[插话]` 成功、`/esc` 确认等状态提示、`[消息]` 已丢弃/未送达/可能未送达、`[发送失败]`、自动唤醒标记都直接进发送链，不进入 FIFO、**不 flush 待聚合 FIFO**、不带 footer、不参与聚合或 idle 标记；可能插到待聚合正文前面。自动唤醒标记只表示非用户唤醒已经发生，不显示具体工具/source/job id。
-- 实时命令与自动唤醒标记不触发、不恢复临时零间隔，也不消耗目标 A；例外见 3.2.1（`/output-interval`）和 3.2.2.4（审批/问答）。
+- 实时输出没有 footer，不构成 idle 标记；自动唤醒标记与 `[插话]` 成功是例外：它们同样走旁路、无 footer，但都是 running 状态气泡。自动唤醒标记在每个非用户 `idle→running` 时即时产生，不等待可见 footer/N；用户唤醒不发用户起始气泡；`[插话]` 成功只表示非锚点消息已被 claim，不是起始气泡，也不取消自动标记。状态显示与顺序见 status-flow.md。本节“实时旁路”指不经过 FIFO，不代表自动唤醒标记可以延后。
+- `/status`、审批/问卷提示、问卷指导气泡、错误、`[插话]` 成功/未送入、`/esc` 确认等状态提示、`[消息]` 已丢弃/未送达/可能未送达、`[发送失败]`、自动唤醒标记都直接进发送链，不进入 FIFO、**不 flush 待聚合 FIFO**、不带 footer、不参与聚合或 idle 标记；可能插到待聚合正文前面。自动唤醒标记只表示非用户唤醒已经发生，不显示具体工具/source/job id；`[插话]` 成功是 running 状态气泡，但不额外开 run 格。
+- 实时命令、自动唤醒标记与 `[插话]` 成功不触发、不恢复临时零间隔，也不消耗目标 A；例外见 3.2.1（`/output-interval`）和 3.2.2.4（审批/问答）。
 - 错误固定 `[错误] 当前回合失败。`，不解析内容；同一个 turn 只发一条：`agent/error` 与 `turn/end` error 先到先发，后到忽略；旧 turn 的迟到错误可忽略。`agent/error` 立即发送、不缓存；`turn/end` 只有 `error` 会补发，且只作为没有观察到 `agent/error` 时的兜底；`aborted`、`max-tokens`、`blocked` 不额外发 `[错误]` 气泡。
-- `turn/end` 为 `blocked` 且仍有 pending 投递时，发一条 `[消息] 可能未送达。`；实时旁路、无 footer，不清理 pending。
+- `turn/end` 为 `blocked` 且仍有 pending 投递时，发一条 `[消息] 可能未送达。`；实时旁路、无 footer，不清理 pending。停泊后 idle 的状态推断见 [状态显示与转变时序](status-flow.md) §3.3 例外。
 - 发送失败：核心记日志并发 `[发送失败] 消息未送达。`；不带 footer；可能排在之后已发出的输出后面；自身失败只记日志，不递归/重试/重放。审批/问卷提示在交互仍 active 时发送失败按 fail-closed 结束。
 - 状态提示的具体触发与文案见 [输入、插话与 `/esc`](input-turn-control.md)、[审批与问卷](interactions.md)、[命令与配置](commands-and-config.md)、[状态与底栏](status-footer.md)；它们不改变临时零间隔原因，也不消耗目标 A。
 
@@ -293,7 +293,7 @@ D（idle 标记之一）与自动唤醒标记（running 状态气泡，不是 id
 
 - 同一个 turn 先到 `agent/error`、后到 `turn/end` error（或反过来，或多个 `agent/error`）：只发一条固定错误气泡。
 - `agent/error` 没有对应 `turn/end`：已经立即发送，不需要额外兜底。
-- 自动唤醒标记只在非用户 `idle→running` 时发一条；即时、无 footer、不进 FIFO、不被 `/show-*`/可见 footer/N 取消；不改变临时零间隔/目标 A。用户唤醒不发起始气泡，状态由未结算消息计数证明（详见 status-flow.md §3.4/§7）。
+- 自动唤醒标记只在非用户 `idle→running` 时发一条；即时、无 footer、不进 FIFO、不被 `/show-*`/可见 footer/N/`[插话]` 成功取消；不改变临时零间隔/目标 A。用户唤醒不发起始气泡，状态由未结算消息计数证明（详见 status-flow.md §3.4/§7）。
 
 ## 4. 异步消息 N
 
@@ -313,17 +313,17 @@ N 是核心 turn 文法之外的异步通知，但在输出流水线里是**普�
   - `agent-instructions`、`runtime-context`、`time-context`、`skill-catalog` 等内部上下文
 - **不展示 `job/settled`**：它是 log-only 终态记录；后台任务完成应展示 `tool-jobs` 通知。前台工具的完成已由 `tool/result` 展示。
 - 展示源以 `user/message` 为准，不重复发送 `agent/inbox/spliced.inserted` 中的同一条消息；N 只从 `user/message` 渲染。
-- 白名单之外仍可能有唤醒（goal 自动轮次、命令内部唤醒、第三方 source）；这些不补 N，由自动唤醒标记表示唤醒。
+- 白名单之外仍可能有唤醒（goal 自动轮次、命令内部唤醒、第三方 source）；这些不补 N，无 core pending 时由自动唤醒标记表示唤醒；有 pending 时按 status-flow §3.4 合并用户优先，可能漏打标记。
 
 ### 4.2 输出与顺序
 
 - N 有可见文本时按普通完整块进入 FIFO；生效 0 立即发送，>0 参与聚合，footer 随 flush 生成。N 生成时处于 running step，但在 idle 聚合气泡里时 footer 是 `idle`。
-- N 排在更早产生的完整块之后、后续块之前；N 与实时命令没有稳定先后。
+- N 排在更早产生的完整块之后、后续块之前；N 与实时命令、`[插话]` 成功没有稳定先后。
 - 运行中的 N 不保证实时性，可能等到下一次 flush；唤醒型 N 由 `turn/start` 的临时零间隔立即发送，带 `running` footer，是 idle→running 的证据（见 status-flow.md §3.2）。
 - N 不改变临时零间隔原因，也不消耗目标 A；`/new`/`/resume` 实际切换时未 flush 的 N 随 FIFO 丢弃，已进发送链的不能撤回；N 可以出现在 D 之后（新 run）。
 - N 与 idle 标记的相对顺序、N 在 idle 聚合气泡内的位置见 status-flow.md §6。
 - N 只从 `user/message` 渲染，不从 splice 的 `inserted` 重复发送。
-- 无并发稳态下，可见 N 的 running footer 是 running 证据；N 被 `/show-*` 隐藏、render 为空或不在白名单时，不生成可见 running footer，也不影响自动唤醒标记。自动唤醒标记不改变 N 的展示，也不撤回之后才到的 N；N 与自动唤醒标记可以并存。
+- 无并发稳态下，可见 N 的 running footer 是 running 证据；N 被 `/show-*` 隐藏、render 为空或不在白名单时，不生成可见 running footer，也不影响自动唤醒标记。自动唤醒标记不改变 N 的展示，也不撤回之后才到的 N；N 与自动唤醒标记、`[插话]` 成功可以并存。
 
 ### 4.3 格式
 
@@ -337,7 +337,7 @@ N 是核心 turn 文法之外的异步通知，但在输出流水线里是**普�
 - 工具文本格式、异步通知标签/20 行截断、`/show-subagent-result` 见 [工具与渲染](tools-and-rendering.md)。
 - 底栏格式、tps/ttft/ctx 见 [状态与底栏](status-footer.md)；压缩开始/摘要块的文本见 [工具与渲染](tools-and-rendering.md)；`/show-compact` 见 [命令与配置](commands-and-config.md)。
 - `/output-interval`、`/show-*` 命令参数与默认值见 [命令与配置](commands-and-config.md)。
-- 状态显示、idle 标记、未结算用户消息/异步 N/自动唤醒标记作为 idle→running 证据见 [状态显示与转变时序](status-flow.md) §3.4。
+- 状态显示、idle 标记、未结算用户消息/异步 N/自动唤醒标记/`[插话]` 成功作为 idle→running 证据见 [状态显示与转变时序](status-flow.md) §3/§3.4。
 - 插话成功/未送达、`/esc` 确认见 [输入、插话与 `/esc`](input-turn-control.md)。
 - 审批/问卷的提示、答案、`/esc` 见 [审批与问卷](interactions.md)。
 - 发送并发、backend FIFO、失败语义见 [backend 合同](../design/backend-contract.md)。

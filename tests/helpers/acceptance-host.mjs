@@ -101,6 +101,7 @@ export async function createWindowHost(options = {}) {
     prefsDir: options.dirs?.prefsDir ?? join(root, 'prefs'),
     mruFile: options.dirs?.mruFile ?? join(root, 'mru.json'),
     startCwd: options.dirs?.startCwd ?? root,
+    home: options.dirs?.home ?? root,
   }
 
   const warnings = []
@@ -117,6 +118,14 @@ export async function createWindowHost(options = {}) {
   })
   const ctx = createFakeCtx({ projection: options.projection, tokenMeter: options.tokenMeter, logger })
   Object.assign(ctx, services.ctx)
+  ctx.llm = {
+    ...ctx.llm,
+    listProviders: () => [
+      { id: 'deepseek-official', name: 'DeepSeek' },
+      { id: 'myds', name: 'MYDS' },
+    ],
+    listModels: async (provider) => [{ provider, id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash' }],
+  }
 
   const machine = createMachine({
     logger,
