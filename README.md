@@ -2,6 +2,7 @@
 
 **Instant Messaging Interface for DeepSeek Harness** —— 把聊天软件变成 DSH 的远程入口。
 
+[![npm](https://img.shields.io/npm/v/@deepseek-harness-imi/dsh-imi.svg)](https://www.npmjs.com/package/@deepseek-harness-imi/dsh-imi)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22-339933.svg)](package.json)
 [![Status](https://img.shields.io/badge/status-early%20preview-orange.svg)](#项目状态)
@@ -394,6 +395,7 @@ agent-preset.json    { preset }
 
 dsh-imi 处于 **early preview**：核心行为、配置和文档都可能调整。
 
+- npm：[`@deepseek-harness-imi/dsh-imi@0.1.0`](https://www.npmjs.com/package/@deepseek-harness-imi/dsh-imi) 已发布。
 - 核心模块（窗口 / 会话、输入、交互、输出流控、agent preset）已完成。
 - 测试分层：核心单测、需求验收（L1/L2）、backend 单测、fake-gateway；L3 真实链路已通过（默认 opt-in，不阻塞普通测试）。
 - QQ / 微信 / Telegram / 飞书 backend 已实现；真实账号联调（扫码 / token / 应用权限 / 长连接、被动回复、平台额度、`context_token`）仍在进行。
