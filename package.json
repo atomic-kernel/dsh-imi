@@ -7,11 +7,11 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/atomic-kernel/dsh-imi-dev.git"
+    "url": "git+https://github.com/atomic-kernel/dsh-imi.git"
   },
-  "homepage": "https://github.com/atomic-kernel/dsh-imi-dev#readme",
+  "homepage": "https://github.com/atomic-kernel/dsh-imi#readme",
   "bugs": {
-    "url": "https://github.com/atomic-kernel/dsh-imi-dev/issues"
+    "url": "https://github.com/atomic-kernel/dsh-imi/issues"
   },
   "keywords": [
     "deepseek",
@@ -21,6 +21,8 @@
     "im",
     "qq",
     "wechat",
+    "telegram",
+    "feishu",
     "bot"
   ],
   "main": "./src/index.mjs",

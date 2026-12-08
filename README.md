@@ -200,8 +200,8 @@ bot [bash] (npm test)
 ### 安装
 
 ```sh
-git clone https://github.com/atomic-kernel/dsh-imi-dev.git
-cd dsh-imi-dev
+git clone https://github.com/atomic-kernel/dsh-imi.git
+cd dsh-imi
 # 源码方式：QQ/微信/飞书 backend 有运行时依赖，先在仓库根安装
 npm install
 
