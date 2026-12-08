@@ -208,9 +208,6 @@ dsh plugin --profile imi add @deepseek-harness-imi/dsh-imi
 npm 方式不需要 clone、`npm install` 或 `setup-profile`；装完后直接看下面的
 [选择 backend 并启动](#选择-backend-并启动)。
 
-> 如果 `npm view @deepseek-harness-imi/dsh-imi` 仍返回 404，说明 npm 发布还没完成；
-> 先使用下面的源码方式。
-
 从源码安装：
 
 ```sh
