@@ -21,7 +21,7 @@ const repoRoot = fileURLToPath(new URL('..', import.meta.url))
 test('root manifest is a bundle + plugin with declared backend dependencies', () => {
   const manifest = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'))
   assert.equal(manifest.name, '@deepseek-harness-imi/dsh-imi')
-  assert.equal(manifest.private, true)
+  assert.equal(manifest.private, undefined)
   assert.equal(manifest.type, 'module')
   assert.equal(manifest.main, './src/index.mjs')
   assert.equal(manifest.exports['.'], './src/index.mjs')
