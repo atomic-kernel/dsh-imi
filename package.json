@@ -4,6 +4,25 @@
   "private": true,
   "type": "module",
   "description": "Instant Messaging Interface for DeepSeek Harness",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/atomic-kernel/dsh-imi-dev.git"
+  },
+  "homepage": "https://github.com/atomic-kernel/dsh-imi-dev#readme",
+  "bugs": {
+    "url": "https://github.com/atomic-kernel/dsh-imi-dev/issues"
+  },
+  "keywords": [
+    "deepseek",
+    "deepseek-harness",
+    "dsh",
+    "plugin",
+    "im",
+    "qq",
+    "wechat",
+    "bot"
+  ],
   "main": "./src/index.mjs",
   "exports": {
     ".": "./src/index.mjs",
@@ -23,13 +42,15 @@
     "backends/*/src",
     "backends/*/login",
     "cordis.patch.yml",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "scripts": {
     "test": "node --test tests/*.test.mjs tests/acceptance/*.test.mjs backends/*/tests/*.test.mjs tools/*/tests/*.test.mjs",
     "setup-profile": "node scripts/setup-profile.mjs"
   },
   "dependencies": {
+    "@larksuiteoapi/node-sdk": "1.73.0",
     "@tencent-connect/qqbot-nodejs": "*",
     "qrcode-terminal": "*"
   }

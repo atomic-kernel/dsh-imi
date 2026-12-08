@@ -31,6 +31,8 @@
 
 - [QQ Bot 协议](../../backends/qq/docs/protocol.md)
 - [微信 iLink 协议](../../backends/wechat/docs/protocol.md)
+- [Telegram Bot API 协议](../../backends/telegram/docs/protocol.md)
+- [飞书企业自建应用协议](../../backends/feishu/docs/protocol.md)
 
 ## 使用原则
 

@@ -9,7 +9,9 @@
 2. 再看 [设计](design/README.md)：只保留设计原则/边界、core↔backend API、FIFO/流控。
 3. 需要理解 DSH/dsh-tui 为什么这么设计，再看 [研究](research/README.md)。
 4. fake-tui 的本地服务和协议见 [backends/fake-tui/docs](../backends/fake-tui/docs/README.md)。
-5. 真实 IM backend 见 [QQ](../backends/qq/docs/README.md) / [WeChat](../backends/wechat/docs/README.md)；协议调研在各自 `docs/protocol.md`。
+5. 真实 IM backend 见 [QQ](../backends/qq/docs/README.md) / [WeChat](../backends/wechat/docs/README.md) /
+   [Telegram](../backends/telegram/docs/README.md) / [Feishu](../backends/feishu/docs/README.md)；
+   协议调研在各自 `docs/protocol.md`，登录/凭据检查在各自 `login/README.md`。
 
 ## 目录
 

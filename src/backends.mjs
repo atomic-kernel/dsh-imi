@@ -8,6 +8,8 @@ const BACKENDS = Object.freeze({
   'fake-tui': new URL('../backends/fake-tui/src/index.mjs', import.meta.url),
   qq: new URL('../backends/qq/src/index.mjs', import.meta.url),
   wechat: new URL('../backends/wechat/src/index.mjs', import.meta.url),
+  telegram: new URL('../backends/telegram/src/index.mjs', import.meta.url),
+  feishu: new URL('../backends/feishu/src/index.mjs', import.meta.url),
 })
 
 const REQUIRED_EXPORTS = Object.freeze(['imi_backend_start', 'imi_backend_stop', 'imi_backend_send'])

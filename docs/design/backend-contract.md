@@ -226,7 +226,8 @@ config:
 - `backend` 是 core 的选择键，不是环境变量；短名决定实例化哪个实现。
 - backend 独有键由对应 backend 定义和读取；core 忽略不认识的键。具体配置见
   [fake-tui](../../backends/fake-tui/docs/README.md)、[QQ](../../backends/qq/docs/README.md)、
-  [WeChat](../../backends/wechat/docs/README.md)。
+  [WeChat](../../backends/wechat/docs/README.md)、[Telegram](../../backends/telegram/docs/README.md)、
+  [Feishu](../../backends/feishu/docs/README.md)。
 - 凭据由 backend 自己从配置或环境变量读取；密码不写日志、不写偏好、不写窗口状态。
 - 一份 profile 可以被多个 bot 进程复用；不同 backend 用不同 profile（YAML 不同）。
 

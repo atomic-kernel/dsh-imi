@@ -306,7 +306,9 @@ dsh plugin --profile <profile-name> add <dsh-imi源码目录>
 
 - 每次创建的是完整、内容相同的 profile。
 - 之后只在各自 `cordis.patch.yml` 里写 `backend: <短名>` 和后端配置。
-- `backend` 是短名，不是包名；决定实例化哪个 backend。
+- `backend` 是短名，不是包名；决定实例化哪个 backend。内置短名：
+  `fake-tui`、`qq`、`wechat`、`telegram`、`feishu`；具体配置见各自
+  `backends/<短名>/docs/README.md`。
 - backend 专用配置和通用配置在同一个 `config` 下扁平排列。
 - 同一 profile 可以用环境变量跑多个 bot 进程；不同 backend 用不同 profile。
 
