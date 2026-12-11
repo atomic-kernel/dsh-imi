@@ -1,6 +1,5 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { bindCoreInput } from '../../../src/port.mjs'
 import {
   PlainClient,
   makeTempDataDir,
@@ -10,7 +9,7 @@ import {
   waitFor,
 } from './helpers.mjs'
 
-test('index + real port: inbound reaches the core handler and send reaches the output point', async (t) => {
+test('index + injected input: inbound reaches the core handler and send reaches the output point', async (t) => {
   const { server } = await startTestServer(t)
   const bot = await new PlainClient(server.port).connect()
   const alice = await new PlainClient(server.port).connect()
@@ -31,13 +30,13 @@ test('index + real port: inbound reaches the core handler and send reaches the o
 
   const logger = silentLogger()
   const core = []
-  const unbind = bindCoreInput((text) => core.push(text), logger)
+  const input = (text) => core.push(text)
   const { imi_backend_start, imi_backend_stop, imi_backend_send } = await import('../src/index.mjs')
 
   try {
     await imi_backend_start(
       { server: `${server.host}:${server.port}` },
-      { logger },
+      { logger, input },
     )
     await waitFor(
       () => alice.events.some((frame) =>
@@ -52,7 +51,7 @@ test('index + real port: inbound reaches the core handler and send reaches the o
     assert.equal(core[0], 'hello core')
 
     assert.equal(await imi_backend_send('reply from backend'), true)
-    assert.equal(core.length, 1, 'send must not call imi_core_input')
+    assert.equal(core.length, 1, 'send must not call the injected input')
     await waitFor(
       () => alice.events.some((frame) =>
         frame.e === 'message.new' && frame.data?.message?.text === 'reply from backend'),
@@ -60,7 +59,6 @@ test('index + real port: inbound reaches the core handler and send reaches the o
     )
   } finally {
     await imi_backend_stop()
-    unbind()
     if (oldUser === undefined) delete process.env.DSH_IMI_USERNAME
     else process.env.DSH_IMI_USERNAME = oldUser
     if (oldPass === undefined) delete process.env.DSH_IMI_PASSWORD

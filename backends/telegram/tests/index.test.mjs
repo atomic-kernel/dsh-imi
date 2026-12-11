@@ -18,7 +18,7 @@ test('index: stop before start is safe and send returns false', async () => {
   assert.equal(await backend.imi_backend_send('hello'), false)
 })
 
-test('index: start validates context.logger first', async () => {
+test('index: start validates context.logger and context.input first', async () => {
   await assert.rejects(
     backend.imi_backend_start({}, {}),
     /^Error: imi_backend_start: missing context\.logger$/,
@@ -27,13 +27,17 @@ test('index: start validates context.logger first', async () => {
     backend.imi_backend_start(undefined, undefined),
     /missing context\.logger/,
   )
+  await assert.rejects(
+    backend.imi_backend_start({}, { logger: silentLogger() }),
+    /^Error: imi_backend_start: missing context\.input$/,
+  )
 })
 
 test('index: start fails fast on missing token without touching the network', async () => {
   const envName = 'DSH_IMI_TELEGRAM_TEST_TOKEN_NOT_SET'
   delete process.env[envName]
   await assert.rejects(
-    backend.imi_backend_start({ botTokenEnv: envName }, { logger: silentLogger() }),
+    backend.imi_backend_start({ botTokenEnv: envName }, { logger: silentLogger(), input: () => {} }),
     (error) => {
       assert.match(error.message, /missing bot token/)
       assert.match(error.message, new RegExp(envName))
@@ -50,7 +54,7 @@ test('index: start fails fast on invalid config', async () => {
     await assert.rejects(
       backend.imi_backend_start(
         { botTokenEnv: envName, sendLimitPerMinute: 99 },
-        { logger: silentLogger() },
+        { logger: silentLogger(), input: () => {} },
       ),
       /sendLimitPerMinute/,
     )

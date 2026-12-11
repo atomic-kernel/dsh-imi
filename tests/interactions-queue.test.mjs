@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import {
   abortableRequest, createHarness, deferred, flush, hostErrorShape,
 } from './interactions-helpers.mjs'
-import { APPROVAL_ESC, APPROVAL_INVALID, QUESTION_CANCEL } from '../src/interactions/texts.mjs'
+import { APPROVAL_ESC, APPROVAL_INVALID, QUESTION_CANCEL } from '../dist/interactions/texts.js'
 
 const APPROVAL_A = '[审批] a\n原因：无\n回复：允许 / 拒绝；/esc 拒绝'
 const APPROVAL_B = '[审批] b\n原因：无\n回复：允许 / 拒绝；/esc 拒绝'
@@ -338,22 +338,19 @@ test('竞态：答案先到、初始提示晚到 false → 以答案为准，不
   assert.equal(h.machine.endLog.length, 1)
 })
 
-test('竞态：问卷翻页后旧提示晚到 false → stale 忽略，交互继续', async () => {
+test('竞态：问卷翻页后旧提示晚到 false → Sent(false) 按入队序 fail-closed（M4 全序）', async () => {
   const h = createHarness()
   const first = deferred()
   h.machine.sendPlan.push(first, true, true)
   const p = h.question({ agent: h.main, questions: [Q1_OPTIONS, Q2_OPTIONS] })
   await flush()
 
-  await h.interactions.handleInput('1') // 翻页，发送 page2 提示（gen 前进）
-  first.resolve(false) // 旧 page1 提示失败，晚到
+  await h.interactions.handleInput('1') // 翻页，发送 page2 提示（gen 机制已删）
+  const rejected = assert.rejects(p, error => error.code === 'ASK_CANCELLED') // 先挂 handler 再触发
+  first.resolve(false) // 旧 page1 提示失败，Sent 事件晚到：token 仍 active → fail-closed
   await flush()
-  assert.equal(h.interactions.isActive(), true)
-
-  await h.interactions.handleInput('2')
-  const result = await p
-  assert.deepEqual(result.answers[0].selected, ['甲'])
-  assert.deepEqual(result.answers[1].selected, ['B'])
+  assert.equal(h.interactions.isActive(), false)
+  await rejected
 })
 
 test('队列：审批+问卷混合 FIFO、isActive 含排队、最后一个 settle 同步 false', async () => {
@@ -569,9 +566,22 @@ test('F11：settle 顺序——end token → host 结算 → 终止确认 → �
   await flush()
 
   const tail = h.machine.events.slice(cursor)
+  // 终止确认与下一项提示在 handleInput 同步段内投递；两者的 Sent 完成回发
+  // 在其后的微任务到达（初始提示 seq1 已在 flush 期消费）。
   assert.deepEqual(
-    tail.map(event => event.type === 'send' ? `send:${event.text}` : event.type),
-    ['end', `send:${APPROVAL_ESC}`, 'start', `send:${APPROVAL_B}`],
+    tail.map(event => {
+      if (event.type === 'send') return `send:${event.text}`
+      if (event.type === 'sent') return `sent:${event.seq}:${event.ok}`
+      return event.type
+    }),
+    [
+      'end',
+      `send:${APPROVAL_ESC}`,
+      'start',
+      `send:${APPROVAL_B}`,
+      'sent:2:true',
+      'sent:3:true',
+    ],
   )
   const confirm = tail.find(event => event.type === 'send' && event.text === APPROVAL_ESC)
   assert.equal(confirm.hostPending, false) // 发确认时 host promise 已不 pending

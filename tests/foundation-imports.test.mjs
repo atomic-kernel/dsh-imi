@@ -29,7 +29,7 @@ function walk(dir) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const path = join(dir, entry.name)
     if (entry.isDirectory()) files.push(...walk(path))
-    else if (entry.isFile() && entry.name.endsWith('.mjs')) files.push(path)
+    else if (entry.isFile() && (entry.name.endsWith('.mjs') || entry.name.endsWith('.ts'))) files.push(path)
   }
   return files
 }
@@ -63,7 +63,8 @@ test('core source does not use console', () => {
 })
 
 test('index.mjs declares the frozen plugin name and required inject list', () => {
-  const path = join(repoRoot, 'src', 'index.mjs')
+  // TS 化（Wave 3）：源文件为 .ts；发布入口改读 dist（见 foundation-profile）。
+  const path = join(repoRoot, 'src', 'index.ts')
   const text = readFileSync(path, 'utf8')
   assert.match(text, /export const name = 'dsh-imi'/)
   const block = text.match(/export const inject = \[([\s\S]*?)\]/)
@@ -73,13 +74,19 @@ test('index.mjs declares the frozen plugin name and required inject list', () =>
   }
 })
 
-test('no src/events.mjs: machine.wire + interactions.wire own business events', () => {
+test('event skeleton lives under src/events/ (queue, loop, send actor)', () => {
+  for (const file of ['src/events/queue.ts', 'src/events/loop.ts', 'src/events/send-actor.ts']) {
+    assert.equal(statSync(join(repoRoot, file)).isFile(), true, `missing ${file}`)
+  }
+  // 旧 src/events.mjs 单文件方案不存在（事件骨架按模块拆分）。
   assert.equal(existsSync(join(repoRoot, 'src', 'events.mjs')), false)
 })
 
 test('package entry points exist', () => {
-  for (const file of ['src/index.mjs', 'src/config.mjs', 'src/backends.mjs', 'src/port.mjs',
-    'src/lifecycle.mjs', 'cordis.patch.yml', 'scripts/setup-profile.mjs']) {
+  for (const file of ['src/index.ts', 'src/config.ts', 'src/backends.ts',
+    'src/lifecycle.ts', 'cordis.patch.yml', 'scripts/setup-profile.mjs']) {
     assert.equal(statSync(join(repoRoot, file)).isFile(), true, `missing ${file}`)
   }
+  // 旧核心端口模块已删除（被 start 注入 input 取代，design output-flow §9）。
+  assert.equal(existsSync(join(repoRoot, 'src', 'port.mjs')), false)
 })

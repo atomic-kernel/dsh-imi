@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { createInstanceGuard, createRuntime } from '../src/lifecycle.mjs'
+import { createInstanceGuard, createRuntime } from '../dist/lifecycle.js'
+import { createEventQueue } from '../dist/events/queue.js'
+import { createEventLoop } from '../dist/events/loop.js'
 
 const CORE = Object.freeze({
   backend: 'fake-tui',
@@ -31,7 +33,7 @@ function metricsApi() {
 function createHarness({ startError = null, onStart = null, failInit = false } = {}) {
   const calls = []
   const warnings = []
-  const state = { bindHandler: null }
+  const state = { inputCallback: null }
 
   const logger = {
     warn: (message) => warnings.push(String(message)),
@@ -43,7 +45,9 @@ function createHarness({ startError = null, onStart = null, failInit = false } =
       calls.push('backend.start')
       assert.equal(raw, RAW)
       assert.equal(context.logger, logger)
-      onStart?.(state.bindHandler)
+      assert.equal(typeof context.input, 'function')
+      state.inputCallback = context.input
+      onStart?.(state.inputCallback)
       if (startError !== null) throw startError
     },
     async imi_backend_stop() {
@@ -64,6 +68,28 @@ function createHarness({ startError = null, onStart = null, failInit = false } =
       calls.push('closeOutput')
     },
     attachMainAgent() {},
+    handleHostEvent(event) {
+      calls.push(`host:${event.name}`)
+    },
+    handleTick(event) {
+      calls.push(`tick:${event.kind}`)
+    },
+    onSent(seq, ok) {
+      calls.push(`sent:${seq}:${ok}`)
+    },
+    sendRealtimeSeq() {
+      calls.push('sendRealtimeSeq')
+      return { seq: 1, promise: Promise.resolve(true) }
+    },
+    sendRealtime() {
+      return Promise.resolve(true)
+    },
+    beginInputLossBatch() {
+      calls.push('beginLoss')
+    },
+    endInputLossBatch() {
+      calls.push('endLoss')
+    },
   }
 
   const session = {
@@ -96,6 +122,12 @@ function createHarness({ startError = null, onStart = null, failInit = false } =
     isActive() {
       return false
     },
+    onSent(seq, ok) {
+      calls.push(`interactions.onSent:${seq}:${ok}`)
+    },
+    pump() {
+      calls.push('interactions.pump')
+    },
   }
 
   const input = {
@@ -112,11 +144,8 @@ function createHarness({ startError = null, onStart = null, failInit = false } =
       calls.push(`load:${name}`)
       return backend
     },
-    bindCoreInput(handler) {
-      calls.push('bind')
-      state.bindHandler = handler
-      return () => calls.push('unbind')
-    },
+    createEventQueue,
+    createEventLoop,
     createMachine(deps) {
       calls.push('machine')
       state.machineDeps = deps
@@ -162,11 +191,15 @@ function createHarness({ startError = null, onStart = null, failInit = false } =
   }
 }
 
+async function settle(rounds = 30) {
+  for (let i = 0; i < rounds; i += 1) await Promise.resolve()
+}
+
 function order(calls, label) {
   return calls.indexOf(label)
 }
 
-test('assembly order: load -> machine/session.init -> interactions/input -> wire -> bind -> start', async () => {
+test('assembly order: load -> machine/session.init -> interactions/input -> wire -> backend.start', async () => {
   const h = createHarness()
   const runtime = await createRuntime({ ctx: h.ctx, raw: RAW, core: CORE, modules: h.modules })
   try {
@@ -179,16 +212,15 @@ test('assembly order: load -> machine/session.init -> interactions/input -> wire
       'input',
       'wireMachine',
       'wireInteractions',
-      'bind',
       'backend.start',
     ]
     assert.deepEqual(h.calls, expected)
-    assert.equal(order(h.calls, 'bind') < order(h.calls, 'backend.start'), true)
 
     // machine deps wired from foundation.
     assert.equal(h.state.machineDeps.logger, h.logger)
     assert.deepEqual(h.state.machineDeps.config, { toolSettleDelayMs: 500, outputIntervalSec: 0 })
     assert.equal(h.state.machineDeps.prefsSnapshot().showTools.maxArgLines, 1)
+    assert.equal(typeof h.state.machineDeps.pushEvent, 'function')
     assert.equal(await h.state.machineDeps.send('hi'), true)
     assert.deepEqual(h.calls.slice(-1), ['send:hi'])
 
@@ -204,45 +236,110 @@ test('assembly order: load -> machine/session.init -> interactions/input -> wire
     assert.equal(h.state.inputDeps.config, undefined)
     assert.deepEqual(Object.keys(h.state.inputDeps.presentation), ['formatCtx'])
     assert.equal(h.state.inputDeps.presentation.formatCtx(1, 2), '--/-- (--%)')
+
+    // pushEvent feeds the event queue; M3 dispatch routes host/tick/sent to the
+    // machine consumption methods (inbound keeps going to input.handleInput);
+    // M4 routes sent onward to interactions.onSent (machine first) and marker
+    // to the loss-batch methods.
+    h.state.machineDeps.pushEvent({ type: 'host', name: 'agent/status', args: [{}] })
+    h.state.machineDeps.pushEvent({ type: 'tick', kind: 'flush' })
+    h.state.machineDeps.pushEvent({ type: 'sent', seq: 7, ok: false })
+    // M4：marker（BeginLoss/EndLoss 批量丢弃括号）分发到 machine 批方法。
+    h.state.machineDeps.pushEvent({ type: 'marker', marker: 'BeginLoss' })
+    h.state.machineDeps.pushEvent({ type: 'marker', marker: 'EndLoss' })
+    await settle()
+    assert.deepEqual(h.calls.slice(-6), [
+      'host:agent/status',
+      'tick:flush',
+      'sent:7:false',
+      'interactions.onSent:7:false',
+      'beginLoss',
+      'endLoss',
+    ])
+    assert.equal(h.calls.includes('input:undefined'), false)
   } finally {
     await runtime.shutdown()
   }
 })
 
-test('startup gate queues inbound during backend.start and drains in order', async () => {
+test('inbound arriving during backend.start is processed in arrival order', async () => {
   const h = createHarness({
-    onStart: (handler) => {
-      handler('first')
-      handler('second')
+    onStart: (input) => {
+      input('first')
+      input('second')
     },
   })
   const runtime = await createRuntime({ ctx: h.ctx, raw: RAW, core: CORE, modules: h.modules })
   try {
+    await settle()
     assert.deepEqual(h.calls.slice(-3), ['backend.start', 'input:first', 'input:second'])
   } finally {
     await runtime.shutdown()
   }
 })
 
-test('late inbound after shutdown is ignored by the runtime gate', async () => {
+test('input callback ignores non-strings with a warning and never throws', async () => {
+  const h = createHarness()
+  const runtime = await createRuntime({ ctx: h.ctx, raw: RAW, core: CORE, modules: h.modules })
+  try {
+    const before = h.calls.length
+    h.state.inputCallback(42)
+    h.state.inputCallback(null)
+    await settle()
+    assert.equal(h.calls.length, before)
+    assert.match(h.warnings.join('\n'), /input callback expects a string/)
+  } finally {
+    await runtime.shutdown()
+  }
+})
+
+test('late inbound after shutdown is a no-op (closed queue)', async () => {
   const h = createHarness()
   const runtime = await createRuntime({ ctx: h.ctx, raw: RAW, core: CORE, modules: h.modules })
   await runtime.shutdown()
   const before = h.calls.length
-  h.state.bindHandler('late')
+  h.state.inputCallback('late')
+  await settle()
   assert.equal(h.calls.length, before)
+})
+
+test('unprocessed events at shutdown are dropped and counted in one warning', async () => {
+  const h = createHarness({
+    onStart: (input) => {
+      input('one')
+      input('two')
+      input('three')
+    },
+  })
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  h.input.handleInput = async (text) => {
+    h.calls.push(`input:${text}`)
+    if (text === 'one') await gate
+  }
+  const runtime = await createRuntime({ ctx: h.ctx, raw: RAW, core: CORE, modules: h.modules })
+  // 'one' is in-flight (gated); 'two'/'three' are still queued behind it.
+  await settle()
+  const shutdownDone = runtime.shutdown()
+  assert.match(h.warnings.join('\n'), /dropped 2 unprocessed event\(s\)/)
+  release()
+  await shutdownDone
+  assert.deepEqual(h.calls.filter((call) => call.startsWith('input:')), ['input:one'])
 })
 
 test('backend.start failure cleans up without stop and rethrows the original error', async () => {
   const original = new Error('start failed')
   const h = createHarness({
     startError: original,
-    onStart: (handler) => handler('queued-before-failure'),
+    onStart: (input) => input('queued-before-failure'),
   })
   await assert.rejects(
     createRuntime({ ctx: h.ctx, raw: RAW, core: CORE, modules: h.modules }),
     (error) => error === original,
   )
+  // The inbound event was already in flight to the loop when start failed; the
+  // cleanup awaits the loop exit, so it is delivered (not dropped).
+  assert.equal(h.calls.includes('input:queued-before-failure'), true)
   const cleanup = h.calls.filter((call) => call !== 'backend.start' && !call.startsWith('input:'))
   assert.deepEqual(cleanup, [
     'load:fake-tui',
@@ -253,8 +350,6 @@ test('backend.start failure cleans up without stop and rethrows the original err
     'input',
     'wireMachine',
     'wireInteractions',
-    'bind',
-    'unbind',
     'input.close',
     'closeOutput',
     'interactions.reset',
@@ -263,7 +358,6 @@ test('backend.start failure cleans up without stop and rethrows the original err
     'session.release',
   ])
   assert.equal(h.calls.includes('backend.stop'), false)
-  assert.match(h.warnings.join('\n'), /dropped 1 queued input/)
 })
 
 test('machine construction failure is contained and rethrown without later side effects', async () => {
@@ -283,7 +377,6 @@ test('session.init failure also cleans up and never starts the backend', async (
     /init failed/,
   )
   assert.equal(h.calls.includes('backend.start'), false)
-  assert.equal(h.calls.includes('unbind'), false)
   assert.equal(h.calls.includes('session.release'), true)
   assert.equal(h.calls.includes('closeOutput'), true)
 })
@@ -294,7 +387,6 @@ test('shutdown order is fixed, idempotent and reports closed', async () => {
   h.calls.length = 0
   await runtime.shutdown()
   assert.deepEqual(h.calls, [
-    'unbind',
     'input.close',
     'closeOutput',
     'interactions.reset',

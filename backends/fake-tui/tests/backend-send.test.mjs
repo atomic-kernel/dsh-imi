@@ -95,7 +95,7 @@ test('segment: surrogate pairs are never split', async () => {
   assert.ok(!chunks.some((chunk) => /[\uD800-\uDBFF]$/.test(chunk)))
 })
 
-test('send queue: concurrent calls keep call order and chunk continuity', async () => {
+test('send: serial calls keep call order and chunk continuity', async () => {
   const calls = []
   const { runtime } = await setup({
     onSend(call) {
@@ -104,12 +104,8 @@ test('send queue: concurrent calls keep call order and chunk continuity', async 
     },
   })
   const longA = 'a'.repeat(4001)
-  const [first, second] = await Promise.all([
-    runtime.send(longA),
-    runtime.send('b'),
-  ])
-  assert.equal(first, true)
-  assert.equal(second, true)
+  assert.equal(await runtime.send(longA), true)
+  assert.equal(await runtime.send('b'), true)
   assert.equal(calls.length, 3)
   assert.equal(calls[0] + calls[1], longA)
   assert.equal(calls[2], 'b')
@@ -143,7 +139,7 @@ test('send: sendDeadline stops a long multi-chunk message', async () => {
   assert.equal(calls.length, 1)
 })
 
-test('send: outboundQuote none/last-input and target+quote snapshot', async () => {
+test('send: outboundQuote none/last-input, pin via command, anchor rules', async () => {
   const deferred = []
   const { runtime, fake } = await setup({
     outboundQuote: 'last-input',
@@ -151,26 +147,45 @@ test('send: outboundQuote none/last-input and target+quote snapshot', async () =
       return new Promise((resolve, reject) => deferred.push({ call, resolve, reject }))
     },
   })
+  // setup() seeded g1 ('@dshbot seed', m1): window pinned to g1, anchor m1.
   const first = runtime.send('first')
   await delay(5)
   assert.equal(deferred.length, 1)
   assert.deepEqual(deferred[0].call, {
     kind: 'group', groupId: 'g1', text: 'first', replyTo: 'm1',
   })
+  deferred[0].resolve({ id: 'x' })
+  assert.equal(await first, true)
 
+  // A DM from another window is silently ignored while the window is on g1.
   emitDm(fake, { message: { id: 'd1', senderId: 'u2', senderUsername: 'bob', text: 'move' } })
   const second = runtime.send('second')
   await delay(5)
-  assert.equal(deferred.length, 1, 'second waits for the first logical message')
-  deferred[0].resolve({ id: 'x' })
-  assert.equal(await first, true)
-  await delay(5)
   assert.equal(deferred.length, 2)
   assert.deepEqual(deferred[1].call, {
-    kind: 'dm', conversationId: 'dm_1', text: 'second', replyTo: 'd1',
+    kind: 'group', groupId: 'g1', text: 'second', replyTo: 'm1',
   })
   deferred[1].resolve({ id: 'x' })
   assert.equal(await second, true)
+
+  // /set-window-here in the DM re-pins; the reply quotes the command message.
+  emitDm(fake, { message: { id: 'd2', senderId: 'u2', senderUsername: 'bob', text: '/set-window-here' } })
+  await delay(5)
+  assert.equal(deferred.length, 3)
+  assert.deepEqual(deferred[2].call, {
+    kind: 'dm', conversationId: 'dm_1', text: '[窗口] 已固定在此处。', replyTo: 'd2',
+  })
+  deferred[2].resolve({ id: 'x' })
+
+  // After re-pin: sends target the DM; the stale group anchor no longer quotes.
+  const third = runtime.send('third')
+  await delay(5)
+  assert.equal(deferred.length, 4)
+  assert.deepEqual(deferred[3].call, {
+    kind: 'dm', conversationId: 'dm_1', text: 'third', replyTo: undefined,
+  })
+  deferred[3].resolve({ id: 'x' })
+  assert.equal(await third, true)
 
   const none = await setup({ outboundQuote: 'none' })
   assert.equal(await none.runtime.send('plain'), true)

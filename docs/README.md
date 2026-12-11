@@ -1,17 +1,20 @@
 # dsh-imi 文档
 
 > 文档只描述当前设计和最终行为，不记录废弃方案。
-> 当前迁移进度和实现 TODO 在仓库根 [AGENTS.md](../AGENTS.md)。
+> 协作与编码原则见仓库根 [AGENTS.md](../AGENTS.md)。
 
 ## 怎么读
 
 1. 先看 [需求](requirements/README.md)：用户能看到的行为、命令、输出、失败提示。
-2. 再看 [设计](design/README.md)：只保留设计原则/边界、core↔backend API、FIFO/流控。
+2. 再看 [设计](design/README.md)：只保留设计原则/边界、core↔backend API、事件队列与处理循环。
 3. 需要理解 DSH/dsh-tui 为什么这么设计，再看 [研究](research/README.md)。
 4. fake-tui 的本地服务和协议见 [backends/fake-tui/docs](../backends/fake-tui/docs/README.md)。
 5. 真实 IM backend 见 [QQ](../backends/qq/docs/README.md) / [WeChat](../backends/wechat/docs/README.md) /
-   [Telegram](../backends/telegram/docs/README.md) / [Feishu](../backends/feishu/docs/README.md)；
-   协议调研在各自 `docs/protocol.md`，登录/凭据检查在各自 `login/README.md`。
+   [Telegram](../backends/telegram/docs/README.md) / [Feishu](../backends/feishu/docs/README.md) /
+   [企业微信](../backends/wecom/docs/README.md) / [钉钉](../backends/dingtalk/docs/README.md) /
+   [Discord](../backends/discord/docs/README.md) / [Slack](../backends/slack/docs/README.md) /
+   [WhatsApp](../backends/whatsapp/docs/README.md)；
+   协议调研在各自 `docs/protocol.md`，登录/凭据检查在各自 `login/README.md`（如有）。
 
 ## 目录
 
@@ -33,7 +36,7 @@ docs/
 ├─ design/                   设计基线三块
 │  ├─ architecture.md        设计原则/边界
 │  ├─ backend-contract.md    core↔backend API
-│  └─ output-flow.md         FIFO/临时零间隔/异步 N/发送/自动唤醒标记
+│  └─ output-flow.md         事件队列与处理循环/send actor/交互事件化
 └─ research/                 DSH/dsh-tui 行为研究
    ├─ dsh-agent-event-sequence.md
    ├─ dsh-async-events.md
@@ -52,14 +55,15 @@ docs/
 | 类型 | 放什么 | 不放什么 |
 |---|---|---|
 | requirements | 用户能看到什么、何时看到、失败看到什么；命令、配置、交互、输出格式；output-flow 的临时零间隔/目标 A、status-flow 的 running/idle 与 idle 标记时序约束 | 事件名、timer、call registry、数据结构、算法；例外：output-flow/status-flow 可引用 DSH 事件名、生效 interval 与时序约束，具体数据结构/timer/算法仍只在 design |
-| design | 设计原则/进程边界、core↔backend API、FIFO/流控；备选方案单独标注 | 用户可见格式、迁移进度、历史方案 |
+| design | 设计原则/进程边界、core↔backend API、事件队列/处理循环；备选方案单独标注 | 用户可见格式、迁移进度、历史方案 |
 | research | DSH/dsh-tui 的实测行为、代码证据 | dsh-imi 的最终取舍 |
-| AGENTS.md | 当前目录迁移状态、实现 TODO、阻塞问题 | 长期设计说明 |
+| AGENTS.md | 协作与编码原则 | 长期设计说明 |
 
 ## 核心约束
 
 - 一个 dsh 进程 = 一个 backend 实例 = 一个 bot 账号 = 一个前台窗口 = 最多一个会话（切换时旧会话 dispose，不并存）。
-- 一次用户气泡 = 一次 `imi_core_input()` = 一次 dsh-tui 输入框 Enter 提交。
+- 窗口固定在聊天上：启动后首条有效输入固定，之后仅 `/set-window-here`（唯一 backend 命令）可切换；其它聊天的输入静默忽略（见 [requirements/messages-and-output](requirements/messages-and-output.md)）。
+- 一次用户气泡 = 一次 input 回调 = 一次 dsh-tui 输入框 Enter 提交。
 - 一次 `/esc` = 按一次 Esc 键：审批/问卷 > 中断 turn > 取消 idle 手动压缩 > 无动作，分层处理。
 - 用户可见行为默认照 dsh-tui；无法映射到 IM 的行为先记录到需求定义记录，不自行发明。
 - 完整块进入 FIFO 不带指标 footer；footer 只在 flush 时生成一次；异步 N 与压缩开始/摘要块都是普通 FIFO 完整块；压缩零间隔从 `compaction/start` 到 `compaction/end`。
@@ -68,5 +72,5 @@ docs/
 ## 输出文档
 
 - 对外行为：[完整块与输出顺序](requirements/output-flow.md)、[状态显示与转变时序](requirements/status-flow.md)、[状态与底栏](requirements/status-footer.md)。
-- 内部实现：[输出状态机、FIFO 与发送](design/output-flow.md)。
+- 内部实现：[事件队列与处理循环](design/output-flow.md)。
 - 事件依据：[DSH 单 Agent 事件序列](research/dsh-agent-event-sequence.md)、[DSH 异步消息](research/dsh-async-events.md)、[DSH 压缩、inbox 与错误事件](research/dsh-compaction-events.md)、[dsh-tui 输入/会话](research/dsh-tui-input-sessions.md)。

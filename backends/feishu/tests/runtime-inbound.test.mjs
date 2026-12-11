@@ -39,15 +39,18 @@ test('inbound: app senders and the bot itself are ignored', async (t) => {
 })
 
 test('inbound: allowedUsers filters both p2p and group by open_id', async (t) => {
-  const { fake, core, logger } = await startHarness(t, {
-    config: { allowedUsers: ['ou-ok'] },
-  })
-  emit(fake, receiveEvent({ messageId: 'p2p-bad', senderId: 'ou-bad', text: 'bad' }))
-  emit(fake, groupEvent({ messageId: 'group-bad', senderId: 'ou-bad', text: '@_user_1 bad' }))
-  emit(fake, receiveEvent({ messageId: 'p2p-ok', senderId: 'ou-ok', text: 'ok' }))
-  emit(fake, groupEvent({ messageId: 'group-ok', senderId: 'ou-ok', text: '@_user_1 ok group' }))
-  assert.deepEqual(core, ['ok', 'ok group'])
-  assert.ok(logger.entries.some((entry) => entry.args[0].includes('(allowedUsers)')))
+  // Separate runtimes: the first accepted message pins the window, so a group
+  // message would be "another window" if it shared a runtime with the p2p one.
+  const dm = await startHarness(t, { config: { allowedUsers: ['ou-ok'] } })
+  emit(dm.fake, receiveEvent({ messageId: 'p2p-bad', senderId: 'ou-bad', text: 'bad' }))
+  emit(dm.fake, receiveEvent({ messageId: 'p2p-ok', senderId: 'ou-ok', text: 'ok' }))
+  assert.deepEqual(dm.core, ['ok'])
+
+  const group = await startHarness(t, { config: { allowedUsers: ['ou-ok'] } })
+  emit(group.fake, groupEvent({ messageId: 'group-bad', senderId: 'ou-bad', text: '@_user_1 bad' }))
+  emit(group.fake, groupEvent({ messageId: 'group-ok', senderId: 'ou-ok', text: '@_user_1 ok group' }))
+  assert.deepEqual(group.core, ['ok group'])
+  assert.ok(group.logger.entries.some((entry) => entry.args[0].includes('(allowedUsers)')))
 })
 
 test('inbound: bot mention removed, other mentions preserved, only-mention messages dropped', async (t) => {

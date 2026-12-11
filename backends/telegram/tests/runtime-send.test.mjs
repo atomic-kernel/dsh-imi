@@ -2,6 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import {
+  BOT,
+  botCommandEntity,
   createClock,
   groupUpdate,
   privateUpdate,
@@ -30,19 +32,15 @@ test('send: no output point and invalid payloads return false', async (t) => {
   assert.deepEqual(sentTexts(fixture), ['ok'])
 })
 
-test('send: lossless segmentation, call order and continuity under concurrency', async (t) => {
+test('send: lossless segmentation and serial call order with continuity', async (t) => {
   const fixture = await startFixture(t, {
     config: { sendTimeoutMs: 500, sendLimitPerMinute: 30 },
   })
   await seed(fixture)
 
   const first = 'x'.repeat(9_000)
-  const [okFirst, okSecond] = await Promise.all([
-    fixture.runtime.send(first),
-    fixture.runtime.send('second'),
-  ])
-  assert.equal(okFirst, true)
-  assert.equal(okSecond, true)
+  assert.equal(await fixture.runtime.send(first), true)
+  assert.equal(await fixture.runtime.send('second'), true)
 
   const texts = sentTexts(fixture)
   assert.equal(texts.length, 4)
@@ -194,7 +192,7 @@ test('send: 429 retries are finite', async (t) => {
   assert.deepEqual(clock.sleeps, [0, 0])
 })
 
-test('send: other errors return false and the queue continues', async (t) => {
+test('send: other errors return false and the next send proceeds', async (t) => {
   let calls = 0
   const fixture = await startFixture(t, {
     config: { sendTimeoutMs: 500 },
@@ -237,13 +235,13 @@ test('send: a hung API call resolves false at sendTimeoutMs', async (t) => {
   assert.ok(fixture.logger.entries.some((entry) => entry.args[0].includes('timed out')))
 })
 
-test('send: concurrent sends keep output-point snapshots', async (t) => {
+test('send: serial sends snapshot the pinned target at call time', async (t) => {
   let releaseFirst
   const firstGate = new Promise((resolve) => {
     releaseFirst = resolve
   })
   const fixture = await startFixture(t, {
-    config: { sendTimeoutMs: 1_000, sendLimitPerMinute: 30 },
+    config: { outboundQuote: 'last-input', sendTimeoutMs: 1_000, sendLimitPerMinute: 30 },
     apiOptions: {
       onSend({ text }) {
         if (text === 'first') return firstGate.then(() => ({ message_id: 1 }))
@@ -253,27 +251,40 @@ test('send: concurrent sends keep output-point snapshots', async (t) => {
   })
   await seed(fixture, privateUpdate({ updateId: 1, messageId: 10, chatId: 500 }))
 
-  const first = fixture.runtime.send('first')
+  const first = fixture.runtime.send('first') // in flight to the pinned chat 500
   await waitFor(() => fixture.api.state.sendCalls.length === 1)
 
+  // A command from another window re-pins while the send is in flight: the
+  // in-flight target snapshot stays the old window, and the receipt queues on
+  // the shared serial chain.
+  const commandText = `/set-window-here@${BOT.username}`
   fixture.api.pushUpdates([groupUpdate({
     updateId: 2,
     messageId: 20,
     chatId: -100900,
+    text: commandText,
+    entities: [botCommandEntity(commandText)],
     message: { message_thread_id: 7 },
   })])
-  await waitFor(() => fixture.core.length === 2)
-  const second = fixture.runtime.send('second')
+  await waitFor(() => fixture.logger.entries.some(
+    (entry) => entry.args[0].includes('window pinned by command'),
+  ))
   releaseFirst()
-
   assert.equal(await first, true)
-  assert.equal(await second, true)
-  const calls = fixture.api.state.sendCalls
-  assert.equal(calls.length, 2)
-  assert.equal(calls[0].chatId, 500)
-  assert.equal(calls[0].messageThreadId, undefined)
-  assert.equal(calls[1].chatId, -100900)
-  assert.equal(calls[1].messageThreadId, 7)
+
+  await waitFor(() => fixture.api.state.sendCalls.length === 2)
+  const receipt = fixture.api.state.sendCalls[1]
+  assert.equal(receipt.chatId, -100900)
+  assert.equal(receipt.messageThreadId, 7)
+  assert.equal(receipt.text, '[窗口] 已固定在此处。')
+  assert.equal(receipt.replyToMessageId, 20) // the receipt may quote the command
+
+  assert.equal(await fixture.runtime.send('second'), true)
+  const last = fixture.api.state.sendCalls.at(-1)
+  assert.equal(last.chatId, -100900)
+  assert.equal(last.messageThreadId, 7)
+  assert.equal(last.text, 'second')
+  assert.equal(Object.hasOwn(last, 'replyToMessageId'), false) // command is not the anchor
 })
 
 test('send: stop settles pending sends false and blocks later sends', async (t) => {

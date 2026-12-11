@@ -23,20 +23,23 @@
 /output-interval <秒>
 /show-tools <正则> <参数行数>
 /show-tools-result <正则> <结果行数>
-/show-thinking [on/off] <行数>
+/show-thinking [on/off] [行数]
 /show-compact [on/off]
 /show-subagent-result [on/off]
+/set-window-here
 ```
 
 - `/stop`、`/cancel`、`/whoami` 已删除。
+- `/set-window-here` 是唯一由 backend 处理的命令（不是核心命令）：`/help` 不列出；在哪个聊天发送就把窗口固定到哪里并回 `[窗口] 已固定在此处。`；详见 [消息与输入](messages-and-output.md) §1 与本文 §3。
 - 一次用户气泡最多处理一条核心命令或一个 skill 调用；核心命令本身不作为 agent user message；skill 调用按普通用户输入投递。
 - 命令/skill 名语法：`/` + 小写字母开头、可含小写字母/数字/`_`/`-`，后面必须是空白或结束。
 - 斜杠输入先查核心命令（含 `/skills`），再查可调用 skill；命中即执行。都未命中时按普通文本处理：
   running 时是插话，空闲时是 followup。
 - 前导空白后的 `/status` 不是命令；引用/正文以 `>` 开头也不是命令。
-- 等待审批/问卷时，除 `/esc` 外的命令/skill 无效，不执行，也不当普通消息；问卷等待时还接受选项序号和 `/reply <自定义回答>`，其它输入回指导气泡。
+- 等待审批/问卷时，除 `/esc` 外的命令/skill 无效，不执行，也不当普通消息（例外：`/set-window-here` 由 backend 处理，模态期间同样有效）；问卷等待时还接受选项序号和 `/reply <自定义回答>`，其它输入回指导气泡。
 - 无参数命令（`/help`、`/skills`、`/sessions`、`/status`、`/esc`、`/compact`）忽略多余参数；
-  带参数命令按各自规则解析。
+  带参数命令按各自规则解析。`/set-window-here` 例外：带参数/多余文字时**不是**命令，
+  按普通输入处理（不忽略参数）。
 - `/reply` 不是核心命令：只在问卷等待时作为自定义回答语法；问卷之外，审批等待时按无效审批答案处理，其它场景按普通斜杠输入处理（先核心命令再 skill）。
 
 ## 2. running gate
@@ -61,10 +64,11 @@
 | `/show-*` | 允许 | 影响之后渲染的内容 |
 | `/show-compact` | 允许 | 控制压缩摘要块 K_summary 是否显示；窗口级 |
 | `/show-subagent-result` | 允许 | 控制子 agent 结论通知；窗口级 |
+| `/set-window-here` | 允许 | backend 命令，不进 core；固定/切换输出窗口，模态期间同样有效 |
 | 未注册 `/xxx` | 先找核心命令/skill；都未命中按普通消息 | 不报“未知命令” |
 
 - 核心命令优先于插话；可调用 skill 按普通输入走插话/followup，不按核心命令执行。核心命令被拒绝时回错误，不退化成插话。
-- 等待审批/问卷时，上表命令不适用：审批只接受 `允许`/`拒绝` 和 `/esc`；问卷只接受选项序号、`/reply <自定义回答>` 和 `/esc`。
+- 等待审批/问卷时，上表命令不适用：审批只接受 `允许`/`拒绝` 和 `/esc`；问卷只接受选项序号、`/reply <自定义回答>` 和 `/esc`（例外：`/set-window-here` 由 backend 处理，模态期间同样有效，见 §3）。
 - idle 手动压缩进行中：`/new`、`/resume`、`/goal`、`/compact`、`/preset` 都拒绝，回 `压缩进行中，先 /esc 取消压缩。`；不取消压缩、不等待 `compaction/end`。`/esc` 取消压缩后该 gate 立即清除，不等 end；迟到的 end 忽略。
 - `/resume` 目标=当前会话时不中断、不 reset；上表的“先中断旧 turn”只适用于实际切换。校验失败保留当前会话；实际切换时先 abort、释放旧会话，再加载目标；加载失败不回退旧会话。
 
@@ -95,12 +99,13 @@
 /output-interval <秒> — 设置输出聚合间隔
 /show-tools <正则> <行数> — 工具调用过滤/命令行行数
 /show-tools-result <正则> <行数> — 工具结果过滤/行数
-/show-thinking [on/off] <行数> — 思考显示/行数
+/show-thinking [on/off] [行数] — 思考显示/行数
 /show-compact [on/off] — 压缩摘要块显示
 /show-subagent-result [on/off] — 子 agent 结论显示
 ```
 
 - 帮助内容按实时命令发送，不带 footer；不做额外装饰。
+- `/set-window-here` 是 backend 命令，不在 `/help` 输出中。
 
 ### `/skills`
 
@@ -251,7 +256,7 @@ ctx: 13k/64k (20%)
 - 成功回 `输出间隔：<秒>s`。
 - `0` 立即发送；`>0` 按间隔合并。
 - 即使秒数与当前值相同，也按本次设置重新处理 FIFO；FIFO 非空且生效 >0 时重新计时。
-- 修改配置**不清除**临时零间隔；只影响当前窗口，不持久化。临时零间隔、目标 A 与 FIFO 处理见 [完整块与输出顺序](output-flow.md) 3.2。
+- 修改配置**不清除**临时零间隔；设置作用于当前窗口，并持久化到 `~/.dsh-imi/window.json`，启动时恢复。临时零间隔、目标 A 与 FIFO 处理见 [完整块与输出顺序](output-flow.md) 3.2。
 
 ### `/show-tools`、`/show-tools-result`、`/show-thinking`
 
@@ -260,19 +265,20 @@ ctx: 13k/64k (20%)
   - 无参数：显示当前设置，例如 `工具调用过滤：/.*/，命令行最多 1 行。`
   - 成功回 `工具调用过滤：/<正则>/，命令行最多 <n> 行。`
 - `/show-tools-result <正则> <行数>`：结果过滤/行数；只在对应调用可见时生效（见 [工具与渲染](tools-and-rendering.md)）。
-  - 默认 `.*`、20 行；正则/行数缺失或非法时回 `用法：/show-tools-result <正则> <行数>`。
-  - 无参数：显示当前设置，例如 `工具结果过滤：/.*/，最多 20 行。`
+  - 默认 `.*`、3 行；正则/行数缺失或非法时回 `用法：/show-tools-result <正则> <行数>`。
+  - 无参数：显示当前设置，例如 `工具结果过滤：/.*/，最多 3 行。`
   - 成功回 `工具结果过滤：/<正则>/，最多 <n> 行。`
-- `/show-thinking [on/off] <行数>`：
-  - 默认 `on`、20 行。
-  - 无参数：显示当前状态，例如 `思考：on，最多 20 行。`
-  - 带参数必须是 `<on|off> <n>`；成功回 `思考：<on|off>，最多 <n> 行。`
-  - 参数不完整时回 `用法：/show-thinking <on|off> <行数>`，保持旧设置。
+- `/show-thinking [on/off] [行数]`：
+  - 默认 `on`、3 行。
+  - 无参数：显示当前状态，例如 `思考：on，最多 3 行。`
+  - `on`/`off` 后的行数可省略；省略时行数设为 3。带行数时必须是整数且 `>= -1`。
+  - 成功回 `思考：<on|off>，最多 <n> 行。`
+  - 参数不是 `on`/`off`、或行数非法时回 `用法：/show-thinking <on|off> [行数]`，保持旧设置。
 - 行数 `-1` = 不限制；`0` = 只显示头部，不显示内容；其它值必须是整数且 `>= -1`，否则回用法错误并保持旧设置。
 - 正则按 JS 正则语法，区分大小写；语法是“最后一个空格前是正则，最后一段是整数”。
   没有整数或正则非法时回对应命令的用法（如 `用法：/show-tools <正则> <行数>`），
   保持旧设置。
-- 只影响之后渲染的内容，不重写已发送气泡；不持久化。
+- 只影响之后渲染的内容，不重写已发送气泡；设置持久化到 `~/.dsh-imi/window.json`，启动时恢复。
 - 问卷提示和 `ask_user_question` 的调用/结果不使用 `/show-tools`/`/show-tools-result`；问卷走专用格式和指导气泡，见 [工具与渲染](tools-and-rendering.md) §11。
 - 详见 [工具与渲染](tools-and-rendering.md)。
 
@@ -285,7 +291,7 @@ ctx: 13k/64k (20%)
 - 压缩块的 FIFO/footer/临时零间隔见 [完整块与输出顺序](output-flow.md) 3.2.2.5。
 - 参数不是 `on`/`off` 时回 `用法：/show-compact <on|off>`，保持旧设置。
 - 不改变 `/compact` 本身的 `上下文已压缩。` 回执。
-- 只影响当前窗口，不持久化。
+- 只影响当前窗口；设置持久化到 `~/.dsh-imi/window.json`，启动时恢复。
 
 ### `/show-subagent-result [on/off]`
 
@@ -296,7 +302,17 @@ ctx: 13k/64k (20%)
 - 参数不是 `on`/`off` 时回 `用法：/show-subagent-result <on|off>`，保持旧设置。
 - 主 agent 向子 agent 发送消息、子 agent 工具调用属于 tool/call，不受本开关影响；
   子 agent 工具的 result 仍按工具规则显示。
-- 只影响当前窗口，不持久化。
+- 只影响当前窗口；设置持久化到 `~/.dsh-imi/window.json`，启动时恢复。
+
+### `/set-window-here`
+
+- 唯一由 backend 处理的命令，core 不感知：`/help` 不列出，`/` 补全由 backend 自行附加。
+- 任何状态可用（agent 运行中、空闲、等待审批/问卷时都有效），优先级高于审批/问卷模态。
+- 在哪个聊天发送，窗口就固定到哪里；固定后回实时气泡 `[窗口] 已固定在此处。`（不带 footer）。
+- 识别规则：剔除 `@bot` 后整条消息去首尾空白后恰好是 `/set-window-here`；引用回复以正文识别；带参数/多余文字不算命令，按普通输入处理。
+- 未固定时第一条有效消息自动固定窗口（无需本命令，无回执）；固定后其它聊天的消息被静默忽略。
+- 固定不持久化：重启后回未固定状态；回执发送失败不影响固定结果。
+- 详细规则（聊天级粒度、重启自愈、安全提醒）见 [消息与输入](messages-and-output.md) §1。
 
 ## 4. profile 与 backend 选择
 
@@ -307,7 +323,7 @@ dsh plugin --profile <profile-name> add <dsh-imi源码目录>
 - 每次创建的是完整、内容相同的 profile。
 - 之后只在各自 `cordis.patch.yml` 里写 `backend: <短名>` 和后端配置。
 - `backend` 是短名，不是包名；决定实例化哪个 backend。内置短名：
-  `fake-tui`、`qq`、`wechat`、`telegram`、`feishu`；具体配置见各自
+  `fake-tui`、`qq`、`wechat`、`telegram`、`feishu`、`wecom`、`dingtalk`、`discord`、`slack`、`whatsapp`；具体配置见各自
   `backends/<短名>/docs/README.md`。
 - backend 专用配置和通用配置在同一个 `config` 下扁平排列。
 - 同一 profile 可以用环境变量跑多个 bot 进程；不同 backend 用不同 profile。
@@ -357,15 +373,15 @@ dsh plugin --profile <profile-name> add <dsh-imi源码目录>
 | `textResultsLineWidth` | `10000` | A/E 思考与正文单行最大字符数；正整数 >= 1 |
 | `separator` | `〰︎〰︎ .｡oO ( 🐳 ) 〰︎〰︎` | 仅 plain 的段/块分隔行；单行字符串，允许空串（等价空行），不允许换行 |
 | `markdown` | `false` | 是否启用 markdown 渲染；只影响 render 文本和拼接，不改变块/FIFO/footer 生成 |
-| `outputIntervalSec` | `0` | 配置值；0 立即，>0 聚合；临时零间隔期间按 0 生效；必须 >= 0 且 <= 86400（24H） |
+| `outputIntervalSec` | `0` | 配置值；启动时若 `window.json` 有有效值则以其为准；0 立即，>0 聚合；临时零间隔期间按 0 生效；必须 >= 0 且 <= 86400（24H） |
 
 - 未知键忽略；不打印警告。旧键 `toolArgMaxChars` 已删除，不再保留 alias；它作为未知键被忽略，宽度回退到 `argsLineWidth` 默认值。
 - 数值越界/类型错误时插件加载失败，错误信息带键名。
 - 三个宽度只限制单行长度，不改变行数；行数仍由 `/show-tools` 的 `maxArgLines`、`/show-tools-result` 的 `maxResultLines` 控制。
 - `textResultsLineWidth` 只覆盖 A/E 的思考与正文；N 异步通知、K 压缩摘要不截断。
 - backend 只读自己关心的键；core 忽略不认识的键。
-- `/output-interval`、`/show-*` 只影响当前窗口，不持久化。
-- 共享偏好只持久化 model/effort/permission/preset，不持久化 cwd、output-interval、show 配置。
+- `/output-interval`、`/show-*` 属于窗口属性：修改后立即写入 `~/.dsh-imi/window.json`，启动时恢复；`/new`、`/resume` 不重新读取。
+- 共享偏好持久化 model/effort/permission/preset；窗口属性持久化 output-interval/show-*；cwd 不持久化。
 
 ## 6. 共享偏好
 
@@ -374,12 +390,15 @@ dsh plugin --profile <profile-name> add <dsh-imi源码目录>
 ~/.dsh-imi/effort.json       { reasoningEffort }
 ~/.dsh-imi/permission.json   { permissionPreset }
 ~/.dsh-imi/agent-preset.json { preset }
+~/.dsh-imi/window.json       { outputIntervalSec, showTools, showToolsResult,
+                               showThinking, showCompact, showSubagentResult }
 ```
 
-- 用户级共享；多个 bot 进程只共享“下一次新会话的默认值”，不覆盖另一个进程的活动会话。
-- 优先级：共享偏好 > profile 配置 > DSH 默认。
+- model/effort/permission/preset 用户级共享，只共享“下一次新会话的默认值”，不覆盖另一个进程的活动会话。
+- 优先级：model/effort/permission/preset 为共享偏好 > profile 配置 > DSH 默认；窗口属性为 `window.json` > profile 配置/默认值。
 - `/model`、`/effort`、`/permission` 写偏好 + 窗口；有活动会话时按 running gate 应用。
-- `/new` 重新读偏好；`/resume` 会话覆盖显示但不回写偏好。
+- `/new` 重新读共享偏好；`/resume` 会话覆盖显示但不回写偏好；两者都不重读 `window.json`。
+- `window.json` 是窗口属性，不是“下一次新会话默认值”：启动时读取并应用到当前窗口，命令修改立即写回；缺失/损坏字段逐项回退到 profile 配置或默认值。多个 bot 进程共享同一文件，运行中不跨进程同步，last-write-wins。
 - cwd 不落偏好。
 - 偏好文件不写密码、session id、cwd；preset 偏好的规则见 [Agent presets](agent-presets.md)。
 - 偏好文件原子写入；损坏/缺字段时回退，不阻塞启动。

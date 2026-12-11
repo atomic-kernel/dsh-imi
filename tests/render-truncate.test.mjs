@@ -8,7 +8,7 @@ import {
   truncateResult,
   truncateText,
   truncateTextLines,
-} from '../src/output/truncate.mjs';
+} from '../dist/output/truncate.js';
 
 test('R1 truncateLines keeps N lines and appends a standalone ellipsis', () => {
   assert.equal(truncateLines('a\nb\nc', 2), 'a\nb\n...');

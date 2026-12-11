@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHarness, settle } from './output-helpers.mjs'
-import { BLOCKED_TEXT, ERROR_TEXT, IDLE_TEXT } from '../src/output/texts.mjs'
+import { BLOCKED_TEXT, ERROR_TEXT, IDLE_TEXT } from '../dist/output/texts.js'
 
 test('step/start drains open A and flushes with running footer after boundary', async () => {
   const h = createHarness({ toolSettleDelayMs: 10_000, render: block => block.text ?? String(block.kind) })

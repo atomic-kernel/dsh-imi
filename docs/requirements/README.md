@@ -12,7 +12,7 @@
 - [Agent presets 与 `/preset`](agent-presets.md)：preset 名册、`/preset`、会话锁定、持久化、preset-patch 配置兼容。
 - [输入、插话与 `/esc`](input-turn-control.md)：一气泡一输入、命令/skill/插话/followup 分流、插话成功气泡、`/esc`。
 - [审批与问卷](interactions.md)：模态、序号/`/reply` 自定义答案、多页、`/esc`；本版不设超时。
-- [消息与输入](messages-and-output.md)：过滤、`@`、引用拼装、附件、回答引用。
+- [消息与输入](messages-and-output.md)：过滤、`@`、引用拼装、附件、回答引用、窗口固定与 `/set-window-here`。
 - [完整块与输出顺序](output-flow.md)：正文/工具/尝试/异步通知/压缩开始与摘要块的生成、FIFO/flush、临时零间隔（含压缩）与目标 A、实时旁路、N 白名单的边界。
 - [状态显示与转变时序](status-flow.md)：计数规则、idle 标记、running→idle / idle→running、未结算用户消息/可见 N/自动唤醒标记证据、D/N/自动标记顺序一致性。
 - [状态与底栏](status-footer.md)：footer、tps/ttft/ctx、idle 提示、N 与压缩块指标。
@@ -37,6 +37,7 @@
 - **一次 `/esc` = 按一次 Esc 键**：交互面板 > 中断 turn > 取消 idle 手动压缩 > 无动作，分层处理。
 - 用户可见行为默认照 dsh-tui；无法映射到 IM 的行为先记录到需求定义记录，不自行发明。
 - 模型只看到纯文本；消息来源、聊天框、输出点由 backend 维护。
+- 窗口固定在聊天上：启动后首条有效输入固定窗口，之后仅 `/set-window-here`（唯一 backend 命令）可切换；其它聊天的输入静默忽略。见 [消息与输入](messages-and-output.md)。
 - 窗口设置和共享偏好分开：偏好只做下一次新会话的默认值。
 - agent preset 名册由 DSH 提供；`/preset` 只选择/保存，不定义 preset 内容；preset-patch 只替换 preset 内 row config。
 - 输出行为（块/flush/临时零间隔）见 [完整块与输出顺序](output-flow.md)；状态显示/idle 顺序见 [状态显示与转变时序](status-flow.md)；footer/指标见 [状态与底栏](status-footer.md)；渲染见 [工具与渲染](tools-and-rendering.md)。

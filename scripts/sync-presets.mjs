@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Regenerate src/presets/definitions.mjs from the installed DSH web-app presets.
+// Regenerate src/presets/definitions.ts from the installed DSH web-app presets.
 //
 // dsh-imi ships the official agent-preset declarations as static data so the
 // plugin needs no YAML parser at runtime. Run this script after upgrading DSH:
@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url'
 
 const PRESET_IDS = ['standard', 'ptc', 'minimal', 'cordis']
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const OUTPUT = join(ROOT, 'src', 'presets', 'definitions.mjs')
+const OUTPUT = join(ROOT, 'src', 'presets', 'definitions.ts')
 
 function dshInstallDir() {
   if (process.env.DSH_INSTALL_DIR) return process.env.DSH_INSTALL_DIR

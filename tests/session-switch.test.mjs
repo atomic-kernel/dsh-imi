@@ -3,9 +3,10 @@ import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { createMachine } from '../src/output/machine.mjs'
-import { DISCARD_TEXT } from '../src/output/texts.mjs'
-import { createSessionController } from '../src/session/index.mjs'
+import { createMachine } from '../dist/output/machine.js'
+import { DISCARD_TEXT } from '../dist/output/texts.js'
+import { createSessionController } from '../dist/session/index.js'
+import { createMachineEventPump } from './helpers/machine-event-pump.mjs'
 import { makeAgent, makeCtx, makeHandle, tempDir } from './session-helpers.mjs'
 
 async function settle(rounds = 40) {
@@ -13,11 +14,15 @@ async function settle(rounds = 40) {
 }
 
 function makeMachine(sent) {
-  return createMachine({
+  // M3：事件经同步泵消费（真实运行时归事件循环）；M4：controller 的 marker
+  // 也走同一泵（pushEvent）。
+  const pump = createMachineEventPump()
+  const machine = createMachine({
     logger: { warn: () => {} },
     config: { toolSettleDelayMs: 0, outputIntervalSec: 0 },
     prefsSnapshot: () => ({}),
     send: async (text) => { sent.push(text); return true },
+    pushEvent: pump.push,
     render: () => '',
     footer: () => '',
     stream: {
@@ -37,6 +42,8 @@ function makeMachine(sent) {
       clearTimeout: handle => clearTimeout(handle),
     },
   })
+  pump.attach(machine)
+  return { machine, pump }
 }
 
 test('reset-first prepareNew emits exactly one DISCARD via real output machine', async (t) => {
@@ -47,7 +54,7 @@ test('reset-first prepareNew emits exactly one DISCARD via real output machine',
   mkdirSync(target)
 
   const sent = []
-  const machine = makeMachine(sent)
+  const { machine, pump } = makeMachine(sent)
   const agent = makeAgent({ id: 's1', cwd: startCwd }).agent
   const handle = makeHandle(agent)
   const ctx = makeCtx()
@@ -56,6 +63,7 @@ test('reset-first prepareNew emits exactly one DISCARD via real output machine',
     ctx,
     config: {},
     output: machine,
+    pushEvent: pump.push,
     dirs: { prefsDir: join(dir, 'prefs'), startCwd },
     now: () => 1000,
   })
@@ -81,7 +89,7 @@ test('reset-first resume emits exactly one DISCARD and attaches the target', asy
   mkdirSync(targetCwd)
 
   const sent = []
-  const machine = makeMachine(sent)
+  const { machine, pump } = makeMachine(sent)
   const oldAgent = makeAgent({ id: 'old', cwd: startCwd }).agent
   const oldHandle = makeHandle(oldAgent)
   const newAgent = makeAgent({ id: 'new', cwd: targetCwd, status: 'idle' }).agent
@@ -93,6 +101,7 @@ test('reset-first resume emits exactly one DISCARD and attaches the target', asy
     ctx,
     config: {},
     output: machine,
+    pushEvent: pump.push,
     dirs: { prefsDir: join(dir, 'prefs'), startCwd },
     now: () => 1000,
   })

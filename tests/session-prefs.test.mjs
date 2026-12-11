@@ -5,7 +5,7 @@ import { join } from 'node:path'
 
 import {
   PREF_FILE, PrefsStore, parseEffort, parseModel, parsePermission, resolveSettings,
-} from '../src/window/prefs.mjs'
+} from '../dist/window/prefs.js'
 import { tempDir } from './session-helpers.mjs'
 
 test('parseModel requires a complete non-empty pair', () => {

@@ -9,7 +9,8 @@
 
 > **DSH 在终端里很强。但你不总在终端前。**
 >
-> 用 QQ、微信或任意 IM，完整操作跑在自己机器上的 DeepSeek Harness：
+> 用 QQ、微信、企业微信、钉钉、Discord、Slack、Telegram 或 WhatsApp，
+> 完整操作跑在自己机器上的 DeepSeek Harness：
 > 对话、工具、审批、问卷、会话、模型、preset 都在聊天窗口里完成。
 > 不需要公网 IP，不需要浏览器，也不是另一个 agent runtime。
 
@@ -48,7 +49,7 @@ DSH-IM 生态里已经有不少优秀项目。它们大多走“Web / Desktop �
 
 ### 我们的取舍
 
-- **不追求渠道数量**：当前只做 QQ、微信、Telegram、飞书和 fake-tui；要 10–25+ 渠道，选上面的多平台项目。
+- **不追求渠道数量**：当前做 QQ、微信、Telegram、飞书、企业微信、钉钉、Discord、Slack、WhatsApp 和 fake-tui；要 10–25+ 渠道，选上面的多平台项目。
 - **不追求多账号 / 多会话**：一个进程一个 bot、一个窗口一个会话；要多人隔离、群聊伙伴、客服，选多会话 / 多账号项目。
 - **不追求富媒体**：只处理文本；要图片、文件、语音、流式卡片，选对应项目。
 - **追求的是**：CLI / headless 部署、dsh-tui 行为对齐、完整块 / FIFO / footer 的文本输出、极简 backend 合同、可复现验收。
@@ -59,7 +60,7 @@ DSH-IM 生态里已经有不少优秀项目。它们大多走“Web / Desktop �
 - **dsh-tui 行为对齐**：命令、preset、preset-patch 同形；输出和状态语义按 dsh-tui 建模。
 - **单窗口模型**：一个 bot、一个窗口、最多一个会话，边界清晰。
 - **文本输出工程**：完整块、FIFO、临时零间隔、footer，适合手机阅读。
-- **可替换 backend**：四个函数接一个平台；QQ / 微信 / Telegram / 飞书 / fake-tui 之外可以自己接。
+- **可替换 backend**：三个导出函数加一个注入回调接一个平台；QQ / 微信 / Telegram / 飞书 / 企业微信 / 钉钉 / Discord / Slack / WhatsApp / fake-tui 之外可以自己接。
 
 ## 从 dsh-tui 迁移：几乎无缝
 
@@ -123,7 +124,7 @@ dsh-imi、DSH Web、DSH Desktop 都是 DSH 的前端；模型、工具、会话�
 
 - 没有富卡片、文件上传、侧边面板；输出是纯文本 / markdown。
 - 一个窗口只维护一个会话；没有后台会话面板。
-- 输出点可能串：并发 / 异步场景下，结果会发到最后一个有效输入点。
+- 窗口固定在某个聊天（首条有效消息自动固定，`/set-window-here` 可切换）；其它聊天的输入被忽略。
 
 ## 谁需要它
 
@@ -134,7 +135,7 @@ dsh-imi、DSH Web、DSH Desktop 都是 DSH 的前端；模型、工具、会话�
 | 只能用 QQ / 微信等 IM，或远程办公软件操作 DSH | 聊天窗口就是入口；不需要 SSH、公网 IP、浏览器 |
 | 需要 DSH 的完整能力 | 不是问答玩具；bash、文件读写、job、goal、subagent、skills、审批、问卷都在 |
 | 已经在用 dsh-tui / Web / Desktop | 命令、会话、preset 习惯可迁移 |
-| 想把 DSH 接到自己的 IM | backend 合同只有四个函数；换平台只换 backend |
+| 想把 DSH 接到自己的 IM | backend 合同只有三个导出函数加一个注入回调；换平台只换 backend |
 | 需要“干活”而不是“陪聊” | 目标是完成真实任务，不是角色扮演 / 客服 |
 
 典型场景：
@@ -151,7 +152,7 @@ dsh-imi 不是通用的 IM 聊天机器人平台。下面这些需求，它不�
 | 你的目标是… | 为什么 dsh-imi 不合适 |
 |---|---|
 | 群聊伙伴 / 角色扮演 bot | 单窗口单会话，不做多人隔离和长期群人格 |
-| 客服 / 多用户机器人 | 没有多租户、按用户路由、工单 / 知识库；输出点可能串 |
+| 客服 / 多用户机器人 | 没有多租户、按用户路由、工单 / 知识库；窗口固定在单一聊天 |
 | 图片 / 附件 / 富文本 / 线程为主的交互 | 当前只处理文本 |
 | 多账号 / 多会话并行 | 一个进程一个 bot、一个窗口一个会话 |
 | 只需要普通问答 | 直接用普通聊天机器人更简单；dsh-imi 的价值在完整 DSH 能力 |
@@ -169,6 +170,7 @@ dsh-imi 不是通用的 IM 聊天机器人平台。下面这些需求，它不�
 | 回到之前的会话 | `/sessions` 查看，`/resume <序号>` 恢复 |
 | 查看当前状态 | `/status`，或看每条输出的 footer |
 | 中断当前回合 | `/esc` |
+| 固定输出窗口 | 在目标聊天发 `/set-window-here`（启动后首条有效消息自动固定） |
 
 ## 聊天里的样子
 
@@ -196,7 +198,7 @@ bot [bash] (npm test)
 
 - Node.js >= 22
 - 已安装 DeepSeek Harness，`dsh` 在 `PATH` 中
-- 一个可用的 IM backend：QQ / 微信 / Telegram / 飞书凭据，或本地 fake-tui
+- 一个可用的 IM backend：QQ / 微信 / Telegram / 飞书 / 企业微信 / 钉钉 / Discord / Slack / WhatsApp 凭据，或本地 fake-tui
 
 ### 安装
 
@@ -214,7 +216,7 @@ npm 方式不需要 clone、`npm install` 或 `setup-profile`；装完后直接�
 ```sh
 git clone https://github.com/atomic-kernel/dsh-imi.git
 cd dsh-imi
-# 源码方式：QQ/微信/飞书 backend 有运行时依赖，先在仓库根安装
+# 源码方式：QQ/微信/飞书/企业微信/钉钉 backend 有运行时依赖，先在仓库根安装
 npm install
 
 # 创建 profile，并写入完整配置（默认 fake-tui）
@@ -228,10 +230,13 @@ node scripts/setup-profile.mjs imi --dry-run
 `~/.dsh/profiles/imi/cordis.patch.yml`；设置了 `DSH_HOME` 时使用
 `$DSH_HOME/profiles/imi/`。
 
+WhatsApp backend 的 Baileys 依赖不随 npm/源码安装默认拉取；使用前按
+[WhatsApp 文档](backends/whatsapp/docs/README.md) 手动安装并确认 GPL/native 风险。
+
 ### 选择 backend 并启动
 
 编辑 profile 的 `cordis.patch.yml`，把 `backend` 改成
-`qq` / `wechat` / `telegram` / `feishu` / `fake-tui`，
+`qq` / `wechat` / `telegram` / `feishu` / `wecom` / `dingtalk` / `discord` / `slack` / `whatsapp` / `fake-tui`，
 按对应 backend 文档替换 backend 专用键并填入凭据，然后：
 
 ```sh
@@ -264,7 +269,7 @@ dsh --profile imi
 ```
 
 fake-tui 用于本地联调，需要先启动 fake chat server，并设置 `usernameEnv` / `passwordEnv`
-指向的环境变量；QQ / 微信 / Telegram / 飞书按各自文档设置平台凭据。各 backend 的配置、
+指向的环境变量；QQ / 微信 / Telegram / 飞书 / 企业微信 / 钉钉 / Discord / Slack / WhatsApp 按各自文档设置凭据。各 backend 的配置、
 登录和限制见下方文档。
 
 ## Backends
@@ -276,15 +281,25 @@ fake-tui 用于本地联调，需要先启动 fake chat server，并设置 `user
 | `wechat` | 微信个人号 iLink | 私聊，文本 | 已实现；真机联调进行中 |
 | `telegram` | Telegram Bot API 长轮询 | 私聊 / 群聊，文本 + 引用 + forum topic | 已实现；真机联调进行中 |
 | `feishu` | 飞书企业自建应用长连接 | 私聊 / 群聊，文本 + 引用 + 话题 | 已实现；真机联调进行中 |
+| `wecom` | 企业微信智能机器人官方 WebSocket | 私聊 / 群聊 @，文本 + 引用 | 已实现；真机联调进行中 |
+| `dingtalk` | 钉钉 Stream Mode 长连接 | 私聊 / 群聊 @，文本 + 引用 | 已实现；真机联调进行中 |
+| `discord` | Discord Gateway v10 + REST v10 | 私聊 / 服务器频道 @，文本 + 引用 | 已实现；真机联调进行中 |
+| `slack` | Slack Socket Mode + Web API | 私聊 / 频道 @，文本 + thread 输出点 | 已实现；真机联调进行中 |
+| `whatsapp` | WhatsApp Web（Baileys QR） | 自聊 / 私聊 / 群 @，文本 + 引用 | 已实现；需手动装 Baileys；真机联调进行中 |
 
 - 全部 backend 首版都只处理文本；暂不支持图片、附件、语音、富文本和交互卡片。
 - Telegram forum topic 与飞书话题只作为**输出点路由**，不拆会话、不提供线程面板。
-- QQ / 微信 / Telegram / 飞书都有平台额度或频率限制，多工具回合建议先用
+- 企业微信 / 钉钉 / Discord / Slack / WhatsApp 首版不实现卡片、按钮、流式编辑、
+  Thread 创建、媒体、已读/typing；仅企业微信和钉钉分别依赖官方 SDK。
+- QQ / 微信 / Telegram / 飞书 / 企业微信 / 钉钉 / Discord / Slack / WhatsApp 都有平台额度或频率限制，多工具回合建议先用
   `/show-tools` 降低气泡数，或用 `/output-interval` 聚合输出。
-- 新增平台只需要实现一个 backend：连接、过滤、引用、输出点、分段和发送。
+- 新增平台只需要实现一个 backend：连接、过滤、引用、输出点与窗口固定、分段和发送。
 - 配置、登录和限制见各自文档：[fake-tui](backends/fake-tui/docs/README.md)、
   [QQ](backends/qq/docs/README.md)、[WeChat](backends/wechat/docs/README.md)、
-  [Telegram](backends/telegram/docs/README.md)、[Feishu](backends/feishu/docs/README.md)。
+  [Telegram](backends/telegram/docs/README.md)、[Feishu](backends/feishu/docs/README.md)、
+  [企业微信](backends/wecom/docs/README.md)、[钉钉](backends/dingtalk/docs/README.md)、
+  [Discord](backends/discord/docs/README.md)、[Slack](backends/slack/docs/README.md)、
+  [WhatsApp](backends/whatsapp/docs/README.md)。
 
 ## 它是怎么工作的
 
@@ -297,8 +312,8 @@ IM 客户端 ◄──► IM 平台 / 网关
 │                                                  │
 │  ┌─────────────────┐   文本   ┌───────────────┐  │
 │  │ dsh-imi 核心    │◄────────►│ backend       │  │
-│  │ 窗口/命令/审批  │  端口    │ 连接/过滤/发送│  │
-│  │ 输出/会话       │          │ 分段/引用     │  │
+│  │ 窗口/命令/审批  │  回调    │ 连接/过滤/发送│  │
+│  │ 输出/会话       │  注入    │ 分段/引用     │  │
 │  └────────┬────────┘          └───────────────┘  │
 │           │ DSH Host API（进程内）                │
 │  ┌────────┴───────────────────────────────────┐   │
@@ -307,26 +322,27 @@ IM 客户端 ◄──► IM 平台 / 网关
 └──────────────────────────────────────────────────┘
 ```
 
-前后端只通过文本和四个函数互相调用：
+前后端只通过文本和三个导出函数 + 一个注入回调互相调用（依赖方向单向：core → backend）：
 
 ```js
-// backend -> core：一条有效用户气泡
-imi_core_input(text)
+// backend -> core：一条有效用户气泡（core 在 start 时注入的回调）
+input(text)
 
 // core -> backend：生命周期与发送
-imi_backend_start(config, { logger })
-imi_backend_send(text)
+imi_backend_start(config, { logger, input })
+imi_backend_send(text)   // 串行：core 保证上一次 settle 后才发起下一次
 imi_backend_stop()
 ```
 
-- **只有文本过界**：core 不知道平台 message id、群 / 私聊、输出点；backend 不知道 DSH 会话和命令语义。
-- **一次用户气泡 = 一次 `imi_core_input()` = 一次 dsh-tui 输入框 Enter**，不拆不并。
+- **只有文本过界**：core 不知道平台 message id、群 / 私聊、输出点；backend 不知道 DSH 会话和命令语义（唯一例外：`/set-window-here`）。
+- **一次用户气泡 = 一次 `input()` 回调 = 一次 dsh-tui 输入框 Enter**，不拆不并。
 - **一次 `send` = 一条逻辑消息**：backend 按平台限制分段、保序、有限时间返回。
+- **窗口固定**：backend 在首条有效输入或 `/set-window-here` 时固定输出点；固定后其它聊天的输入在 backend 被静默过滤，core 无感知。
 - 完整合同见 [backend 合同](docs/design/backend-contract.md)。
 
 ### 工程特色
 
-- **文本协议**：四个函数接一个平台；没有 RPC、没有平台对象泄漏。
+- **文本协议**：三个导出函数加一个注入回调接一个平台；没有 RPC、没有平台对象泄漏。
 - **可复现验收**：fake-tui（本地聊天）+ fake-gateway（模拟模型网关）+ L3 真实链路。
 - **文档先行**：`requirements / design / research` 三层；行为改动先改需求文档。
 - **为 IM 设计输出**：完整块、FIFO、临时零间隔、footer 指标，避免工具输出刷屏。
@@ -351,13 +367,15 @@ imi_backend_stop()
 /output-interval <秒>
 /show-tools <正则> <参数行数>
 /show-tools-result <正则> <结果行数>
-/show-thinking [on/off] <行数>
+/show-thinking [on/off] [行数]
 /show-compact [on/off]
 /show-subagent-result [on/off]
+/set-window-here
 ```
 
 - `/esc` 替代 `/stop`、`/cancel`；一次 `/esc` = 按一次 Esc 键，分层处理：
   审批 > 问卷 > 中断 turn > 取消 idle 手动压缩 > 无动作。
+- `/set-window-here` 是唯一由 backend 处理的命令（core 不感知，`/help` 不列）：把窗口固定到当前聊天；启动后首条有效消息也会自动固定，固定后其它聊天的输入被静默忽略。
 - `/reply` 不是命令；只在问卷等待时作为自定义回答语法。
 - 未注册的 `/xxx` 不报错：running 时作为插话，空闲时作为 followup 进入模型。
 - running gate、参数、回复和失败文案见 [命令与配置](docs/requirements/commands-and-config.md)。
@@ -368,7 +386,7 @@ imi_backend_stop()
 
 | 键 | 默认 | 说明 |
 |---|---|---|
-| `backend` | 必填 | backend 短名：`fake-tui` / `qq` / `wechat` / `telegram` / `feishu` |
+| `backend` | 必填 | backend 短名：`fake-tui` / `qq` / `wechat` / `telegram` / `feishu` / `wecom` / `dingtalk` / `discord` / `slack` / `whatsapp` |
 | `provider` / `model` | DSH 默认 | 偏好缺失时的默认路由 |
 | `reasoningEffort` | `max` | 偏好缺失时的默认推理强度 |
 | `permissionPreset` | DSH 默认 | 偏好缺失时的默认权限 |
@@ -376,7 +394,7 @@ imi_backend_stop()
 | `markdown` | `false` | 输出使用 markdown 模式 |
 | `separator` | `〰︎〰︎ .｡oO ( 🐳 ) 〰︎〰︎` | plain 模式的段 / 块分隔行 |
 | `toolSettleDelayMs` | `500` | 工具调用合并窗口 |
-| `outputIntervalSec` | `0` | 输出聚合间隔；0 = 立即发送 |
+| `outputIntervalSec` | `0` | 输出聚合间隔；0 = 立即发送；`window.json` 有有效值时优先 |
 | `argsLineWidth` / `toolResultsLineWidth` / `textResultsLineWidth` | `150` / `500` / `10000` | 单行最大字符数 |
 
 偏好文件位于 `~/.dsh-imi/`：
@@ -386,9 +404,12 @@ model.json           { provider, model }
 effort.json          { reasoningEffort }
 permission.json      { permissionPreset }
 agent-preset.json    { preset }
+window.json          { outputIntervalSec, showTools, showToolsResult,
+                       showThinking, showCompact, showSubagentResult }
 ```
 
-用户级共享，只保存“下一次新会话的默认值”，不会覆盖另一个 bot 进程的活动会话。
+model/effort/permission/preset 用户级共享，只保存“下一次新会话的默认值”，不会覆盖另一个 bot 进程的活动会话。
+`window.json` 保存 `/output-interval` 与 `/show-*` 的窗口属性，启动时恢复；`last-used.json` 是 `/sessions` 的最近使用索引。
 完整配置键与默认值见 [命令与配置 §5](docs/requirements/commands-and-config.md#5-配置键与默认值)。
 
 ## 项目状态
@@ -396,24 +417,26 @@ agent-preset.json    { preset }
 dsh-imi 处于 **early preview**：核心行为、配置和文档都可能调整。
 
 - npm：[`@deepseek-harness-imi/dsh-imi@0.1.0`](https://www.npmjs.com/package/@deepseek-harness-imi/dsh-imi) 已发布。
+- 本仓库新增的企业微信、钉钉、Discord、Slack、WhatsApp backend 尚未随 npm 版本发布；当前从源码安装使用。
 - 核心模块（窗口 / 会话、输入、交互、输出流控、agent preset）已完成。
 - 测试分层：核心单测、需求验收（L1/L2）、backend 单测、fake-gateway；L3 真实链路已通过（默认 opt-in，不阻塞普通测试）。
-- QQ / 微信 / Telegram / 飞书 backend 已实现；真实账号联调（扫码 / token / 应用权限 / 长连接、被动回复、平台额度、`context_token`）仍在进行。
+- QQ / 微信 / Telegram / 飞书 / 企业微信 / 钉钉 / Discord / Slack / WhatsApp backend 已实现；真实账号联调（扫码 / token / 应用权限 / 长连接、被动回复、平台额度、`context_token`）仍在进行。WhatsApp 的 Baileys 依赖需按文档手动安装。
 - 生产环境使用前请设置 `allowedUsers` 白名单，并先小范围验证。
 
 ## 限制
 
 - 一个进程只跑一个 backend / 一个 bot / 一个窗口 / 最多一个会话；多 bot 用多个进程。
 - 插件随 dsh 同一次启动加载（profile 方式）；不支持向已经运行的 dsh 热加载。
-- 审批 / 问卷是模态：等待时普通消息、命令和插话暂停，只接受合法答案和 `/esc`。
+- 审批 / 问卷是模态：等待时普通消息、命令和插话暂停，只接受合法答案和 `/esc`（例外：`/set-window-here` 由 backend 处理，模态期间可切换窗口）。
 - `/new`、`/resume` 切换会 dispose 旧会话，不保留后台会话；`/resume` 不重放历史。
 - 暂不支持图片、附件、语音、富文本和交互卡片；只处理文本。
-- 并发 / 异步场景下，输出会发到“最后一个有效输入点”，不按 turn 来源路由；可能串到后来的聊天框。
+- 窗口固定在聊天上：启动后首条有效消息自动固定；之后只有 `/set-window-here` 能切换（任何聊天都可用，受 `allowedUsers` 约束），其它聊天的输入被静默忽略。固定后输出不再串到别的聊天框；切换瞬间已在途的消息仍送达旧窗口。**`allowedUsers` 为空时任何群成员都可抢窗口，生产环境必须填白名单。**
 - 已经开始第一个 turn 的会话不能原地切换 preset，只能保存为下一次新会话默认。
 - L3 真实链路默认不跑，需要显式开启。
 - Telegram forum topic 与飞书话题只作为**输出点路由**，不拆会话、不提供线程面板。
-- QQ / 微信 / Telegram / 飞书都有平台额度或频率限制：QQ 被动回复约 C2C 4 条/60 分钟、群 5 条/5 分钟；微信约 10 条 `sendmessage`/每个 `context_token`；Telegram 群约 20 条/分钟；飞书参考约 5 条/秒/chat。多工具回合建议用 `/show-tools` 降低气泡数，或用 `/output-interval` 聚合输出。
-- Telegram / 飞书首版只发纯文本，不渲染 Markdown 富文本，也不提供审批/问卷按钮卡片；审批/问卷仍用 core 的文本模态。
+- 平台额度或频率限制：QQ 被动回复约 C2C 4 条/60 分钟、群 5 条/5 分钟；微信约 10 条 `sendmessage`/每个 `context_token`；Telegram 群约 20 条/分钟；飞书参考约 5 条/秒/chat；Discord 按 429/`Retry-After`；Slack 约 1 条/秒/频道；钉钉 `sessionWebhook` 有时效；企业微信有主动消息时效。多工具回合建议用 `/show-tools` 降低气泡数，或用 `/output-interval` 聚合输出。
+- 新 backend 首版只发纯文本，不渲染 Markdown 富文本，也不提供审批/问卷按钮卡片；审批/问卷仍用 core 的文本模态。
+- WhatsApp 使用 Baileys（非官方 WhatsApp Web 协议），有账号风控/ToS 风险；默认只响应自己的 self-chat，`open` 模式会把 agent 与审批能力开放给能私聊该账号的人。Baileys 需手动安装，且其传递依赖含 GPL/native 组件。
 
 ## 文档
 
@@ -424,11 +447,16 @@ dsh-imi 处于 **early preview**：核心行为、配置和文档都可能调整
 - [fake-tui backend](backends/fake-tui/docs/README.md)：本地 fake chat server / TUI，配置与验证。
 - [QQ backend](backends/qq/docs/README.md)：QQ 开放平台 Bot 配置、登录、额度与限制。
 - [WeChat backend](backends/wechat/docs/README.md)：微信个人号 iLink 扫码登录、私聊与限制。
-- [AGENTS.md](AGENTS.md)：当前实现进展与 TODO。
+- [AGENTS.md](AGENTS.md)：仓库协作与编码原则。
 - [fake-tui 协议](backends/fake-tui/docs/protocol.md)：fake chat server / TUI 的帧、认证、群组、消息、事件、错误码。
 - [QQ 协议](backends/qq/docs/protocol.md)、[WeChat 协议](backends/wechat/docs/protocol.md)。
 - [Telegram backend](backends/telegram/docs/README.md)：BotFather token、长轮询、群 @ / 引用 / topic；协议见 [protocol.md](backends/telegram/docs/protocol.md)，登录检查见 [login/README.md](backends/telegram/login/README.md)。
 - [Feishu backend](backends/feishu/docs/README.md)：企业自建应用、长连接、权限、引用 / 话题；协议见 [protocol.md](backends/feishu/docs/protocol.md)，凭据检查见 [login/README.md](backends/feishu/login/README.md)。
+- [企业微信 backend](backends/wecom/docs/README.md)：智能机器人 WebSocket、botId/Secret、群 @ 与引用；协议见 [protocol.md](backends/wecom/docs/protocol.md)。
+- [钉钉 backend](backends/dingtalk/docs/README.md)：企业内部应用 Stream Mode、Client ID/Secret、sessionWebhook；协议见 [protocol.md](backends/dingtalk/docs/protocol.md)。
+- [Discord backend](backends/discord/docs/README.md)：Gateway v10 + REST v10、MESSAGE_CONTENT、群 @ 与引用；协议见 [protocol.md](backends/discord/docs/protocol.md)。
+- [Slack backend](backends/slack/docs/README.md)：Socket Mode、Bot/App Token、DM / app_mention / thread；协议见 [protocol.md](backends/slack/docs/protocol.md)。
+- [WhatsApp backend](backends/whatsapp/docs/README.md)：Baileys QR 登录、self-only/allowlist/open、引用；需手动安装依赖；协议见 [protocol.md](backends/whatsapp/docs/protocol.md)。
 
 ## 参与贡献
 

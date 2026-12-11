@@ -2,16 +2,17 @@
 // functions + fake context/agent/session/backend + virtual clock.
 // Only the frozen Core API and DSH events are used; inspect() is debug-only.
 
-import { createMachine } from '../../src/output/machine.mjs'
-import { render } from '../../src/output/render.mjs'
-import { footer, formatCtx } from '../../src/output/footer.mjs'
+import { createMachine } from '../../dist/output/machine.js'
+import { render } from '../../dist/output/render.js'
+import { footer, formatCtx } from '../../dist/output/footer.js'
 import {
   expandAssistantStream, isTokenDelta, firstRecordTime, firstTokenTime,
-} from '../../src/output/stream.mjs'
-import { computeTtft, computeTps, computeThinkingMs } from '../../src/output/metrics.mjs'
+} from '../../dist/output/stream.js'
+import { computeTtft, computeTps, computeThinkingMs } from '../../dist/output/metrics.js'
 import { createClock, settleMicrotasks } from './acceptance-clock.mjs'
 import { createFakeBackend } from './acceptance-backend.mjs'
 import { createFakeCtx, createFakeAgent, createFakeSession } from './acceptance-context.mjs'
+import { createMachineEventPump } from './machine-event-pump.mjs'
 
 export function defaultPrefs() {
   return {
@@ -69,6 +70,8 @@ export function createMachineHarness(options = {}) {
   const agent = createFakeAgent({ session, status: options.agentStatus ?? 'idle' })
   const prefs = options.prefs ?? defaultPrefs()
 
+  // M3：machine 事件经同步泵消费（真实运行时归事件循环；见 machine-event-pump.mjs）
+  const pump = createMachineEventPump()
   const machine = createMachine({
     logger,
     config: {
@@ -77,12 +80,14 @@ export function createMachineHarness(options = {}) {
     },
     prefsSnapshot: () => prefs,
     send: text => backend.send(text),
+    pushEvent: pump.push,
     clock,
     render,
     footer,
     stream: STREAM,
     metrics: METRICS,
   })
+  pump.attach(machine)
 
   machine.wire(ctx)
   session.onEvent = (current, event) => ctx.dispatch('session/event', current, event)

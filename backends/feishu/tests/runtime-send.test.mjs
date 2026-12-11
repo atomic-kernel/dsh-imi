@@ -203,9 +203,8 @@ test('send: long text is segmented losslessly and sent in call order', async (t)
   emit(fake, receiveEvent())
 
   const long = 'a'.repeat(9001)
-  const [first, second] = await Promise.all([runtime.send(long), runtime.send('b')])
-  assert.equal(first, true)
-  assert.equal(second, true)
+  assert.equal(await runtime.send(long), true)
+  assert.equal(await runtime.send('b'), true)
 
   assert.equal(fake.state.creates.length, 3)
   const chunks = fake.state.creates.map(emittedText)
@@ -214,7 +213,7 @@ test('send: long text is segmented losslessly and sent in call order', async (t)
   assert.equal(chunks[2], 'b')
 })
 
-test('send: chunks of one logical message stay consecutive under concurrency', async (t) => {
+test('send: chunks of one logical message stay consecutive across serial calls', async (t) => {
   const { runtime, fake } = await startHarness(t, {
     config: { sendTimeoutMs: 2_000 },
     fakeOptions: {
@@ -227,9 +226,8 @@ test('send: chunks of one logical message stay consecutive under concurrency', a
   emit(fake, receiveEvent())
 
   const long = 'x'.repeat(9000 * 2 + 5)
-  const [first, second] = await Promise.all([runtime.send(long), runtime.send('after')])
-  assert.equal(first, true)
-  assert.equal(second, true)
+  assert.equal(await runtime.send(long), true)
+  assert.equal(await runtime.send('after'), true)
 
   const chunks = fake.state.creates.map(emittedText)
   assert.equal(chunks.length, 4)
@@ -238,25 +236,29 @@ test('send: chunks of one logical message stay consecutive under concurrency', a
 })
 
 test('send: sendIntervalMs throttles consecutive bubbles to the same chat only', async (t) => {
-  let clock = 0
-  const sleeps = []
-  const { runtime, fake } = await startHarness(t, {
-    config: { sendTimeoutMs: 10_000, sendIntervalMs: 250 },
-    now: () => clock,
-    sleep: async (ms) => {
-      sleeps.push(ms)
-      clock += ms
-    },
-  })
+  async function run(event, texts) {
+    let clock = 0
+    const sleeps = []
+    const harness = await startHarness(t, {
+      config: { sendTimeoutMs: 10_000, sendIntervalMs: 250 },
+      now: () => clock,
+      sleep: async (ms) => {
+        sleeps.push(ms)
+        clock += ms
+      },
+    })
+    emit(harness.fake, event)
+    for (const text of texts) assert.equal(await harness.runtime.send(text), true)
+    return sleeps
+  }
 
-  emit(fake, receiveEvent({ chatId: 'oc-a' }))
-  assert.equal(await runtime.send('one'), true)
-  assert.equal(await runtime.send('two'), true)
-  assert.deepEqual(sleeps, [250])
-
-  emit(fake, groupEvent({ messageId: 'om-g', chatId: 'oc-b', text: '@_user_1 hi' }))
-  assert.equal(await runtime.send('other chat'), true)
-  assert.deepEqual(sleeps, [250])
+  // Two fresh runtimes: each first input pins its own window, so both chats
+  // remain valid output points (a single runtime would ignore the second chat).
+  assert.deepEqual(await run(receiveEvent({ chatId: 'oc-a' }), ['one', 'two']), [250])
+  assert.deepEqual(
+    await run(groupEvent({ messageId: 'om-g', chatId: 'oc-b', text: '@_user_1 hi' }), ['other chat']),
+    [],
+  )
 })
 
 test('send: stop settles pending sends false and blocks later sends', async (t) => {
@@ -269,15 +271,13 @@ test('send: stop settles pending sends false and blocks later sends', async (t) 
   emit(fake, receiveEvent())
   const active = runtime.send('active')
   await waitFor(() => fake.state.creates.length === 1)
-  const queued = runtime.send('queued')
 
   await runtime.stop()
   assert.equal(await active, false)
-  assert.equal(await queued, false)
   assert.equal(await runtime.send('later'), false)
 })
 
-test('send: queue continues after a failed logical message', async (t) => {
+test('send: the next send proceeds after a failed logical message', async (t) => {
   const { runtime, fake } = await startHarness(t, {
     fakeOptions: {
       onCreate: (_args, index) => (index === 1

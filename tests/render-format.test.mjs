@@ -15,7 +15,7 @@ import {
   sectionSeparator,
   textResultsLineWidth,
   toolResultsLineWidth,
-} from '../src/output/format.mjs';
+} from '../dist/output/format.js';
 
 const PLAIN = { separator: DEFAULT_SEPARATOR, markdown: false };
 const MARKDOWN = { separator: DEFAULT_SEPARATOR, markdown: true };
@@ -68,10 +68,11 @@ test('F7 inlineCode grows the delimiter and empty text has no code span', () => 
 });
 
 test('F8 fenced grows the delimiter and strips trailing newlines', () => {
-  assert.equal(fenced('hi', 'text'), '```text\nhi\n```');
-  assert.equal(fenced('hi\n\n', 'text'), '```text\nhi\n```');
+  assert.equal(fenced('hi', 'text'), '````text\nhi\n````');
+  assert.equal(fenced('hi\n\n', 'text'), '````text\nhi\n````');
   assert.equal(fenced('a ``` b'), '````\na ``` b\n````');
-  assert.equal(fenced('x', 'bash'), '```bash\nx\n```');
+  assert.equal(fenced('a ```` b'), '`````\na ```` b\n`````');
+  assert.equal(fenced('x', 'bash'), '````bash\nx\n````');
 });
 
 test('F9 paragraphLines preserves single-line and existing blank lines', () => {

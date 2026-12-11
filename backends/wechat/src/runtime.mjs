@@ -1,5 +1,15 @@
 // WeChat backend runtime: long-poll loop, inbound filtering/quote assembly,
-// output point, and a single FIFO outbound queue with lossless segmentation.
+// window pinning (/set-window-here), and serial lossless segmentation per send.
+//
+// Window pinning (backend contract §15): the output point is the pinned private
+// chat (from_user_id). It is written only by the bootstrap (first valid input) or
+// by the backend-owned /set-window-here command; normal input never moves it and
+// input from other chats is silently ignored.
+//
+// The core serializes send calls (backend contract §1); the backend-originated
+// fixed-window reply shares the same internal promise chain so the two paths
+// never issue concurrent platform calls. Every chain op is finite-time, and
+// stop() settles the live item, skips queued ops and drains the chain boundedly.
 //
 // createRuntime is injectable for tests. The public backend contract is only
 // implemented by index.mjs.
@@ -15,6 +25,8 @@ const DEFAULT_RETRY_BASE_MS = 1_000
 const DEFAULT_RETRY_MAX_MS = 30_000
 const DEFAULT_MAX_CONSECUTIVE_FAILURES = 10
 const LOOP_STOP_WAIT_MS = 2_000
+const SET_WINDOW_HERE = '/set-window-here'
+const WINDOW_REPLY_TEXT = '[窗口] 已固定在此处。'
 
 function idString(value) {
   if (typeof value === 'string') return value.trim() ? value.trim() : null
@@ -136,7 +148,7 @@ export function createRuntime({
   let credentials = null
   let baseUrl = DEFAULT_BASE_URL
 
-  let outputUserId = null
+  let windowPin = null // pinned private chat: from_user_id | null (never persisted)
   const contextTokens = new Map()
 
   let cursor = ''
@@ -147,9 +159,12 @@ export function createRuntime({
   let loopPromise = null
   let failures = 0
 
-  const queue = []
-  let pumping = false
   let currentItem = null
+  let serial = Promise.resolve()
+  let signalStop
+  const stoppedSignal = new Promise((resolve) => {
+    signalStop = resolve
+  })
 
   const log = (level, message) => {
     try {
@@ -157,6 +172,15 @@ export function createRuntime({
     } catch {
       // logging must never break the backend
     }
+  }
+
+  // Outbound serial point (contract §1/§15): core-driven sends and the
+  // backend-originated fixed reply must never call the platform concurrently.
+  function runSerial(op) {
+    const run = serial.then(() => op())
+    serial = run.catch((error) => {
+      log('warn', `serial op failed: ${errorCode(error)}`)
+    })
   }
 
   function rememberSeen(id) {
@@ -214,10 +238,24 @@ export function createRuntime({
     if (typeof contextToken === 'string' && contextToken.trim() !== '') {
       contextTokens.set(fromUserId, contextToken)
     }
-    outputUserId = fromUserId
 
-    // Output point (and context token) must be visible before the core handler
-    // can synchronously enqueue any reply.
+    // /set-window-here is the only backend-owned command (contract §15).
+    // Matching happens on the trimmed body before quote assembly, so a platform
+    // quote never hides it and a user-typed "> " line stays part of the body.
+    // Private chats are not mention-processed, so there is no @bot stripping.
+    if (text.trim() === SET_WINDOW_HERE) {
+      windowPin = fromUserId
+      sendWindowReply(fromUserId)
+      return
+    }
+
+    // Window filter (contract §5/§7): the bootstrap pins the first valid input;
+    // afterwards input from other chats is silently ignored (no input, no reply).
+    if (windowPin === null) windowPin = fromUserId
+    else if (windowPin !== fromUserId) return
+
+    // The pinned window (and context token) must be visible before the core
+    // handler can synchronously enqueue any reply.
     callCore(assembleInbound(text, findRefMsg(message)))
   }
 
@@ -313,60 +351,89 @@ export function createRuntime({
     item.resolve(ok)
   }
 
-  async function pumpLoop() {
-    try {
-      while (queue.length > 0 && !stopped) {
-        const item = queue.shift()
-        if (item.settled) continue
-        currentItem = item
-        let ok = false
-        try {
-          if (Date.now() >= item.deadline) throw codedError('TIMEOUT', 'send deadline exceeded')
-          const chunks = segmentText(item.text, WECHAT_TEXT_MAX)
-          if (chunks.length === 0) throw codedError('EMPTY_MESSAGE', 'empty outbound message')
-          for (const chunk of chunks) {
-            if (stopped || item.settled) throw codedError('ABORTED', 'backend stopped')
-            const remaining = item.deadline - Date.now()
-            if (remaining <= 0) throw codedError('TIMEOUT', 'send deadline exceeded')
-            const result = await api.sendText({
-              baseUrl,
-              token: credentials.botToken,
-              toUserId: item.target,
-              text: chunk,
-              contextToken: contextTokens.get(item.target),
-              clientId: `dsh-imi-wechat-${randomUUID()}`,
-              timeoutMs: remaining,
-              signal: item.controller.signal,
-            })
-            const sendCode = providerFailure(result)
-            if (sendCode !== undefined) {
-              throw codedError(
-                sendCode === '-14' ? 'STALE_TOKEN' : 'SEND_REJECTED',
-                `sendmessage rejected (${sendCode})`,
-              )
-            }
-          }
-          ok = !stopped && !item.settled
-        } catch (error) {
-          if (!item.settled && !stopped) log('warn', `send failed: ${errorCode(error)}`)
-          ok = false
-        } finally {
-          currentItem = null
-          settleItem(item, ok)
-        }
-      }
-    } finally {
-      pumping = false
-      if (queue.length > 0 && !stopped) pump()
+  async function deliverChunk(target, chunk, { signal, timeoutMs }) {
+    const result = await api.sendText({
+      baseUrl,
+      token: credentials.botToken,
+      toUserId: target,
+      text: chunk,
+      contextToken: contextTokens.get(target),
+      clientId: `dsh-imi-wechat-${randomUUID()}`,
+      timeoutMs,
+      signal,
+    })
+    const sendCode = providerFailure(result)
+    if (sendCode !== undefined) {
+      throw codedError(
+        sendCode === '-14' ? 'STALE_TOKEN' : 'SEND_REJECTED',
+        `sendmessage rejected (${sendCode})`,
+      )
     }
   }
 
-  function pump() {
-    if (pumping) return
-    pumping = true
-    pumpLoop().catch((error) => {
-      log('warn', `send queue failed: ${errorCode(error)}`)
+  // Backend-originated fixed-window reply (contract §15): one short bubble on the
+  // shared serial chain. Its deadline starts when the op actually runs (waiting
+  // behind a send does not consume it); failure/timeout only logs and never
+  // rolls back the pin.
+  function sendWindowReply(target) {
+    runSerial(async () => {
+      if (stopped) return
+      const controller = new AbortController()
+      let timer = null
+      let outcome = 'fail'
+      try {
+        const delivery = deliverChunk(target, WINDOW_REPLY_TEXT, {
+          signal: controller.signal,
+          timeoutMs: config.sendTimeoutMs,
+        }).then(() => 'ok', () => 'fail')
+        outcome = await Promise.race([
+          delivery,
+          stoppedSignal.then(() => 'stopped'),
+          new Promise((resolve) => {
+            timer = setTimeout(() => resolve('timeout'), config.sendTimeoutMs)
+            timer.unref?.()
+          }),
+        ])
+        if (outcome !== 'ok' && outcome !== 'stopped') {
+          log('warn', `window reply failed: ${outcome}`)
+        }
+      } finally {
+        if (timer) clearTimeout(timer)
+        if (outcome !== 'ok') controller.abort()
+      }
     })
+  }
+
+  async function dispatchItem(item) {
+    // D2/D8: stopped, or an item already settled while queued (deadline fired),
+    // must never be dispatched. settleItem is idempotent.
+    if (stopped || item.settled) {
+      settleItem(item, false)
+      return
+    }
+    currentItem = item
+    let ok = false
+    try {
+      if (Date.now() >= item.deadline) throw codedError('TIMEOUT', 'send deadline exceeded')
+      const chunks = segmentText(item.text, WECHAT_TEXT_MAX)
+      if (chunks.length === 0) throw codedError('EMPTY_MESSAGE', 'empty outbound message')
+      for (const chunk of chunks) {
+        if (stopped || item.settled) throw codedError('ABORTED', 'backend stopped')
+        const remaining = item.deadline - Date.now()
+        if (remaining <= 0) throw codedError('TIMEOUT', 'send deadline exceeded')
+        await deliverChunk(item.target, chunk, {
+          signal: item.controller.signal,
+          timeoutMs: remaining,
+        })
+      }
+      ok = !stopped && !item.settled
+    } catch (error) {
+      if (!item.settled && !stopped) log('warn', `send failed: ${errorCode(error)}`)
+      ok = false
+    } finally {
+      if (currentItem === item) currentItem = null
+      settleItem(item, ok)
+    }
   }
 
   return {
@@ -399,9 +466,9 @@ export function createRuntime({
       const wasStarted = started
       stopped = true
       started = false
+      signalStop()
 
       pollController?.abort()
-      for (const item of queue.splice(0)) settleItem(item, false)
       if (currentItem) {
         currentItem.controller.abort()
         settleItem(currentItem, false)
@@ -410,6 +477,11 @@ export function createRuntime({
       if (loopPromise) {
         await withTimeout(loopPromise.catch(() => {}), LOOP_STOP_WAIT_MS).catch(() => {})
       }
+
+      // Queued ops observe `stopped`: send ops settle false, reply ops skip.
+      // The drain is bounded like the rest of stop() because a platform call may
+      // ignore its abort signal; queued items also carry their own deadline.
+      await withTimeout(serial.catch(() => {}), LOOP_STOP_WAIT_MS).catch(() => {})
 
       if (wasStarted && credentials && typeof api.notifyStop === 'function') {
         try {
@@ -436,9 +508,9 @@ export function createRuntime({
     },
 
     send(text) {
-      if (!started || stopped || !outputUserId) return Promise.resolve(false)
+      if (!started || stopped || !windowPin) return Promise.resolve(false)
       if (typeof text !== 'string' || text.trim() === '') return Promise.resolve(false)
-      const target = outputUserId
+      const target = windowPin
       return new Promise((resolve) => {
         const item = {
           text,
@@ -455,8 +527,9 @@ export function createRuntime({
           item.controller.abort()
           settleItem(item, false)
         }, config.sendTimeoutMs)
-        queue.push(item)
-        pump()
+        // The deadline starts at the call site and keeps running while the op
+        // waits on the serial chain; dispatchItem skips an already-settled item.
+        runSerial(() => dispatchItem(item))
       })
     },
   }

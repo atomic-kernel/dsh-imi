@@ -29,7 +29,7 @@ function setEnv(username = 'dshbot', password = 'botpass1234') {
   }
 }
 
-test('index: logger check is first and uses the exact contract message', async () => {
+test('index: context check is first and uses the exact contract messages', async () => {
   const module = await import('../src/index.mjs')
   assert.deepEqual(
     Object.keys(module).sort(),
@@ -40,6 +40,10 @@ test('index: logger check is first and uses the exact contract message', async (
     imi_backend_start({}, {}),
     (error) => error.message === 'imi_backend_start: missing context.logger',
   )
+  await assert.rejects(
+    imi_backend_start({}, { logger: silentLogger() }),
+    (error) => error.message === 'imi_backend_start: missing context.input',
+  )
   await imi_backend_stop()
 })
 
@@ -49,20 +53,20 @@ test('index: config errors fail start with keyed messages', async (t) => {
   t.after(restore)
 
   await assert.rejects(
-    imi_backend_start({ server: 'bad' }, { logger: silentLogger() }),
+    imi_backend_start({ server: 'bad' }, { logger: silentLogger(), input: () => {} }),
     (error) => error.message.includes('"server"'),
   )
   await assert.rejects(
-    imi_backend_start({ server: '127.0.0.1:1', allowedUsers: 'alice' }, { logger: silentLogger() }),
+    imi_backend_start({ server: '127.0.0.1:1', allowedUsers: 'alice' }, { logger: silentLogger(), input: () => {} }),
     (error) => error.message.includes('"allowedUsers"'),
   )
   await assert.rejects(
-    imi_backend_start({ server: '127.0.0.1:1', outboundQuote: 'bad' }, { logger: silentLogger() }),
+    imi_backend_start({ server: '127.0.0.1:1', outboundQuote: 'bad' }, { logger: silentLogger(), input: () => {} }),
     (error) => error.message.includes('"outboundQuote"'),
   )
   delete process.env[USER_ENV]
   await assert.rejects(
-    imi_backend_start({ server: '127.0.0.1:1' }, { logger: silentLogger() }),
+    imi_backend_start({ server: '127.0.0.1:1' }, { logger: silentLogger(), input: () => {} }),
     (error) => error.message.includes('missing bot credentials'),
   )
   await imi_backend_stop()
@@ -73,9 +77,9 @@ test('index: start does not wait for login; second start throws; stop is safe', 
   const restore = setEnv()
   t.after(restore)
   const logger = silentLogger()
-  await imi_backend_start({ server: '127.0.0.1:1' }, { logger })
+  await imi_backend_start({ server: '127.0.0.1:1' }, { logger, input: () => {} })
   await assert.rejects(
-    imi_backend_start({ server: '127.0.0.1:1' }, { logger }),
+    imi_backend_start({ server: '127.0.0.1:1' }, { logger, input: () => {} }),
     (error) => error.message.includes('already started'),
   )
   await imi_backend_stop()

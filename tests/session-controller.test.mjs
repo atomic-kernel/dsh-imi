@@ -3,10 +3,10 @@ import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { createSessionController } from '../src/session/index.mjs'
-import { PrefsStore } from '../src/window/prefs.mjs'
-import { MruStore } from '../src/window/mru.mjs'
-import { makeAgent, makeCtx, makeHandle, makeOutput, tempDir } from './session-helpers.mjs'
+import { createSessionController } from '../dist/session/index.js'
+import { PrefsStore } from '../dist/window/prefs.js'
+import { MruStore } from '../dist/window/mru.js'
+import { makeAgent, makeCtx, makeHandle, makeOutput, markerPump, tempDir } from './session-helpers.mjs'
 
 async function makeEnv(t, options = {}) {
   const dir = tempDir(t)
@@ -46,6 +46,7 @@ async function makeEnv(t, options = {}) {
     ctx,
     config: options.config ?? {},
     output,
+    pushEvent: markerPump(output),
     presets: options.presets ?? null,
     dirs: {
       prefsDir,

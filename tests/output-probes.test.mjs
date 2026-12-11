@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHarness } from './output-helpers.mjs'
-import { ERROR_TEXT, IDLE_TEXT, STEER_OK_TEXT } from '../src/output/texts.mjs'
+import { ERROR_TEXT, IDLE_TEXT, STEER_OK_TEXT } from '../dist/output/texts.js'
 
 // F3 动态探针：把 rev 审核时的一次性验证固化为回归测试。
 

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { resolveNewDirectory, startupCwd } from '../src/window/cwd.mjs'
+import { resolveNewDirectory, startupCwd } from '../dist/window/cwd.js'
 import { tempDir } from './session-helpers.mjs'
 
 test('startupCwd finds nearest git worktree root (.git directory)', (t) => {

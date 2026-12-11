@@ -114,6 +114,7 @@ export async function startRuntime(t, options = {}) {
     sendInput: options.sendInput ?? ((text) => core.push(text)),
     createBot: fake.factory,
     now: options.now,
+    replyTimeoutMs: options.replyTimeoutMs,
   })
   await runtime.start()
   t.after(() => runtime.stop())

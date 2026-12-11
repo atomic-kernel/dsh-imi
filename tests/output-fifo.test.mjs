@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHarness, settle } from './output-helpers.mjs'
-import { IDLE_TEXT } from '../src/output/texts.mjs'
+import { IDLE_TEXT } from '../dist/output/texts.js'
 
 test('effective 0 flushes each closed block immediately', async () => {
   const h = createHarness({ agentStatus: 'running', toolSettleDelayMs: 0,

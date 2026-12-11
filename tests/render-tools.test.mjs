@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { render } from '../src/output/render.mjs';
+import { render } from '../dist/output/render.js';
 
 const SEP = '〰︎〰︎ .｡oO ( 🐳 ) 〰︎〰︎';
 
@@ -481,11 +481,11 @@ test('B43 markdown call/result/rules', () => {
   const p = prefs({ markdown: true });
   assert.equal(
     render(tool('bash', '{"command":"echo hi"}', { text: 'hi', isError: false }), p),
-    '**bash**(`echo hi`)\n\n---\n\n```text\nhi\n```',
+    '**bash**(`echo hi`)\n\n````text\nhi\n````',
   );
   assert.equal(
     render(tool('bash', '{"command":"echo a\\necho b"}', undefined), p),
-    '**bash**\n\n```bash\necho a\n...\n```',
+    '**bash**\n\n````bash\necho a\n...\n````',
   );
   assert.equal(
     render(tool('bash', '{"command":"echo a"}', undefined), prefs({ markdown: true, showTools: { maxArgLines: 0 } })),
@@ -500,17 +500,17 @@ test('B44 markdown bash status lines sit outside the fence', () => {
   const result = { text: 'out\n[stderr]\nerr\n[exit code: 1]', isError: false };
   assert.equal(
     render(tool('bash', '{"command":"c"}', result), prefs({ markdown: true })),
-    '**bash**(`c`)\n\n---\n\n```text\nout\n[stderr]\nerr\n```\n\n[exit code: 1]',
+    '**bash**(`c`)\n\n````text\nout\n[stderr]\nerr\n````\n\n`[exit code: 1]`',
   );
 });
 
-test('B45 markdown zero results keep the thematic break before status', () => {
+test('B45 markdown zero results keep a blank line before status', () => {
   assert.equal(
     render(
       tool('bash', '{"command":"c"}', { text: 'out\n[exit code: 1]', isError: false }),
       prefs({ markdown: true, showToolsResult: { maxResultLines: 0 } }),
     ),
-    '**bash**(`c`)\n\n---\n\n[exit code: 1]',
+    '**bash**(`c`)\n\n`[exit code: 1]`',
   );
   assert.equal(
     render(
@@ -526,7 +526,7 @@ test('B46 markdown read/write/edit/error fences', () => {
   const read = tool('read', '{"file_path":"/a.txt"}', { text: READ_ENVELOPE, isError: false });
   assert.equal(
     render(read, p),
-    '**read**(`/a.txt`)\n\n---\n\n```text\n1: hi\n```',
+    '**read**(`/a.txt`)\n\n````text\n1: hi\n````',
   );
 
   const write = tool('write', '{"file_path":"/w"}', {
@@ -536,20 +536,20 @@ test('B46 markdown read/write/edit/error fences', () => {
   });
   assert.equal(
     render(write, p),
-    '**write**(`/w`)\n\n---\n\nUpdated file\n\n```diff\n- old\n+ new\n```',
+    '**write**(`/w`)\n\nUpdated file\n\n````diff\n- old\n+ new\n````',
   );
 
   const error = tool('foo', '{"x":1}', { text: 'boom', isError: true });
   assert.equal(
     render(error, p),
-    '**foo**(`{"x":1}`)\n\n---\n\n**dsh错误：工具失败**\n\n```text\nboom\n```',
+    '**foo**(`{"x":1}`)\n\n**dsh错误：工具失败**\n\n````text\nboom\n````',
   );
 });
 
 test('B47 markdown empty output lives inside the text fence', () => {
   assert.equal(
     render(tool('read', '{"file_path":"/a"}', { text: '', isError: false }), prefs({ markdown: true })),
-    '**read**(`/a`)\n\n---\n\n```text\n(no output)\n```',
+    '**read**(`/a`)\n\n````text\n(no output)\n````',
   );
 });
 
@@ -561,7 +561,7 @@ test('B48 markdown diff budget keeps the ellipsis inside the diff fence', () => 
   });
   assert.equal(
     render(block, prefs({ markdown: true, showToolsResult: { maxResultLines: 2 } })),
-    '**edit**(`/e`)\n\n---\n\nupdated\n\n```diff\n- a\n- b\n...\n```',
+    '**edit**(`/e`)\n\nupdated\n\n````diff\n- a\n- b\n...\n````',
   );
 });
 
@@ -630,6 +630,287 @@ test('B54 error detection also accepts result.error without isError', () => {
   );
 });
 
+test('B55 glob uses the search title and structured paths', () => {
+  const block = tool('glob', '{"pattern":"**/*.ts","path":"src"}', {
+    text: 'src/a.ts\nsrc/b.ts',
+    isError: false,
+    meta: { shape: 'paths', paths: ['src/a.ts', 'src/b.ts'], truncated: false, total: 2 },
+  });
+  assert.equal(
+    render(block, prefs()),
+    '[glob] **/*.ts in src\nsrc/a.ts\nsrc/b.ts',
+  );
+});
+
+test('B56 glob shows the pre-cap total and falls back to text without meta', () => {
+  const capped = tool('glob', '{"pattern":"**/*.ts"}', {
+    text: 'a.ts\nb.ts',
+    isError: false,
+    meta: { shape: 'paths', paths: ['a.ts', 'b.ts'], truncated: true, total: 42 },
+  });
+  assert.equal(
+    render(capped, prefs()),
+    '[glob] **/*.ts\na.ts\nb.ts\n... (42 total)',
+  );
+  assert.equal(
+    render(capped, prefs({ showToolsResult: { maxResultLines: 1 } })),
+    '[glob] **/*.ts\na.ts\n... (42 total)',
+  );
+
+  const fallback = tool('glob', '{"pattern":"**/*.ts"}', {
+    text: 'No files found',
+    isError: false,
+  });
+  assert.equal(render(fallback, prefs()), '[glob] **/*.ts\nNo files found');
+});
+
+test('B57 grep uses the search title and grouped matches', () => {
+  const block = tool('grep', '{"pattern":"TODO","path":"src","include":"*.ts"}', {
+    text: 'Found 2 matches',
+    isError: false,
+    meta: {
+      shape: 'matches',
+      files: [
+        { path: 'src/a.ts', matches: [{ lineNumber: 12, line: 'TODO x' }, { lineNumber: 15, line: 'TODO y' }] },
+        { path: 'src/b.ts', matches: [{ lineNumber: 3, line: 'ok' }] },
+      ],
+      truncated: false,
+      total: 3,
+    },
+  });
+  assert.equal(
+    render(block, prefs()),
+    '[grep] TODO in src (*.ts)\nsrc/a.ts\n12: TODO x\n15: TODO y\nsrc/b.ts\n3: ok',
+  );
+});
+
+test('B58 grep shows the pre-cap total and falls back to text without meta', () => {
+  const capped = tool('grep', '{"pattern":"TODO"}', {
+    text: 'Found 1 of 12 matches',
+    isError: false,
+    meta: {
+      shape: 'matches',
+      files: [{ path: 'a.ts', matches: [{ lineNumber: 1, line: 'TODO' }] }],
+      truncated: true,
+      total: 12,
+    },
+  });
+  assert.equal(render(capped, prefs()), '[grep] TODO\na.ts\n1: TODO\n... (12 total)');
+
+  const fallback = tool('grep', '{"pattern":"TODO"}', {
+    text: 'No matches found',
+    isError: false,
+  });
+  assert.equal(render(fallback, prefs()), '[grep] TODO\nNo matches found');
+});
+
+test('B59 present uses the delivery count and resolved paths with descriptions', () => {
+  const block = tool(
+    'present',
+    '{"files":[{"path":"a.pdf","description":"报告"},{"path":"b.xlsx"}]}',
+    { text: 'Presented /tmp/a.pdf\nPresented /tmp/b.xlsx', isError: false },
+  );
+  assert.equal(
+    render(block, prefs()),
+    '[present] 2 个文件\n/tmp/a.pdf — 报告\n/tmp/b.xlsx',
+  );
+});
+
+test('B60 present C has no args but still formats the Presented paths', () => {
+  const block = resultBlock('present', {
+    text: 'Presented /tmp/a.pdf\nPresented /tmp/b.pdf',
+    isError: false,
+  });
+  assert.equal(
+    render(block, prefs()),
+    '[工具结果] present\n/tmp/a.pdf\n/tmp/b.pdf',
+  );
+});
+
+test('B61 glob/grep/present markdown fences have no call/result thematic break', () => {
+  const glob = tool('glob', '{"pattern":"**/*.ts","path":"src"}', {
+    text: 'src/a.ts',
+    isError: false,
+    meta: { shape: 'paths', paths: ['src/a.ts'], truncated: false, total: 1 },
+  });
+  assert.equal(
+    render(glob, prefs({ markdown: true })),
+    '**glob**(`**/*.ts in src`)\n\n````text\nsrc/a.ts\n````',
+  );
+
+  const present = tool(
+    'present',
+    '{"files":[{"path":"a.pdf"}]}',
+    { text: 'Presented /tmp/a.pdf', isError: false },
+  );
+  assert.equal(
+    render(present, prefs({ markdown: true })),
+    '**present**(1 个文件)\n\n````text\n/tmp/a.pdf\n````',
+  );
+});
+
+test('B62 glob/grep zero result lines leave only the header', () => {
+  const glob = tool('glob', '{"pattern":"**/*.ts"}', {
+    text: 'a.ts',
+    isError: false,
+    meta: { shape: 'paths', paths: ['a.ts'], truncated: false, total: 1 },
+  });
+  assert.equal(
+    render(glob, prefs({ showToolsResult: { maxResultLines: 0 } })),
+    '[glob] **/*.ts',
+  );
+
+  const grep = tool('grep', '{"pattern":"TODO"}', {
+    text: 'Found 1 match',
+    isError: false,
+    meta: {
+      shape: 'matches',
+      files: [{ path: 'a.ts', matches: [{ lineNumber: 1, line: 'TODO' }] }],
+      truncated: false,
+      total: 1,
+    },
+  });
+  assert.equal(
+    render(grep, prefs({ showToolsResult: { maxResultLines: 0 } })),
+    '[grep] TODO',
+  );
+});
+
+test('B63 empty search meta falls back to the host empty-result text', () => {
+  const glob = tool('glob', '{"pattern":"**/*.ts"}', {
+    text: 'No files found',
+    isError: false,
+    meta: { shape: 'paths', paths: [], truncated: false, total: 0 },
+  });
+  assert.equal(render(glob, prefs()), '[glob] **/*.ts\nNo files found');
+
+  const grep = tool('grep', '{"pattern":"TODO"}', {
+    text: 'No matches found',
+    isError: false,
+    meta: { shape: 'matches', files: [], truncated: false, total: 0 },
+  });
+  assert.equal(render(grep, prefs()), '[grep] TODO\nNo matches found');
+});
+
+test('B64 present with mismatched result paths keeps the declared relative paths', () => {
+  const block = tool(
+    'present',
+    '{"files":[{"path":"a.pdf","description":"报告"},{"path":"b.xlsx"}]}',
+    { text: 'Presented /tmp/a.pdf', isError: false },
+  );
+  assert.equal(
+    render(block, prefs()),
+    '[present] 2 个文件\na.pdf — 报告\nb.xlsx',
+  );
+});
+
+test('B65 job control call headers hide raw JSON', () => {
+  assert.equal(
+    render(tool('job_output', '{"job_id":"job-1","wait":true,"timeout_ms":30000}'), prefs()),
+    '[job_output] job-1 (wait)',
+  );
+  assert.equal(
+    render(tool('job_output', '{"job_id":"job-1","wait":false}'), prefs()),
+    '[job_output] job-1',
+  );
+  assert.equal(
+    render(tool('job_kill', '{"job_id":"job-1","reason":"no longer needed"}'), prefs()),
+    '[job_kill] job-1',
+  );
+  assert.equal(render(tool('job_list', '{}'), prefs()), '[job_list]');
+});
+
+test('B66 job_output status stays outside the line budget', () => {
+  const block = tool('job_output', '{"job_id":"job-1","wait":true}', {
+    text: 'line1\nline2\nline3\n[status: completed]',
+    isError: false,
+  });
+  assert.equal(
+    render(block, prefs({ showToolsResult: { maxResultLines: 2 } })),
+    '[job_output] job-1 (wait)\nline1\nline2\n...\n[status: completed]',
+  );
+  assert.equal(
+    render(block, prefs({ showToolsResult: { maxResultLines: 0 } })),
+    '[job_output] job-1 (wait)\n[status: completed]',
+  );
+});
+
+test('B67 job_output keeps the truncation marker before the status', () => {
+  const block = tool('job_output', '{"job_id":"job-1"}', {
+    text: 'line1\n[output truncated]\n[status: failed, exit 1]',
+    isError: false,
+  });
+  assert.equal(
+    render(block, prefs()),
+    '[job_output] job-1\nline1\n[output truncated]\n[status: failed, exit 1]',
+  );
+});
+
+test('B68 job_output C keeps its status line', () => {
+  const block = resultBlock('job_output', {
+    text: 'line1\n[status: running, 3/10]',
+    isError: false,
+  });
+  assert.equal(
+    render(block, prefs()),
+    '[工具结果] job_output\nline1\n[status: running, 3/10]',
+  );
+});
+
+test('B69 job_list and job_kill keep the host result text', () => {
+  assert.equal(
+    render(tool('job_list', '{}', {
+      text: 'job-1 [shell] running — npm test\njob-2 [subagent] completed — review',
+      isError: false,
+    }), prefs()),
+    '[job_list]\njob-1 [shell] running — npm test\njob-2 [subagent] completed — review',
+  );
+  assert.equal(
+    render(tool('job_kill', '{"job_id":"job-1"}', {
+      text: 'job job-1 had already finished [status: completed]',
+      isError: false,
+    }), prefs()),
+    '[job_kill] job-1\njob job-1 had already finished [status: completed]',
+  );
+});
+
+test('B70 job markdown uses fences and keeps status outside the fence', () => {
+  const output = tool('job_output', '{"job_id":"job-1","wait":true}', {
+    text: 'out\n[status: running, 12%]',
+    isError: false,
+  });
+  assert.equal(
+    render(output, prefs({ markdown: true })),
+    '**job_output**(`job-1 (wait)`)\n\n````text\nout\n````\n\n`[status: running, 12%]`',
+  );
+  assert.equal(
+    render(tool('job_list', '{}', { text: '(no background jobs)', isError: false }), prefs({ markdown: true })),
+    '**job_list**()\n\n````text\n(no background jobs)\n````',
+  );
+});
+
+test('B71 markdown status lines use inline code one per line', () => {
+  const bash = tool('bash', '{"command":"c"}', {
+    text: 'out\n[output truncated; full output: /tmp/x]\n[sandbox: restricted]\n[exit code: 1]',
+    isError: false,
+  });
+  assert.equal(
+    render(bash, prefs({ markdown: true })),
+    '**bash**(`c`)\n\n````text\nout\n````\n\n'
+      + '`[output truncated; full output: /tmp/x]`\n`[sandbox: restricted]`\n`[exit code: 1]`',
+  );
+
+  const job = tool('job_output', '{"job_id":"job-1"}', {
+    text: 'out\n[output truncated]\n[status: failed, exit 1]',
+    isError: false,
+  });
+  assert.equal(
+    render(job, prefs({ markdown: true })),
+    '**job_output**(`job-1`)\n\n````text\nout\n````\n\n'
+      + '`[output truncated]`\n`[status: failed, exit 1]`',
+  );
+});
+
 test('C1 independent result', () => {
   assert.equal(render(resultBlock('foo', { text: 'out', isError: false }), prefs()), '[工具结果] foo\nout');
 });
@@ -682,11 +963,11 @@ test('C8 zero result lines leaves the header only', () => {
 test('C9 C markdown header and body use a blank line, never a thematic break', () => {
   assert.equal(
     render(resultBlock('foo', { text: 'out', isError: false }), prefs({ markdown: true })),
-    '**[工具结果]** foo\n\n```text\nout\n```',
+    '**[工具结果]** foo\n\n````text\nout\n````',
   );
   assert.equal(
     render(resultBlock('bash', { text: 'out\n[exit code: 1]', isError: false }), prefs({ markdown: true })),
-    '**[工具结果]** bash\n\n```text\nout\n```\n\n[exit code: 1]',
+    '**[工具结果]** bash\n\n````text\nout\n````\n\n`[exit code: 1]`',
   );
 });
 
@@ -730,11 +1011,11 @@ test('C12 C markdown error/read/write use fences without a thematic break', () =
   const p = prefs({ markdown: true });
   assert.equal(
     render(resultBlock('foo', { text: 'boom', isError: true }), p),
-    '**[工具结果]** foo\n\n**dsh错误：工具失败**\n\n```text\nboom\n```',
+    '**[工具结果]** foo\n\n**dsh错误：工具失败**\n\n````text\nboom\n````',
   );
   assert.equal(
     render(resultBlock('read', { text: READ_ENVELOPE, isError: false }), p),
-    '**[工具结果]** read\n\n```text\n1: hi\n```',
+    '**[工具结果]** read\n\n````text\n1: hi\n````',
   );
   const write = resultBlock('write', {
     text: WRITE_ENVELOPE,
@@ -743,6 +1024,6 @@ test('C12 C markdown error/read/write use fences without a thematic break', () =
   });
   assert.equal(
     render(write, p),
-    '**[工具结果]** write\n\nUpdated file\n\n```diff\n- old\n+ new\n```',
+    '**[工具结果]** write\n\nUpdated file\n\n````diff\n- old\n+ new\n````',
   );
 });

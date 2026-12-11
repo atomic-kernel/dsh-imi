@@ -2,11 +2,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   approvalAnswer, isEsc, parseQuestionAnswer, stripQuoteLines,
-} from '../src/interactions/parse.mjs'
+} from '../dist/interactions/parse.js'
 import {
   APPROVAL_ESC, APPROVAL_INVALID, QUESTION_CANCEL,
   approvalReason, formatApproval, formatQuestionPage, guidanceFor, questionBack,
-} from '../src/interactions/texts.mjs'
+} from '../dist/interactions/texts.js'
 
 const OPTIONS3 = [{ label: '甲' }, { label: '乙' }, { label: '丙' }]
 

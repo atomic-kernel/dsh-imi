@@ -23,9 +23,14 @@ dsh-tui 的工具体验不是“识别 bash/read/write/edit 名字然后硬编�
 | read | `read`；`file_path`、`offset`、`limit` | 头部 `Read <path> (range)`；正文=文件内容，模型文本里自带 `N: text` 行号 | 正文 3 行；TUI 不另画行号槽；语法高亮 |
 | write | `diff`；`file_path`、`content` | 标题 `Write <path>`；整段内容按新增行 `+` | diff 最多 8 行；结果优先用 `meta.diffs` |
 | edit | `diff`；`file_path`、`old_string`、`new_string`、`replace_all` | 标题 `Edit <path>`；old/new diff；结果用 `meta.diffs` | diff 最多 8 行；write/edit 的 old/new 片段没有文件行号（apply_patch 形态才有） |
-| glob | `search`；`pattern`、`path` | 路径列表 | 预览行数受限 |
-| grep | `search`；`pattern`、`path`、`include` | `path:line: text` 列表 | 预览行数受限 |
+| glob | `search`；`pattern`、`path` | 标题 `Glob <pattern> in <path>`；正文=路径列表 | 预览行数受限；超过上限时末尾 `… (<total> total)` |
+| grep | `search`；`pattern`、`path`、`include` | 标题 `Grep <pattern> in <path> (<include>)`；正文=按文件分组的 `line: text` | 预览行数受限；截断时末尾 `… (<total> total)` |
+| present | `files`；dsh-tui 本地 adapter（工具无 presenter）；`files[].path/description` | 标题本地化为 `交付(<N> 个文件 · <总大小>)`（英文 `Present(<N> files · ...)`）；正文=每个文件的名称/大小/时间；单文件折叠时显示目录/描述 | 卡内行数受限；总大小仅在所有文件都拿到 size 时显示；结果 `Presented <path>` 只用于解析绝对路径与 size/mtime |
 | 未识别工具 | `generic` | `Name(args)` + 输出 | 参数 JSON 压空白、160 字符；正文 3 行；单行 1000 字符 |
+
+glob/grep 的 search card 直接使用 `result.meta` 的结构化形状（`paths` / `matches`），不解析模型可见文本；`truncated` 时用 `… (<total> total)` 表示截断前完整结果数。present 的 `files` card 不是 dsh-tools presenter：dsh-tui 在 `dsh-adapter/present-tool.js` 里从调用参数和结果 `Presented` 行本地合成，按位置配对后读取文件大小/mtime。证据：`DSH/dsh-tool-fs-search/lib/index.js:681-700,725-731,1018-1044`；`TUI/lib/types/components/messages/AssistantToolUseMessage.js:565-585,826-845`；`TUI/lib/types/dsh-adapter/present-tool.js:43-97`。
+
+`job_output` / `job_kill` / `job_list` 只有 `presentCall` 标题（`Read output from background job <id>` / `Kill background job <id>` / `List background jobs`），没有 `presentResult`，所以 dsh-tui 正文就是宿主 raw result；折叠态同样受 3 行正文预算。`job_output` 的 `[status: …]` 只是 raw result 的最后一行，并不是预算外状态行。证据：`DSH/dsh-tool-jobs/lib/index.js:236-243,407-412,464,476-485,520-534`。
 
 通用 fallback 的实际形状（dsh-tui）：
 

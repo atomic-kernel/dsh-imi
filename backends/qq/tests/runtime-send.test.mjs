@@ -9,7 +9,7 @@ function sentContents(fake) {
   return fake.state.sends.map((entry) => entry.content)
 }
 
-test('send: no output point returns false; c2c/group output points move before core', async (t) => {
+test('send: no output point returns false; only bootstrap/command move the window', async (t) => {
   const { runtime, fake, core } = await startRuntime(t)
   assert.equal(await runtime.send('before input'), false)
 
@@ -22,6 +22,8 @@ test('send: no output point returns false; c2c/group output points move before c
     msgId: 'm-c2c',
   })
 
+  // Pinned to the DM now: a normal group message is another window and is
+  // silently ignored (it never moves the output point).
   emitMessage(
     fake,
     group({
@@ -32,16 +34,30 @@ test('send: no output point returns false; c2c/group output points move before c
       mentions: [{ id: 'bot-1', is_you: true }],
     }),
   )
-  assert.equal(core.length, 2)
+  assert.equal(core.length, 1)
+
+  // The command is the only way to re-pin; it replies first.
+  emitMessage(
+    fake,
+    group({
+      messageId: 'm-pin',
+      senderId: 'user-2',
+      groupOpenid: 'group-9',
+      content: '<@!bot-1> /set-window-here',
+      mentions: [{ id: 'bot-1', is_you: true }],
+    }),
+  )
+  await waitFor(() => fake.state.sends.length === 2)
+  assert.equal(fake.state.sends[1].content, '[窗口] 已固定在此处。')
   assert.equal(await runtime.send('to group'), true)
-  assert.deepEqual(fake.state.sends[1].target, {
+  assert.deepEqual(fake.state.sends[2].target, {
     scope: 'group',
     targetId: 'group-9',
-    msgId: 'm-group',
+    msgId: 'm-pin',
   })
 })
 
-test('send: lossless segmentation, call order and chunk continuity under concurrency', async (t) => {
+test('send: lossless segmentation and serial call order with chunk continuity', async (t) => {
   const calls = []
   const { runtime, fake } = await startRuntime(t, {
     config: { sendTimeoutMs: 200 },
@@ -60,9 +76,8 @@ test('send: lossless segmentation, call order and chunk continuity under concurr
   )
 
   const long = 'a'.repeat(4501)
-  const [first, second] = await Promise.all([runtime.send(long), runtime.send('b')])
-  assert.equal(first, true)
-  assert.equal(second, true)
+  assert.equal(await runtime.send(long), true)
+  assert.equal(await runtime.send('b'), true)
   assert.equal(calls.length, 3)
   assert.equal(calls[0].length, 4500)
   assert.equal(calls[0] + calls[1], long)
@@ -108,18 +123,20 @@ test('send: c2c passive replies allow 4 bubbles then fall back to proactive', as
 })
 
 test('send: passive reply window expiry falls back to proactive', async (t) => {
-  let clock = 0
-  const { runtime, fake } = await startRuntime(t, { now: () => clock })
-  emitMessage(fake, group({ messageId: 'm-window' }))
-  clock = 5 * 60 * 1000 + 1
-  assert.equal(await runtime.send('late group'), true)
-  assert.equal(fake.state.sends[0].target.msgId, undefined)
+  // One runtime per chat: the pin keeps c2c and group output points apart.
+  let groupClock = 0
+  const grouped = await startRuntime(t, { now: () => groupClock })
+  emitMessage(grouped.fake, group({ messageId: 'm-window' }))
+  groupClock = 5 * 60 * 1000 + 1
+  assert.equal(await grouped.runtime.send('late group'), true)
+  assert.equal(grouped.fake.state.sends[0].target.msgId, undefined)
 
-  clock = 0
-  emitMessage(fake, c2c({ messageId: 'm-c2c-window' }))
-  clock = 60 * 60 * 1000 + 1
-  assert.equal(await runtime.send('late c2c'), true)
-  assert.equal(fake.state.sends[1].target.msgId, undefined)
+  let dmClock = 0
+  const direct = await startRuntime(t, { now: () => dmClock })
+  emitMessage(direct.fake, c2c({ messageId: 'm-c2c-window' }))
+  dmClock = 60 * 60 * 1000 + 1
+  assert.equal(await direct.runtime.send('late c2c'), true)
+  assert.equal(direct.fake.state.sends[0].target.msgId, undefined)
 })
 
 test('send: a proactive send failure returns false and is logged', async (t) => {
@@ -163,14 +180,14 @@ test('send: outboundQuote last-input still uses passive msgId (never disabled)',
   )
 })
 
-test('send: concurrent sends keep target snapshots and queue order', async (t) => {
+test('send: serial sends keep the pinned-window snapshot of their call time', async (t) => {
   let releaseFirst
   const firstGate = new Promise((resolve) => {
     releaseFirst = resolve
   })
   let call = 0
   const { runtime, fake } = await startRuntime(t, {
-    config: { sendTimeoutMs: 200 },
+    config: { sendTimeoutMs: 500 },
     onSend() {
       call += 1
       if (call === 1) return firstGate.then(() => ({ id: 'first' }))
@@ -182,21 +199,23 @@ test('send: concurrent sends keep target snapshots and queue order', async (t) =
   const first = runtime.send('first')
   await waitFor(() => fake.state.sends.length === 1)
 
+  // Re-pin to the group while the first send is in flight; the receipt waits
+  // for it and becomes the new window's first bubble.
   emitMessage(
     fake,
     group({
-      messageId: 'm-second',
+      messageId: 'm-pin',
       senderId: 'user-2',
       groupOpenid: 'group-2',
-      content: '<@!bot-1> move',
+      content: '<@!bot-1> /set-window-here',
       mentions: [{ id: 'bot-1', is_you: true }],
     }),
   )
-  const second = runtime.send('second')
   releaseFirst()
-
   assert.equal(await first, true)
-  assert.equal(await second, true)
+  await waitFor(() => fake.state.sends.length === 2)
+
+  assert.equal(await runtime.send('second'), true)
   assert.deepEqual(fake.state.sends[0].target, {
     scope: 'c2c',
     targetId: 'user-1',
@@ -205,7 +224,12 @@ test('send: concurrent sends keep target snapshots and queue order', async (t) =
   assert.deepEqual(fake.state.sends[1].target, {
     scope: 'group',
     targetId: 'group-2',
-    msgId: 'm-second',
+    msgId: 'm-pin',
+  })
+  assert.deepEqual(fake.state.sends[2].target, {
+    scope: 'group',
+    targetId: 'group-2',
+    msgId: 'm-pin',
   })
 })
 

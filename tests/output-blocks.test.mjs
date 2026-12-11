@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   attemptTexts, finalize, joinContent, makeAssistant, makeToolResult,
-} from '../src/output/blocks.mjs'
+} from '../dist/output/blocks.js'
 
 test('joinContent joins multiple blocks of the wanted type with newlines', () => {
   const content = [

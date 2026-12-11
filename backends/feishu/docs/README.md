@@ -1,8 +1,8 @@
 # Feishu backend
 
 > `feishu` 是 dsh-imi 的飞书企业自建应用 backend：只负责长连接事件、入站过滤、
-> `@` 判定、引用拼装、话题路由、输出点、分段和发送队列。会话、命令、审批/问卷、
-> preset 由 dsh-imi core 负责。
+> `@` 判定、引用拼装、窗口固定（`/set-window-here`）、话题路由、分段和串行发送。
+> 会话、命令、审批/问卷、preset 由 dsh-imi core 负责。
 >
 > 协议与取舍见 [protocol.md](protocol.md)；通用接口见
 > [backend 合同](../../../docs/design/backend-contract.md)。
@@ -87,11 +87,12 @@ node backends/feishu/login/check.mjs --help
 - `appIdEnv` / `appSecretEnv`：读取 App ID/Secret 的环境变量名。
 - `domain`：`feishu`（默认，`open.feishu.cn`）或 `lark`（`open.larksuite.com`）。
 - `allowedUsers`：按 sender `open_id` 过滤，私聊和群聊都生效；空数组 = 不限制。
-- `outboundQuote`：`none` 普通发送；`last-input` 用 reply 回复最后一条入站消息；
-  topic 会话总是 reply 以留在话题。
+  **为空时任何群成员都能用 `/set-window-here` 抢走窗口，生产环境建议配置白名单。**
+- `outboundQuote`：`none` 普通发送；`last-input` 用 reply 回复最后一条进入 core 的
+  入站消息（命令消息不算）；topic 会话总是 reply 以留在话题。
 - `stateFile`：已见 `message_id`；原子写入、权限 `0600`。
 - `connectTimeoutMs`：等待 WS `onReady` 的上限；超时启动失败。
-- `sendTimeoutMs`：一条逻辑消息从入队到完成的总预算。
+- `sendTimeoutMs`：一条逻辑消息从调用到完成的总预算。
 - `sendIntervalMs`：同一 chat 连续发送的最小间隔，默认 250ms。
 - 未知键忽略；`markdown` 首版不改变发送格式（text 消息纯文本）。
 
@@ -115,16 +116,31 @@ bot `open_id`、建立长连接并等待 ready。
   纯附件消息；其他用户的 mention 保留为 `@name` 或原 key；同一 `message_id` 去重。
 - **引用**：事件只有 `parent_id`/`root_id`，通过 `message.get` 读取被引用文本，
   拼成每行 `> ` 开头的引用块；读取失败（权限/已删除）省略引用块，只送正文。
-- **话题**：`thread_id` 进入输出点；出站用 `reply` + `reply_in_thread: true`
-  留在话题；reply 失败降级 `message.create`。
-- **输出点**：最后一个有效输入点 `{chatId, threadId, lastMessageId}`；核心的
-  `send` 发给该点。发送本身不移动输出点；没有输出点时 `send` 返回 `false`。
-- **发送**：内部 FIFO 单消费者，按 9000 字符无损分段（不拆代理对/CRLF，尽量按换行切，
-  footer 最后一行放得下时整体保留）。同一逻辑消息的分片连续发送；
-  并发 `send` 的物理气泡顺序等于调用顺序。
+  出站引用锚点（`outboundQuote: last-input`）只跟随进入 core 的消息；命令消息
+  只可作为固定回执自身的引用。
+- **窗口固定**：输出点 = **固定窗口** `{chatId, threadId}`，只有两处写入：启动后
+  首条有效输入自动固定（bootstrap，无回执），或任何聊天里的 `/set-window-here`
+  命令固定/重固定（有回执）。普通输入不再移动窗口；固定后其它聊天的普通消息
+  **静默忽略**（不调用 core、不回复、不提示旧窗口）。不持久化，重启回未固定态。
+- **命令**：剔除 `@bot` 后的正文（引用拼装**之前**）trim 后恰好
+  `/set-window-here` 才算命令；群聊需要真正 `@bot`。平台引用块不阻碍识别，
+  用户手打 `> ` 行属于正文、不算命令；带参数、多余文字、多行、大小写不同
+  都按普通输入处理。命令在 `allowedUsers` 之后截获，命中后固定/重固定到该
+  聊天（同窗口重复固定也执行）并回执固定文本 `[窗口] 已固定在此处。`，不进入 core。
+- **话题**：`thread_id` 是窗口身份的一部分（同群不同话题是不同窗口）；固定在
+  话题后，出站用 `reply` + `reply_in_thread: true` 留在该话题——重固定后即使
+  尚无新输入，也以命令消息作路由锚点，避免落回群主时间线；reply 失败降级
+  `message.create`（可能落到主时间线）。
+- **发送**：core 串行调用 `send`（上次 settle 后才发起下次）；backend 为顺序
+  async 实现：按 9000 字符无损分段（不拆代理对/CRLF，尽量按换行切，footer
+  最后一行放得下时整体保留）。同一逻辑消息的分片连续发送；调用顺序即物理
+  气泡顺序。core 的 `send` 与固定回执共用同一条内部串行链，不会并发调用平台
+  API；回执是单次投递（超时复用 `sendTimeoutMs`），失败/超时只记日志、
+  不回滚固定、不重试。
 - **失败**：业务错误/网络/超时返回 `false`，由 core 发
   `[发送失败] 消息未送达。`；不自动重放。
-- **停止**：`stop` 后不再调用 core，关闭 WS，未完成的 `send` 以 `false` 结束。
+- **停止**：`stop` 后不再调用 core、不再回执；串行链上未开始/在途的 `send`
+  以 `false` 结束，并等待链排空（有界）；关闭 WS。
 
 ## 限制与建议
 
@@ -132,7 +148,8 @@ bot `open_id`、建立长连接并等待 ready。
   引用读取需要 `im:message:readonly`，群消息读取可能还需要 `im:message.group_msg`；
   权限不足时引用降级。
 - 首版只支持文本；图片、文件、语音、富文本 `post`、interactive card、
-  card.action 回调、流式过程卡、多 bot、斜杠面板都不支持。
+  card.action 回调、流式过程卡、多 bot、斜杠面板都不支持。`/set-window-here`
+  也只识别纯文本消息（富文本 `post` 不截获）；窗口固定不持久化。
 - 飞书频率限制约 5 条/秒/chat；dsh-imi 默认 `outputIntervalSec=0` 且工具卡可见，
   多工具回合容易撞限流。建议 `/show-tools ^$ 0` 或 `/output-interval <秒>` 聚合。
 - 事件处理必须 3 秒内返回；backend 只做快速过滤，引用读取/投递异步执行。
@@ -146,8 +163,9 @@ node --test backends/feishu/tests/*.test.mjs
 ```
 
 测试全部通过注入 fake SDK/API 运行，不访问真实飞书、不绑定全局 core 端口、
-不写凭据。覆盖配置、WS 生命周期、私聊/群 mention、引用降级、话题、去重、
-分段顺序、发送错误、`stop`。
+不写凭据。覆盖配置、WS 生命周期、私聊/群 mention、引用降级、话题、窗口固定/
+重固定/静默忽略/命令识别/回执串行与失败、异步入站保序、去重、分段顺序、发送
+错误、`stop`。
 
 ## 相关文档
 

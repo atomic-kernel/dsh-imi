@@ -14,7 +14,8 @@
 - 只支持**私聊**；微信侧没有群聊入口（dsh-im 文档也明确“微信当前只支持私聊”）。
 - 只支持文本（含微信已转写的语音文本）；图片/文件/视频不进入 core。
 - 会话、命令、审批/问卷、preset、输出流控全部由 dsh-imi core 负责。
-- 一个进程只登录一个微信 bot 账号，对应 dsh-imi 的单窗口模型。
+  唯一例外：`/set-window-here` 窗口固定由 backend 截获并回执，不进入 core（见 §6）。
+- 一个进程只登录一个微信 bot 账号，对应 dsh-imi 的单窗口模型；输出点 = 固定窗口。
 
 ## 2. 登录与凭据
 
@@ -145,6 +146,11 @@ POST /ilink/bot/getupdates
 - `from_user_id` 就是会话 id（私聊）。
 - bot 自己发的消息、空文本、纯附件忽略。
 - `allowedUsers` 按 `from_user_id` 过滤；空 = 不限制。
+- 命令截获：私聊正文（文本或语音转写，引用拼装之前）`trim()` 后恰好为
+  `/set-window-here` 时由 backend 消费：固定/重固定窗口 + 回执，不调用 core。
+  私聊不按 mention 处理，没有 @ 剔除步骤；带参数、多行、大小写不同都不算命令。
+- 窗口过滤：未固定时首条有效输入固定该私聊；已固定后其它私聊的普通消息静默忽略
+  （不调用 core、不回复）。固定不持久化，重启回未固定态。
 
 ### 4.2 引用拼装
 
@@ -163,6 +169,8 @@ iLink 会在 `item_list` 里带 `ref_msg`：
 - 没有正文时用 `ref_msg.title`；
 - 仍没有（只有消息 id/时间）就省略引用块；
 - 引用内容按 dsh-imi 合同拼成每行 `> `；引用里的 `@` 不剔除。
+- 命令匹配发生在引用拼装**之前**：引用块不阻碍 `/set-window-here` 识别；用户手打
+  `> ` 行属于正文，不会被剥离。
 
 ## 5. 发消息：`sendMessage`
 
@@ -216,19 +224,34 @@ POST /ilink/bot/sendmessage
 首版可选：收到消息后发 typing，第一次 `send` 时取消；失败只记日志。通知接口在
 `start`/`stop` 时调用，失败不影响主流程。
 
+### 5.3 固定回执（backend 自发输出）
+
+`/set-window-here` 成功后发送固定文本 `[窗口] 已固定在此处。`：
+
+- 发到命令所在的私聊（`toUserId` = 新固定窗口），带该私聊最新的 `context_token`
+  和 `client_id`；
+- 与 `imi_backend_send` 共享同一个 backend 内部串行链，不与在途 `send` 并发调用
+  平台 API；排队等待不计入回执自身 deadline；
+- 回执自身复用 `sendTimeoutMs`（独立 timer + AbortController），stop 信号可提前
+  放弃；超时/失败只记日志，不重试、不回滚固定；
+- 不产生 core 事件、不算一次 flush；无 footer。
+
 ## 6. 映射到 dsh-imi backend 合同
 
 | 合同 | WeChat 实现 |
 |---|---|
 | `imi_backend_start(config, context)` | 校验 logger、凭据文件、配置；读游标；启动 `notifyStart`；启动长轮询循环；缺 token 直接抛错 |
-| `imi_backend_stop()` | abort 长轮询；`notifyStop`；清空队列；之后不再调用 core |
-| `imi_backend_send(text)` | 内部 FIFO；1800 分段；带 `context_token`；返回 boolean；有限时间 |
+| `imi_backend_stop()` | abort 长轮询；settle 在途 send 为 false；排队 send 以 false settle、排队回执跳过；有界等待内部串行链排空；`notifyStop`；之后不再调用 input |
+| `imi_backend_send(text)` | 1800 分段顺序发送（core 保证串行调用）；带 `context_token`；返回 boolean；有限时间 |
 | 入站过滤 | 私聊、去重、忽略 `message_type===2`/纯附件/空文本 |
+| 窗口固定 | 输出点 = 固定窗口 = `from_user_id`；首条有效输入 bootstrap 固定；普通输入不移动；其它聊天普通消息静默忽略；不持久化 |
+| 命令截获 | 正文（引用拼装前）`trim()` 后精确 `/set-window-here`：固定/重固定 + 回执，不调用 input；任何私聊的有效命令都放行；allowedUsers 先行 |
+| 固定回执 | 见 §5.3；共享串行链、有限时间、失败不回滚 pin |
 | 引用 | 见 §4.2 |
-| 输出点 | 最后一次有效输入的 `from_user_id`；发送前更新 |
+| 输出点 | 固定窗口（唯一写入点：bootstrap 或命令）；没有固定窗口时 send 返回 `false` |
 | 去重/游标 | `message_id` LRU + `get_updates_buf` 持久化 |
-| 并发 | 内部单消费者；调用顺序 = 气泡顺序 |
-| 无输出点 | 返回 `false` |
+| 串行 | core 保证 send 串行调用；回执与 send 共享 backend 内部单 promise 串行链，每环节有限时间；排队等待计入 send 自身 deadline |
+| 无输出点 | 未固定瞬态返回 `false`（core 在首条 input 前不会有输出，实际不可达） |
 | 日志 | `context.logger`，前缀 `[dsh-imi:backend:wechat]` |
 
 ## 7. 配置
@@ -262,8 +285,12 @@ POST /ilink/bot/sendmessage
   - 登录：QR 申请、`wait`/`scaned`/`confirmed`、`need_verifycode`、`expired` 刷新、token 文件写入；
   - 长轮询：游标传递、乱序消息排序、超时/错误退避、`-14` 停止；
   - 入站：私聊文本、语音转写、纯附件忽略、`message_type===2` 忽略、去重、白名单；
+  - 窗口固定：bootstrap 固定、命令固定/重固定（含 no-op 回执）、其它私聊静默忽略、
+    引用正文命令识别、手打 `> ` 行/带参数/多行/大小写非命令、allowedUsers 拒命令；
+  - 出站串行点：回执排在在途 send 之后、回执超时放弃、stop 跳过排队 send（false）/
+    排队回执、多聊天命令链序、排队期 deadline fire 跳过派发；
   - 引用：`ref_msg.message_item` / `title` / 缺失三种情况；
-  - 出站：1800 分段无损、顺序、并发、同一逻辑消息连续、`context_token` 回传；
+  - 出站：1800 分段无损、顺序、同一逻辑消息连续、`context_token` 回传；
   - 失败：`ret!==0`/HTTP 错误返回 false；
   - `stop` 后不再调用 core，未完成 send 返回 false。
 - 真机验证需要微信扫码/实名/PIN；不纳入 `node --test`。
@@ -276,6 +303,9 @@ POST /ilink/bot/sendmessage
 - 只支持私聊；群聊需求应走企业微信/公众号，不在本 backend 范围。
 - token 失效（`-14`）需要重新扫码；backend 停止并提示。
 - 图片/文件/语音原始附件不进入 core；语音只取微信转写文本。
+- 固定窗口（pin）只在进程内、不持久化；重启回未固定态，原窗口首条消息自愈固定。
+  重固定瞬间在途 send 仍送达旧窗口，已入队未派发的气泡送达新窗口（合同 §7 固有残余）。
+- `/set-window-here` 受 `allowedUsers` 约束；名单为空时任何能给 bot 发私聊的人都能抢窗口。
 
 ## 10. 参考
 

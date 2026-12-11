@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { render } from '../src/output/render.mjs';
+import { render } from '../dist/output/render.js';
 
 const SEP = '〰︎〰︎ .｡oO ( 🐳 ) 〰︎〰︎';
 
@@ -290,11 +290,9 @@ test('A24 markdown A sections use thematic breaks', () => {
       '',
       '**bash**(`echo hi`)',
       '',
-      '---',
-      '',
-      '```text',
+      '````text',
       'hi',
-      '```',
+      '````',
     ].join('\n'),
   );
 });

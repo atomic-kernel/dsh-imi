@@ -19,12 +19,16 @@ test('index: send before start and stop before start are safe', async () => {
   await imi_backend_stop()
 })
 
-test('index: start without context.logger fails fast with the contract message', async () => {
+test('index: start without context.logger or context.input fails fast with the contract message', async () => {
   await assert.rejects(
     imi_backend_start({}, {}),
     (error) => error.message === 'imi_backend_start: missing context.logger',
   )
   await assert.rejects(imi_backend_start({}), /missing context.logger/)
+  await assert.rejects(
+    imi_backend_start({}, { logger: silentLogger() }),
+    (error) => error.message === 'imi_backend_start: missing context.input',
+  )
 })
 
 test('index: missing credentials reject before loading the SDK', async () => {
@@ -36,7 +40,7 @@ test('index: missing credentials reject before loading the SDK', async () => {
   delete process.env.DSH_IMI_FEISHU_APP_SECRET
   try {
     await assert.rejects(
-      imi_backend_start({}, { logger: silentLogger() }),
+      imi_backend_start({}, { logger: silentLogger(), input: () => {} }),
       /missing bot credentials/,
     )
   } finally {

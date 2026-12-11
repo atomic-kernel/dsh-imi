@@ -207,6 +207,7 @@ export function makeFixture({
     retryMaxMs: runtimeOptions.retryMaxMs ?? 2,
     stopWaitMs: runtimeOptions.stopWaitMs ?? 100,
     maxRateLimitRetries: runtimeOptions.maxRateLimitRetries ?? 3,
+    replyTimeoutMs: runtimeOptions.replyTimeoutMs,
   })
   return { runtime, api: fakeApi, state: fakeState, core, logger }
 }

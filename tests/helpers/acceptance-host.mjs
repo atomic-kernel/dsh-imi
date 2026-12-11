@@ -10,19 +10,20 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { createMachine } from '../../src/output/machine.mjs'
-import { render } from '../../src/output/render.mjs'
-import { footer, formatCtx } from '../../src/output/footer.mjs'
+import { createMachine } from '../../dist/output/machine.js'
+import { render } from '../../dist/output/render.js'
+import { footer, formatCtx } from '../../dist/output/footer.js'
 import {
   expandAssistantStream, isTokenDelta, firstRecordTime, firstTokenTime,
-} from '../../src/output/stream.mjs'
-import { computeTtft, computeTps, computeThinkingMs } from '../../src/output/metrics.mjs'
-import { createSessionController } from '../../src/session/index.mjs'
-import { createInteractions } from '../../src/interactions/index.mjs'
-import { createInputController } from '../../src/input/index.mjs'
+} from '../../dist/output/stream.js'
+import { computeTtft, computeTps, computeThinkingMs } from '../../dist/output/metrics.js'
+import { createSessionController } from '../../dist/session/index.js'
+import { createInteractions } from '../../dist/interactions/index.js'
+import { createInputController } from '../../dist/input/index.js'
 import { createClock, settleMicrotasks } from './acceptance-clock.mjs'
 import { createFakeBackend } from './acceptance-backend.mjs'
 import { createFakeCtx, createFakeSession } from './acceptance-context.mjs'
+import { createMachineEventPump } from './machine-event-pump.mjs'
 import { assistantMessage, turnStart } from './acceptance-events.mjs'
 
 const DEFAULT_CORE = {
@@ -131,6 +132,9 @@ export async function createWindowHost(options = {}) {
     listModels: async (provider) => [{ provider, id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash' }],
   }
 
+  // M3：machine 事件经同步泵消费（真实运行时归事件循环；见 machine-event-pump.mjs）
+  // M4：最终在 interactions 创建后 pump.attach(machine, interactions) 绑定 Sent 消费。
+  const pump = createMachineEventPump()
   const machine = createMachine({
     logger,
     config: {
@@ -139,6 +143,7 @@ export async function createWindowHost(options = {}) {
     },
     prefsSnapshot: () => session.prefsSnapshot(),
     send: text => backend.send(text),
+    pushEvent: pump.push,
     clock,
     render,
     footer,
@@ -152,6 +157,7 @@ export async function createWindowHost(options = {}) {
     output: machine,
     dirs,
     now: () => clock.now(),
+    pushEvent: pump.push,
   })
   await session.init()
 
@@ -160,6 +166,7 @@ export async function createWindowHost(options = {}) {
     machine,
     getMainAgent: () => session.currentAgent(),
     logger,
+    pushEvent: pump.push,
   })
   const input = createInputController({
     ctx,
@@ -168,10 +175,13 @@ export async function createWindowHost(options = {}) {
     output: machine,
     interactions,
     presentation: { formatCtx },
+    pushEvent: pump.push,
   })
 
   const unwireMachine = machine.wire(ctx)
   const unwireInteractions = interactions.wire()
+  // M4：pump 绑定 interactions（Sent 事件的 fail-closed 消费）。
+  pump.attach(machine, interactions)
 
   function findAgent() {
     return session.currentAgent()

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHarness, settle } from './output-helpers.mjs'
-import { DISCARD_TEXT } from '../src/output/texts.mjs'
+import { DISCARD_TEXT } from '../dist/output/texts.js'
 
 test('resetOutputState drops open blocks/FIFO/timers/ledger and sends one DISCARD', async () => {
   const h = createHarness({ agentStatus: 'running', outputIntervalSec: 5, toolSettleDelayMs: 10_000 })

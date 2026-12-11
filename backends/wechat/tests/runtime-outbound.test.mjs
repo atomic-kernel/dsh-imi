@@ -36,7 +36,7 @@ test('send: no output, empty text and non-string return false', async (t) => {
   assert.equal(seeded.scripted.sendCalls.length, 0)
 })
 
-test('send: 1800 segmentation, concurrency order and logical-message continuity', async (t) => {
+test('send: 1800 segmentation and serial call order with logical-message continuity', async (t) => {
   const calls = []
   const { runtime, scripted } = await seededHarness(t, {
     sendHandler: async (args, index) => {
@@ -47,12 +47,9 @@ test('send: 1800 segmentation, concurrency order and logical-message continuity'
   })
 
   const longText = 'a'.repeat(1801)
-  const first = runtime.send(longText)
-  const second = runtime.send('b')
-  const [firstOk, secondOk] = await Promise.all([first, second])
+  assert.equal(await runtime.send(longText), true)
+  assert.equal(await runtime.send('b'), true)
 
-  assert.equal(firstOk, true)
-  assert.equal(secondOk, true)
   assert.equal(calls.length, 3)
   assert.equal(calls[0] + calls[1], longText)
   assert.equal(calls[0].length, 1800)
@@ -121,7 +118,7 @@ test('send: sendTimeoutMs bounds a stuck send and returns false', async (t) => {
   assert.ok(Date.now() - started < 500)
 })
 
-test('stop: aborts in-flight send, settles queue as false and never calls core after stop', async (t) => {
+test('stop: aborts in-flight send, settles it as false and never calls core after stop', async (t) => {
   const { runtime, scripted, core } = await seededHarness(t, {
     sendHandler: (args) => new Promise((resolve, reject) => {
       args.signal.addEventListener('abort', () => {

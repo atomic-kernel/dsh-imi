@@ -9,9 +9,9 @@ import {
   applyRowPatches,
   createPresetController,
   readPresetPatches,
-} from '../src/presets/index.mjs'
-import { DEFINITIONS } from '../src/presets/definitions.mjs'
-import { PrefsStore } from '../src/window/prefs.mjs'
+} from '../dist/presets/index.js'
+import { DEFINITIONS } from '../dist/presets/definitions.js'
+import { PrefsStore } from '../dist/window/prefs.js'
 
 function entry(config, { name = PRESET_PATCH_MODULE, disabled = false } = {}) {
   return { options: { name, config }, disabled }

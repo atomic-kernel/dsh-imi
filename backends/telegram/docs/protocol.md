@@ -14,6 +14,7 @@
 - 只支持文本：私聊全部消息，群聊只接受真正 `@bot` 或回复 bot 的消息。
 - 纯图片/文件/语音/贴纸等没有文字的消息不调用 core；文字 + 附件只送文字。
 - 会话、命令、审批/问卷、preset、输出流控全部由 dsh-imi core 负责。
+- `/set-window-here` 是唯一 backend 自有命令（窗口固定），core 完全无感知（§4.7、§5.4）。
 - 一个进程只登录一个 bot；多个 bot 用多个 profile/进程。
 - 首版不做 inline keyboard、callback query、富文本、媒体、编辑/删除消息。
 
@@ -95,10 +96,10 @@ node backends/telegram/login/check.mjs --token <token> --json
 | 字段 | 用途 |
 |---|---|
 | `update.update_id` | cursor、去重 |
-| `message.message_id` | 引用/回复、输出点（可选） |
+| `message.message_id` | 引用/回复、固定回执的引用对象 |
 | `message.from.id` | sender id；用于白名单、bot 自过滤 |
 | `message.from.username` | `@bot` 文本判定 |
-| `message.chat.id` | 输出点 chat_id |
+| `message.chat.id` | 固定窗口 chat_id |
 | `message.chat.type` | `private` / `group` / `supergroup` |
 | `message.text` | 文本正文 |
 | `message.caption` | 媒体消息的文字说明（有 caption 也送文字） |
@@ -148,7 +149,26 @@ node backends/telegram/login/check.mjs --token <token> --json
 
 - `message.message_thread_id` 是 topic id；出站 `sendMessage` 必须带
   `message_thread_id`，否则会发到 General。
-- 输出点保存 `{ chatId, messageThreadId }`；未带 thread 的普通群/私聊不传该字段。
+- 固定窗口保存 `{ chatId, messageThreadId }`；未带 thread 的普通群/私聊不传该字段。
+- **topic 是窗口身份的一部分**：同一群的不同 topic 视为不同窗口；重固定到另一个
+  topic 会切窗，旧 topic 的普通消息随之静默忽略。
+
+### 4.7 窗口固定（`/set-window-here`）
+
+语义见 [backend-contract §15](../../../docs/design/backend-contract.md)。实现要点：
+
+- **身份**：`windowKey = chatId + message_thread_id`（无 thread 时精确省略后缀）。
+- **bootstrap**：启动后第一条会调用 `input` 的有效消息把其所在 chat/topic 固定为窗口，
+  无回执；`allowedUsers` 拒绝、未 addressed、纯附件、剔 `@bot` 后为空等消息不触发固定。
+- **命令截获**：剔除 `@bot` 后的正文（**引用拼装之前**）trim 后恰好等于
+  `/set-window-here` 才算命令；引用回复的正文恰为命令也命中；用户手打 `> ` 行属正文；
+  带参数/多余文字/多行/大小写不同都不算。群里的命令同样要过 addressed 过滤
+  （`@bot`、`/set-window-here@<bot>` 或回复 bot），裸命令收不到。
+- **任何聊天**的有效该命令都会把窗口固定/重固定到该聊天并回执；命令不调用 `input`。
+  同窗口 no-op 重固定也回执。命令受 `allowedUsers` 约束（过滤先于截获）。
+- **其它窗口**：普通消息静默忽略——不调用 `input`、不回复、不提示旧窗口。
+- **不持久化**：重启回到未固定态，由首条有效输入自愈。
+- **引用锚点**：只跟随进入 `input` 的消息；命令消息只可作为固定回执自身的引用对象。
 
 ## 5. 出站发送
 
@@ -170,8 +190,9 @@ node backends/telegram/login/check.mjs --token <token> --json
 - 首版**不设置 `parse_mode`**，按纯文本发送；模型输出的 Markdown 原样显示。
   这是为了避免 MarkdownV2 的转义错误；后续要做富文本再单独加 HTML 转换。
 - `outboundQuote: none`：不设置 `reply_parameters`。
-- `outboundQuote: last-input`：第一段带最后一条入站消息的 `reply_parameters`；
-  后续分段不带，避免每段都引用。
+- `outboundQuote: last-input`：第一段带最后一条**进入 `input` 的**入站消息的
+  `reply_parameters`；命令重固定后旧窗口锚点不再引用，命令消息只可作为固定回执
+  自身的引用；后续分段不带，避免每段都引用。
 - `message_thread_id` 每段都带。
 - 回复目标消息被删除时 `allow_sending_without_reply: true` 仍会发送（不引用）。
 
@@ -182,6 +203,7 @@ node backends/telegram/login/check.mjs --token <token> --json
 - 分段必须无损：`join('') === 原文`；优先在换行/空格切；不拆代理对/CRLF；
   footer 所在最后一行放得下时整体保留。
 - 一条逻辑消息的多个物理消息连续发送，不被其他 `send` 插队；调用顺序 = 气泡顺序。
+  固定回执也走同一条 backend 内部串行链，不会与在途 `send` 并发调用平台 API。
 
 ### 5.3 限流与错误
 
@@ -193,18 +215,33 @@ node backends/telegram/login/check.mjs --token <token> --json
 - 其它错误（400/403/500/网络）记录日志并返回 false；不盲目重发，避免重复消息。
 - 发送失败不抛到 core；`send` 返回 false，由 core 发 `[发送失败] 消息未送达。`。
 
+### 5.4 固定回执与串行点
+
+- 回执文本固定为 `[窗口] 已固定在此处。`，发到命令所在 chat/topic；无 footer、
+  不进 core、不产生 `Sent` 事件；同窗口 no-op 重固定同样回执。
+- 回执与 `imi_backend_send` 走**同一个出站串行点**（backend 内部单 promise 链），
+  互不并发；core 的「上次 settle 后才发起下次 `send`」合同不变。
+- 回执计入该 chat 的 per-chat 发送预算；自身复用 `send` 的超时口径
+  （deadline + `AbortController`）。超时/失败只记日志，不重试、不回滚固定。
+- 顺序推论：重固定时在途 `send`（旧 target 快照）完成后回执才投递，回执恰为新窗口
+  第一条物理消息。
+- **stop**：置 `stopped` → 解除挂死回执 → abort 在途 `send`/回执 → 串行链上排队的
+  `send` 以 `false` settle、回执跳过 → 有界等待链排空后 flush 状态。
+
 ## 6. 映射到 dsh-imi backend 合同
 
 | 合同 | Telegram 实现 |
 |---|---|
 | `imi_backend_start(config, context)` | 校验 logger/token/config；`getMe`；`getWebhookInfo` 冲突检查；载入 cursor/seen；启动后台 long polling；返回 |
-| `imi_backend_stop()` | abort 长轮询；清空队列；未完成 `send` resolve false；flush 状态；之后不再调用 core |
-| `imi_backend_send(text)` | 入内部 FIFO；4000 分段；按输出点发送；有限时间返回 boolean |
-| 入站过滤 | 见 §4；一条有效气泡只调用一次 `imi_core_input` |
-| 引用 | §4.5 |
-| 输出点 | 最后一个有效输入 `{chatId, messageThreadId, lastMessageId}`；发送本身不移动 |
+| `imi_backend_stop()` | abort 长轮询；在途/排队 `send` resolve false；放弃排队回执；有界排空串行链；flush 状态；之后不再调用 input |
+| `imi_backend_send(text)` | 4000 分段顺序发送（core 保证串行调用）；按固定窗口发送；有限时间返回 boolean |
+| 入站过滤 | 见 §4；一条有效气泡只调用一次注入的 `input` |
+| 引用 | §4.5；锚点只跟随进入 `input` 的消息 |
+| 窗口固定 | 首条有效输入（bootstrap）或 `/set-window-here`（命令）；固定后其它窗口静默忽略；不持久化 |
+| 输出点 | 固定窗口 `{chatId, messageThreadId}`；唯一写入点 = 窗口固定；发送本身不移动 |
+| 固定回执 | `[窗口] 已固定在此处。`；与 `send` 共用内部串行链；计入 chat 预算；失败只记日志 |
 | 去重 | `update_id` LRU + cursor 持久化 |
-| 并发 | 内部单消费者；调用顺序 = 物理气泡顺序 |
+| 串行 | core 保证 `send` 串行调用；调用顺序 = 物理气泡顺序；回执走同一 backend 内部串行点 |
 | 无输出点 | 返回 false |
 | 日志 | `context.logger`，前缀 `[dsh-imi:backend:telegram]`；不打印 token |
 
@@ -230,7 +267,8 @@ node backends/telegram/login/check.mjs --token <token> --json
 
 - `botTokenEnv`：读取 token 的环境变量名。
 - `allowedUsers`：按 `message.from.id`（字符串化）过滤，私聊/群聊都生效。
-- `outboundQuote`：`none` 不引用；`last-input` 第一段回复最后一条入站消息。
+- `outboundQuote`：`none` 不引用；`last-input` 第一段引用最后一条进入 `input` 的
+  入站消息（命令消息只作为固定回执自身的引用）。
 - `stateFile`：cursor + 近期 update id；原子写入、权限 0600。
 - `baseUrl`：可选；默认官方 Bot API；私有网关需可信。
 - `longPollTimeoutMs` / `sendTimeoutMs` / `sendLimitPerMinute`：见上。
@@ -253,7 +291,11 @@ Telegram 没有扫码登录；Bot Token 就是凭据。
   - 私聊、群 mention（mention/text_mention/bot_command）、回复 bot；
   - bot 自过滤、allowedUsers、空文本、纯附件、重复 update；
   - 引用块格式、@bot 剥离、thread/topic；
-  - 4000 分段无损、顺序、并发、同一逻辑消息连续；
+  - 窗口固定：bootstrap、命令截获/重固定/同窗 no-op 回执、其它窗口静默忽略、
+    引用命令识别、手打 `> ` 行与带参数非命令、topic 区分、allowedUsers 拒命令；
+  - 回执排序/超时/stop：回执排在在途 send 之后、回执超时放弃、stop 跳过排队
+    send 与回执、deadline 排队期 fire、D5 锚点规则；
+  - 4000 分段无损、顺序、同一逻辑消息连续；
   - 429 重试/预算、失败返回 false；
   - stop 后不调用 core、未完成 send false；
   - 状态文件 cursor/seen 读写。
@@ -274,4 +316,4 @@ Telegram 没有扫码登录；Bot Token 就是凭据。
 
 - Telegram Bot API：<https://core.telegram.org/bots/api>
 - dsh-im：`src/channels/telegram/telegram-api.mjs`、`telegram-runtime.mjs`（仅行为参考）
-- 参考实现的 Telegram 全功能约 4.3k 行；本 backend 只实现文本、引用、话题和发送队列。
+- 参考实现的 Telegram 全功能约 4.3k 行；本 backend 只实现文本、引用、话题和串行发送。

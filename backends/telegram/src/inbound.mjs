@@ -2,7 +2,7 @@
 //
 // Pure functions: update filtering, addressed detection (entities only, never
 // a literal "@bot" in the body), body cleaning, quote assembly and forum-topic
-// extraction. The runtime owns dedupe, output-point and core delivery.
+// extraction. The runtime owns dedupe, window pinning and core delivery.
 
 export const DEFAULT_MAX_QUOTE_CHARS = 2000
 
@@ -162,15 +162,15 @@ export function buildQuote(message, { maxChars = DEFAULT_MAX_QUOTE_CHARS } = {})
   return `${lines.map((line) => `> ${line}`).join('\n')}\n`
 }
 
-/** Optional quote block followed directly by the user's body. */
-export function assembleInbound(body, message, options) {
-  return `${buildQuote(message, options)}${body}`
-}
-
 /**
  * Normalize one update into the single text bubble that may enter core.
  * Returns null for every filtered update (wrong type/chat/sender, unaddressed
  * group message, empty body after mention stripping, bot senders...).
+ *
+ * The mention-stripped, trimmed `body` is returned separately from the
+ * platform `quote` block: the backend-owned /set-window-here command must be
+ * matched on the body before quote assembly (backend contract §15), so the
+ * runtime composes `${quote}${body}` only for input().
  */
 export function normalizeInbound(update, { botId, username } = {}) {
   const updateId = updateIdOf(update)
@@ -204,7 +204,8 @@ export function normalizeInbound(update, { botId, username } = {}) {
     : null
   return {
     updateId,
-    text: assembleInbound(body, message),
+    body,
+    quote: buildQuote(message),
     chatId,
     chatType,
     messageThreadId,

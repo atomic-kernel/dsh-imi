@@ -3,10 +3,10 @@ import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { createSessionController } from '../src/session/index.mjs'
-import { createDisplayPrefs } from '../src/window/display-prefs.mjs'
-import { PrefsStore } from '../src/window/prefs.mjs'
-import { makeAgent, makeCtx, makeHandle, makeOutput, tempDir } from './session-helpers.mjs'
+import { createSessionController } from '../dist/session/index.js'
+import { createDisplayPrefs } from '../dist/window/display-prefs.js'
+import { PrefsStore } from '../dist/window/prefs.js'
+import { makeAgent, makeCtx, makeHandle, makeOutput, markerPump, tempDir } from './session-helpers.mjs'
 
 async function makeEnv(t, options = {}) {
   const dir = tempDir(t)
@@ -25,6 +25,7 @@ async function makeEnv(t, options = {}) {
     ctx,
     config: options.config ?? {},
     output,
+    pushEvent: markerPump(output),
     dirs: { prefsDir: join(dir, 'prefs'), startCwd },
     now: () => 1000,
   })
@@ -43,8 +44,8 @@ test('display-prefs defaults, config widths, setter updates and frozen snapshot'
   const first = display.snapshot()
   assert.equal(first.showTools.pattern.source, '.*')
   assert.equal(first.showTools.maxArgLines, 1)
-  assert.equal(first.showToolsResult.maxResultLines, 20)
-  assert.deepEqual({ ...first.showThinking }, { enabled: true, maxLines: 20 })
+  assert.equal(first.showToolsResult.maxResultLines, 3)
+  assert.deepEqual({ ...first.showThinking }, { enabled: true, maxLines: 3 })
   assert.equal(first.showCompact, false)
   assert.equal(first.showSubagentResult, true)
   assert.equal(first.argsLineWidth, 77)

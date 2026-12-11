@@ -14,6 +14,7 @@
 - 只支持文本：私聊全部消息，群聊只接受真正 `@bot` 的消息。
 - 纯图片/文件/语音/卡片等没有文本的消息不调用 core；文字消息的附件忽略。
 - 会话、命令、审批/问卷、preset、输出流控全部由 dsh-imi core 负责。
+  唯一例外：backend 自有 `/set-window-here` 窗口固定命令（合同 §15，见 §4.1/§5.1）。
 - 一个进程只登录一个应用/机器人；多个应用用多个 profile/进程。
 - 首版不做 interactive card、card.action 回调、流式过程卡、语音、多 bot、斜杠面板。
 
@@ -95,7 +96,7 @@ await ws.start({ eventDispatcher: dispatcher })
   应异步执行，不能阻塞 handler。
 - `WSClient` 的 `onReady` / `onError` / `onReconnecting` / `onReconnected` 用于
   启动等待和状态日志；`start` 时等待 `onReady` 或超时。
-- `stop` 时调用 `wsClient.close({ force: true })`，清空发送队列，未完成 `send` 返回 false。
+- `stop` 时调用 `wsClient.close({ force: true })`，在途 `send` 返回 false。
 
 ### 3.2 事件字段
 
@@ -133,6 +134,23 @@ await ws.start({ eventDispatcher: dispatcher })
   其他用户的 mention 保留为 `@name`（事件带名字时）或原 key；删除后为空（只 @bot）
   不调用 core。
 
+**固定窗口过滤与 `/set-window-here`**（合同 §5/§7/§15）：
+
+- 未固定：第一条会调用 core 的有效消息把它所在的聊天固定为窗口
+  `{ chatId, thread_id }`（bootstrap，无回执）；到达这里的消息已经过上面的
+  全部过滤，所以被拒/纯附件/剔 @ 后为空都不会误固定。
+- 已固定：只有固定窗口的消息进入 core；`thread_id` 是窗口身份的一部分
+  （同群不同话题是不同窗口）；其他聊天的普通消息静默忽略——不调用 core、
+  不回复、不提示旧窗口。
+- 命令：剔除 `@bot` 后的正文（引用拼装**之前**）trim 后恰好
+  `/set-window-here` 时截获。平台引用块不阻碍识别（正文是命令即命中）；
+  用户手打 `> ` 行是正文、不剥离；带参数/多余文字/多行/大小写不同都不是
+  命令，按普通输入处理。命令在 `allowedUsers` 过滤**之后**识别，任何聊天都
+  可固定/重固定并回执 `[窗口] 已固定在此处。`；不调用 core。群聊命令仍须
+  真正 `@bot`（沿用上面的群聊准入）。
+- 顺序：引用读取是异步的；固定/命令决策在入站保序管道内与 `input()` 调用
+  同序（命令不会超车，也不会丢消息）。命令不读取引用内容。
+
 ### 4.2 引用
 
 事件只带 `parent_id` / `root_id`，**不带引用正文**。需要：
@@ -150,10 +168,13 @@ await ws.start({ eventDispatcher: dispatcher })
 - `thread_id` 是话题 id；群话题/托管话题的消息都带。
 - **不能**用 `receive_id_type=thread_id` 新建消息（会报错）；只能在
   `message.reply` 上带 `reply_in_thread: true`。
-- 输出点保存 `{ chatId, threadId, lastMessageId }`。有 `thread_id` 时，出站用
-  `reply` 到最后一条入站消息并带 `reply_in_thread: true`；reply 失败降级为
-  `message.create`（可能落到主时间线，但保证消息不丢）。
-- 没有 topic 的普通群/私聊按 `outboundQuote` 决定 create 或 reply。
+- 窗口身份是 `{ chatId, thread_id }`。固定在话题后，出站用 `reply` 到该话题内
+  的一条消息并带 `reply_in_thread: true`：该窗口有新输入时用最后一条输入消息；
+  重固定到话题且尚无新输入时用命令消息作**路由锚点**（与出站引用锚点分离），
+  避免落到群主时间线。没有路由锚点时降级 `message.create`（可能落到主时间线，
+  但保证消息不丢）。
+- 没有 topic 的普通群/私聊按 `outboundQuote` 决定 create 或 reply；`last-input`
+  的引用锚点只跟随进入 core 的消息，命令消息只可用于固定回执自身的引用。
 
 ## 5. 出站发送
 
@@ -185,17 +206,22 @@ POST /open-apis/im/v1/messages/<message_id>/reply
 - `content` 必须是 JSON 字符串；文本内容为 `JSON.stringify({ text })`。
 - 响应 `{ code, msg, data: { message_id } }`；`code !== 0` 视为失败。
 - `outboundQuote: none`：普通会话用 create；有 topic 时为保话题仍用 reply。
-- `outboundQuote: last-input`：用 reply 到最后一条入站消息；有 topic 时带
-  `reply_in_thread: true`。
+- `outboundQuote: last-input`：用 reply 到最后一条进入 core 的入站消息；有
+  topic 时带 `reply_in_thread: true`。
 - 回复消息被删除/不可见时，降级为 create；不重放失败消息。
+- 固定回执（`/set-window-here`）与 core 的 `send` 共用出站串行链：有 topic 或
+  `outboundQuote: last-input` 时 reply 到命令消息（带 `reply_in_thread`），
+  否则 create 到该聊天；单次尝试、有限时间（`replyTimeoutMs`，默认
+  `sendTimeoutMs`），失败/超时只记日志，不重试、不做 reply→create 降级、
+  不回滚固定结果。
 
 ### 5.2 分段与顺序
 
 - 参考实现按 **9000 字符**切分文本；首版沿用该上限，给平台/JSON 留余量。
 - 分段无损：`join('') === 原文`；优先换行，不拆代理对；footer 最后一行放得下时整体保留。
-- 内部 FIFO 单消费者；一条逻辑消息的多个物理消息连续发送；`send` 调用顺序 = 气泡顺序。
+- core 保证串行调用；一条逻辑消息的多个物理消息连续发送；`send` 调用顺序 = 气泡顺序。
 - 建议同一 chat 的连续发送保持约 250ms 间隔（平台频率限制约 5 条/秒/chat）；
-  首版在发送队列内串行即可，文档建议高风险场景用 `/output-interval` 聚合。
+  首版依赖 core 的串行调用即可，文档建议高风险场景用 `/output-interval` 聚合。
 
 ### 5.3 错误与限流
 
@@ -210,14 +236,16 @@ POST /open-apis/im/v1/messages/<message_id>/reply
 | 合同 | Feishu 实现 |
 |---|---|
 | `imi_backend_start(config, context)` | 校验 logger/App ID/Secret/config；动态加载 SDK；创建 Client/EventDispatcher/WSClient；取 bot open_id；等待 WS ready 或超时；返回 |
-| `imi_backend_stop()` | 关闭 WS（force）；清空发送队列；未完成 `send` false；flush seen 状态；之后不再 core |
-| `imi_backend_send(text)` | 内部 FIFO；9000 分段；按输出点 create/reply；有限时间 boolean |
-| 入站过滤 | §4.1；一条有效气泡只调用一次 `imi_core_input` |
-| 引用 | §4.2，失败降级无引用 |
-| 输出点 | 最后一个有效输入 `{chatId, threadId, lastMessageId}`；发送本身不移动 |
+| `imi_backend_stop()` | 关闭 WS（force）；排队/在途 `send` false；回执放弃；等待串行链排空（有界）；flush seen 状态；之后不再 input |
+| `imi_backend_send(text)` | 9000 分段顺序发送（core 保证串行调用）；按固定窗口 create/reply；有限时间 boolean |
+| 入站过滤 | §4.1（含固定窗口过滤）；一条有效气泡只调用一次注入的 `input` |
+| 引用 | §4.2，失败降级无引用；出站引用锚点只跟随进入 core 的消息 |
+| 窗口固定 | bootstrap = 首条有效输入；`/set-window-here` = 命令固定/重固定；`{chatId, threadId}`，不持久化 |
+| 固定命令 | 剔 `@bot` 后正文（引用拼装前）trim 精确匹配；`allowedUsers` 后截获；不调 `input`，回执固定文本 |
+| 输出点 | 固定窗口 `{chatId, threadId}`；唯一写入点 = bootstrap/命令；发送本身不移动 |
 | 去重 | `message_id` + 持久化近期 id |
-| 并发 | 内部单消费者；调用顺序 = 物理气泡顺序 |
-| 无输出点 | 返回 false |
+| 串行 | core 保证串行调用；backend 内部串行点合流 `send` 与固定回执；调用顺序 = 物理气泡顺序 |
+| 无输出点 | 未固定时返回 false |
 | 日志 | `context.logger`，前缀 `[dsh-imi:backend:feishu]`；不打印 secret/token/content |
 
 ## 7. 配置
@@ -243,12 +271,14 @@ POST /open-apis/im/v1/messages/<message_id>/reply
 
 - `appIdEnv` / `appSecretEnv`：读取 App ID/Secret 的环境变量名。
 - `domain`：`feishu`（默认）或 `lark`。
-- `allowedUsers`：按 sender `open_id` 过滤；空 = 不限制。
-- `outboundQuote`：`none` 普通 create；`last-input` reply 最后一条入站消息；
-  topic 会话总是 reply 以留在话题。
+- `allowedUsers`：按 sender `open_id` 过滤；空 = 不限制。**为空时任何群成员都能用
+  `/set-window-here` 抢走窗口，生产环境建议配置白名单。**
+- `outboundQuote`：`none` 普通 create；`last-input` reply 最后一条进入 core 的
+  入站消息（命令消息不算）；topic 会话总是 reply 以留在话题。
 - `stateFile`：已见 `message_id`；原子写入、权限 0600。
 - `connectTimeoutMs`：等待 WS `onReady` 的上限；超时失败。
-- `sendTimeoutMs` / `sendIntervalMs`：发送总预算/节流间隔。
+- `sendTimeoutMs` / `sendIntervalMs`：发送总预算/节流间隔；固定回执复用同一
+  超时口径（测试可注入 `replyTimeoutMs`，默认等于 `sendTimeoutMs`）。
 - 未知键忽略；`markdown` 首版不改变发送格式（text 消息纯文本）。
 
 ## 8. 登录/检查目录
@@ -272,7 +302,11 @@ POST /open-apis/im/v1/messages/<message_id>/reply
   - text content 解析、mention key 删除、空文本忽略；
   - 引用 message.get 成功/权限失败降级；
   - 话题 reply_in_thread、reply 失败降级 create；
-  - 9000 分段无损、顺序、并发、节流；
+  - 窗口固定 bootstrap、命令固定/重固定（同窗口 no-op 也回执）、其他窗口静默忽略；
+  - 命令识别：平台引用正文命中、手打 `> ` 行/带参数/多行/大小写不算、allowedUsers 先于截获；
+  - 回执排在旧窗口在途 send 之后、超时放弃、单次投递不重试/不降级、stop 跳过排队 op；
+  - 异步引用保序下命令不超车；话题/主线是两个窗口及 topic 路由锚点；
+  - 9000 分段无损、顺序、节流；
   - 发送业务错误/失败返回 false；
   - stop 后不调用 core、未完成 send false。
 - 真机验证需要飞书企业自建应用、长连接事件订阅、权限发布和测试群/私聊；
@@ -281,6 +315,8 @@ POST /open-apis/im/v1/messages/<message_id>/reply
 ## 10. 风险与未决
 
 - **权限/发布**是最大外部风险：事件订阅、scope、应用发布、机器人入群缺一不可。
+- `/set-window-here` 只识别纯文本消息（`post` 富文本不截获）；群命令须真正
+  `@bot`；固定窗口不持久化，重启后由首条有效输入重新固定。
 - SDK 的 WS 生命周期/停止/重连需要真实联调；参考项目为 handshake 做过补丁，
   首版应 pin SDK 版本并测反复启停。
 - 引用需要二次 `message.get`，群消息权限不足会降级为无引用。
@@ -296,4 +332,4 @@ POST /open-apis/im/v1/messages/<message_id>/reply
 - 接收消息事件：<https://open.feishu.cn/document/server-docs/im-v1/message/events/receive>
 - SDK：`@larksuiteoapi/node-sdk`
 - dsh-im：`src/channels/feishu/feishu-runtime.mjs`、`bridge.mjs`、`message-utils.mjs`
-  （仅行为参考；其全功能约 15.8k 行，本 backend 只实现文本/引用/话题/发送队列）。
+  （仅行为参考；其全功能约 15.8k 行，本 backend 只实现文本/引用/话题/串行发送）。

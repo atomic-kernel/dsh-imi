@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { parseSlash } from '../src/input/slash.mjs'
+import { parseSlash } from '../dist/input/slash.js'
 import { createHost } from './input-helpers.mjs'
 
 test('parseSlash matches dsh-tui grammar without trimming', () => {

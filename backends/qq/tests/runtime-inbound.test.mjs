@@ -187,12 +187,15 @@ test('inbound: attachment-only quote is omitted and bot self/empty bodies are ig
 })
 
 test('inbound: allowedUsers filters both c2c and group by openid', async (t) => {
-  const { core, fake } = await startRuntime(t, {
-    config: { allowedUsers: ['user-ok'] },
-  })
-  emitMessage(fake, c2c({ messageId: 'c-bad', senderId: 'user-bad', content: 'bad' }))
+  // One runtime per chat: the window pin is chat-level.
+  const dm = await startRuntime(t, { config: { allowedUsers: ['user-ok'] } })
+  emitMessage(dm.fake, c2c({ messageId: 'c-bad', senderId: 'user-bad', content: 'bad' }))
+  emitMessage(dm.fake, c2c({ messageId: 'c-ok', senderId: 'user-ok', content: 'ok' }))
+  assert.deepEqual(dm.core, ['ok'])
+
+  const grp = await startRuntime(t, { config: { allowedUsers: ['user-ok'] } })
   emitMessage(
-    fake,
+    grp.fake,
     group({
       messageId: 'g-bad',
       senderId: 'user-bad',
@@ -200,9 +203,8 @@ test('inbound: allowedUsers filters both c2c and group by openid', async (t) => 
       mentions: [{ id: 'bot-1', is_you: true }],
     }),
   )
-  emitMessage(fake, c2c({ messageId: 'c-ok', senderId: 'user-ok', content: 'ok' }))
   emitMessage(
-    fake,
+    grp.fake,
     group({
       messageId: 'g-ok',
       senderId: 'user-ok',
@@ -210,7 +212,7 @@ test('inbound: allowedUsers filters both c2c and group by openid', async (t) => 
       mentions: [{ id: 'bot-1', is_you: true }],
     }),
   )
-  assert.deepEqual(core, ['ok', 'ok group'])
+  assert.deepEqual(grp.core, ['ok group'])
 })
 
 test('inbound: duplicate messageId is dropped by LRU dedupe', async (t) => {

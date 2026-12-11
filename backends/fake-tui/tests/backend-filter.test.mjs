@@ -92,19 +92,24 @@ test('dm: no mention processing and no trim', async () => {
 })
 
 test('allowedUsers filters group and dm by senderUsername', async () => {
-  const { fake, core } = await setup({ allowedUsers: ['alice'] })
-  emitGroup(fake, { id: 'm1', senderUsername: 'bob', text: '@dshbot hi', mentions: ['bot-1'] })
-  emitDm(fake, { message: { id: 'd1', senderId: 'u2', senderUsername: 'bob', text: 'hi' } })
-  assert.equal(core.length, 0)
-  emitGroup(fake, { id: 'm2', senderUsername: 'alice', text: '@dshbot hi', mentions: ['bot-1'] })
-  emitDm(fake, {
+  // group (fresh runtime, unpinned): bob rejected, alice accepted
+  const group = await setup({ allowedUsers: ['alice'] })
+  emitGroup(group.fake, { id: 'm1', senderUsername: 'bob', text: '@dshbot hi', mentions: ['bot-1'] })
+  assert.equal(group.core.length, 0)
+  emitGroup(group.fake, { id: 'm2', senderUsername: 'alice', text: '@dshbot hi', mentions: ['bot-1'] })
+  assert.equal(group.core.length, 1)
+  // dm (fresh runtime, unpinned): bob rejected, alice accepted
+  const dm = await setup({ allowedUsers: ['alice'] })
+  emitDm(dm.fake, { message: { id: 'd1', senderId: 'u2', senderUsername: 'bob', text: 'hi' } })
+  assert.equal(dm.core.length, 0)
+  emitDm(dm.fake, {
     conversation: { id: 'dm_2', peer: { username: 'alice' } },
     message: { id: 'd2', senderId: 'u3', senderUsername: 'alice', text: 'hi' },
   })
-  assert.equal(core.length, 2)
+  assert.equal(dm.core.length, 1)
 })
 
-test('output point moves before core input and only for accepted messages', async () => {
+test('window stays pinned; only accepted inputs update the quote anchor', async () => {
   const sent = []
   let runtimeRef
   let inCore = false

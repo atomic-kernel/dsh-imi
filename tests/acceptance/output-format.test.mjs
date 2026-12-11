@@ -38,7 +38,7 @@ test('plain blocks in one flush are joined by the separator line', async () => {
   assertFooter(h.texts()[0], { status: 'running' })
 })
 
-test('markdown A/B sections use thematic breaks and fences', async () => {
+test('markdown A/B sections use thematic breaks and call/result blank lines', async () => {
   const h = createMachineHarness({ agentStatus: 'running', prefs: markdownPrefs() })
   prepareTurn(h)
   h.emit(assistantMessage({ turn: 1, step: 1, text: 'hello', time: 1000 }))
@@ -57,10 +57,9 @@ test('markdown A/B sections use thematic breaks and fences', async () => {
     'hello',
     '\n\n---\n\n',
     '**bash**(`echo hi`)',
-    '\n\n---\n\n',
-    '```text',
+    '\n\n````text',
     'hi',
-    '```',
+    '````',
   ])
   // Markdown footer is its own paragraph (blank line), not a soft break.
   assert.match(bubble, /\n\nctx .* · running · /u)
@@ -108,10 +107,10 @@ test('markdown C block has no call header and no thematic break', async () => {
   await h.settle()
 
   assert.equal(h.texts().length, 3)
-  assert.match(h.texts()[2], /^\*\*\[工具结果\]\*\* bash\n\n```text\nhi\n```/u)
+  assert.match(h.texts()[2], /^\*\*\[工具结果\]\*\* bash\n\n````text\nhi\n````/u)
 })
 
-test('markdown zero result lines keep the thematic break before status', async () => {
+test('markdown zero result lines keep a blank line before status', async () => {
   const h = createMachineHarness({
     agentStatus: 'running',
     prefs: markdownPrefs({
@@ -129,7 +128,7 @@ test('markdown zero result lines keep the thematic break before status', async (
   await h.advance(500)
 
   const bubble = h.texts()[0]
-  assertBodyContains(bubble, ['**bash**(`c`)', '\n\n---\n\n', '[exit code: 1]'])
+  assertBodyContains(bubble, ['**bash**(`c`)', '\n\n', '`[exit code: 1]`'])
 })
 
 test('empty separator joins blocks with a blank line', async () => {

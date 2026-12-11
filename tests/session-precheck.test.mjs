@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { precheckResumable } from '../src/session/precheck.mjs'
+import { precheckResumable } from '../dist/session/precheck.js'
 
 function persistenceWith(open) {
   return { open }

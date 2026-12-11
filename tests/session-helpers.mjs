@@ -77,6 +77,17 @@ export function makeOutput({ attachFails = false } = {}) {
   }
 }
 
+/**
+ * M4：marker 事件 → fake output 批量丢弃括号的同步消费（等价事件循环的
+ * marker 分发；Begin/End 直调 fake output，保持 call-sequence 断言形状）。
+ */
+export function markerPump(output) {
+  return (event) => {
+    if (event?.type === 'marker' && event.marker === 'BeginLoss') output.beginInputLossBatch()
+    if (event?.type === 'marker' && event.marker === 'EndLoss') output.endInputLossBatch()
+  }
+}
+
 export function makeCtx(overrides = {}) {
   const warnings = []
   const ctx = {

@@ -1,7 +1,8 @@
 // output 单测共享 harness（不是测试文件本身）：fake clock/ctx/send/render/footer/metrics。
 // 不依赖 presentation/foundation 的实现文件。
 
-import { createMachine } from '../src/output/machine.mjs'
+import { createMachine } from '../dist/output/machine.js'
+import { createMachineEventPump } from './helpers/machine-event-pump.mjs'
 
 export function createClock(start = 1000) {
   let now = start
@@ -123,7 +124,10 @@ export function createHarness(options = {}) {
     clock,
   }
   const ctx = createCtx(options.ctx)
-  const machine = createMachine(deps)
+  // M3：machine 事件经同步泵消费（真实运行时归事件循环；见 helpers/machine-event-pump.mjs）
+  const pump = createMachineEventPump()
+  const machine = createMachine({ ...deps, pushEvent: pump.push })
+  pump.attach(machine)
   machine.wire(ctx)
   const agent = options.agent ?? { session: { id: 'main' }, status: options.agentStatus ?? 'idle' }
   if (options.attach !== false) machine.attachMainAgent(agent)

@@ -2,10 +2,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
-import { createInteractions } from '../src/interactions/index.mjs'
+import { createInteractions } from '../dist/interactions/index.js'
 import { createHarness, flush, hostErrorShape, makeFakeCtx, makeFakeMachine, makeLogger } from './interactions-helpers.mjs'
 
-const SRC_FILES = ['index.mjs', 'parse.mjs', 'texts.mjs'].map(name =>
+const SRC_FILES = ['index.ts', 'parse.ts', 'texts.ts'].map(name =>
   fileURLToPath(new URL(`../src/interactions/${name}`, import.meta.url)))
 
 test('wire：注册两个 waterfall、幂等返回同一 disposer、disposer 只注销', async () => {
@@ -37,6 +37,7 @@ test('dispose 后捕获到的 handler fail-closed，不悬挂', async () => {
   const machine = makeFakeMachine()
   const interactions = createInteractions({
     ctx: fake.ctx, machine, getMainAgent: () => ({}), logger: makeLogger(),
+    pushEvent: () => {},
   })
   interactions.wire()
   const approvalHandler = fake.handlers.get('approval/request')
@@ -86,6 +87,7 @@ test('getMainAgent 抛错 → log + next()，不接管', async () => {
   const machine = makeFakeMachine()
   const interactions = createInteractions({
     ctx: fake.ctx, machine, getMainAgent: () => { throw new Error('session unavailable') }, logger,
+    pushEvent: () => {},
   })
   interactions.wire()
   let nextCalls = 0
@@ -148,6 +150,7 @@ test('wire 半注册：第二个 ctx.on 抛错 → 注销第一个并抛，后�
   }
   const interactions = createInteractions({
     ctx, machine: makeFakeMachine(), getMainAgent: () => ({}), logger: makeLogger(),
+    pushEvent: () => {},
   })
   assert.throws(() => interactions.wire(), /register failed/)
   assert.deepEqual(firstDisposers, ['approval/request', 'dispose:approval/request'])
@@ -162,10 +165,11 @@ test('wire 半注册：第二个 ctx.on 抛错 → 注销第一个并抛，后�
 test('工厂依赖校验：缺 ctx.on / machine 方法 / getMainAgent / logger 时抛', () => {
   const base = {
     ctx: { on() {} }, machine: makeFakeMachine(), getMainAgent: () => ({}), logger: makeLogger(),
+    pushEvent: () => {},
   }
   assert.throws(() => createInteractions({ ...base, ctx: {} }), /missing ctx\.on/)
-  assert.throws(() => createInteractions({ ...base, machine: { ...makeFakeMachine(), sendRealtime: undefined } }),
-    /missing machine\.sendRealtime/)
+  assert.throws(() => createInteractions({ ...base, machine: { ...makeFakeMachine(), sendRealtimeSeq: undefined } }),
+    /missing machine\.sendRealtimeSeq/)
   assert.throws(() => createInteractions({ ...base, getMainAgent: undefined }), /missing getMainAgent/)
   assert.throws(() => createInteractions({ ...base, logger: {} }), /missing logger\.warn/)
   assert.throws(() => createInteractions({ ...base, logger: () => {} }), /missing logger\.warn/)
@@ -184,6 +188,7 @@ test('logger 接受 DSH callable LoggerService（typeof function + .warn）', as
     machine,
     getMainAgent: () => { throw new Error('no main agent') },
     logger,
+    pushEvent: () => {},
   })
   interactions.wire()
 

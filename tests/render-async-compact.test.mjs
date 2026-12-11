@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { render } from '../src/output/render.mjs';
+import { render } from '../dist/output/render.js';
 
 const DEFAULT_PREFS = {
   showTools: { pattern: /.*/, maxArgLines: 1 },

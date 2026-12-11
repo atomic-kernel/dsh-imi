@@ -6,7 +6,7 @@ import {
   firstRecordTime,
   firstTokenTime,
   isTokenDelta,
-} from '../src/output/stream.mjs';
+} from '../dist/output/stream.js';
 
 test('S1 raw block-start plus packed reasoning run', () => {
   const expanded = expandAssistantStream([

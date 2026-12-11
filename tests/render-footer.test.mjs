@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { footer, formatCtx } from '../src/output/footer.mjs';
+import { footer, formatCtx } from '../dist/output/footer.js';
 
 test('F1 complete footer', () => {
   assert.equal(

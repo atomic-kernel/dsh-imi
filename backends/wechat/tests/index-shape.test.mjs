@@ -13,11 +13,15 @@ test('index: exports exactly the three backend contract functions', async () => 
   )
 })
 
-test('index: logger check is first and uses the exact contract message', async () => {
+test('index: context checks are first and use the exact contract messages', async () => {
   const { imi_backend_start, imi_backend_stop } = await import('../src/index.mjs')
   await assert.rejects(
     imi_backend_start({}, {}),
     (error) => error.message === 'imi_backend_start: missing context.logger',
+  )
+  await assert.rejects(
+    imi_backend_start({}, { logger: silentLogger() }),
+    (error) => error.message === 'imi_backend_start: missing context.input',
   )
   await imi_backend_stop()
 })
@@ -32,7 +36,7 @@ test('index: missing token file fails start with a login hint', async (t) => {
     imi_backend_start({
       tokenFile: join(dir, 'missing.json'),
       stateFile: join(dir, 'state.json'),
-    }, { logger: silentLogger() }),
+    }, { logger: silentLogger(), input: () => {} }),
     (error) => error.code === 'TOKEN_MISSING' && error.message.includes('login script'),
   )
 })

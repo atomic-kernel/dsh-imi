@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   parseOutputInterval, parseShowRule, parseShowThinking,
-} from '../src/input/slash.mjs'
+} from '../dist/input/slash.js'
 import { createHost } from './input-helpers.mjs'
 
 test('parseOutputInterval accepts plain decimals in 0..86400 only', () => {
@@ -28,10 +28,11 @@ test('parseShowRule needs a non-empty compilable regex and integer >= -1', () =>
   assert.equal(parseShowRule('.* 1.5'), null)
 })
 
-test('parseShowThinking is exactly <on|off> <integer>', () => {
+test('parseShowThinking accepts an optional line count defaulting to 3', () => {
   assert.deepEqual(parseShowThinking('on 20'), { enabled: true, maxLines: 20 })
   assert.deepEqual(parseShowThinking('off -1'), { enabled: false, maxLines: -1 })
-  assert.equal(parseShowThinking('on'), null)
+  assert.deepEqual(parseShowThinking('on'), { enabled: true, maxLines: 3 })
+  assert.deepEqual(parseShowThinking('off'), { enabled: false, maxLines: 3 })
   assert.equal(parseShowThinking('ON 20'), null)
   assert.equal(parseShowThinking('on 2x'), null)
   assert.equal(parseShowThinking('on 1.5'), null)
@@ -86,11 +87,17 @@ test('/show-tools argument rules and usage texts', async () => {
   assert.equal(host.sends().at(-1), '用法：/show-tools-result <正则> <行数>')
 })
 
-test('/show-thinking and on/off commands keep old setting on invalid input', async () => {
+test('/show-thinking defaults omitted lines to 3 and keeps old setting on invalid input', async () => {
   const host = createHost()
   await host.controller.handleInput('/show-thinking on')
-  assert.equal(host.sends().at(-1), '用法：/show-thinking <on|off> <行数>')
-  assert.equal(host.calls.filter(call => call.type === 'setShowThinking').length, 0)
+  assert.equal(host.sends().at(-1), '思考：on，最多 3 行。')
+  assert.deepEqual(host.calls.find(call => call.type === 'setShowThinking'), {
+    type: 'setShowThinking', enabled: true, maxLines: 3,
+  })
+
+  await host.controller.handleInput('/show-thinking bad')
+  assert.equal(host.sends().at(-1), '用法：/show-thinking <on|off> [行数]')
+  assert.equal(host.calls.filter(call => call.type === 'setShowThinking').length, 1)
 
   await host.controller.handleInput('/show-thinking off 3')
   assert.equal(host.sends().at(-1), '思考：off，最多 3 行。')

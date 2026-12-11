@@ -51,25 +51,35 @@ function updatesBatch() {
   ]
 }
 
-test('runtime inbound: filters updates and delivers each accepted bubble once', async (t) => {
+test('runtime inbound: filters updates and delivers the first pinned-window bubble', async (t) => {
   const fixture = await startFixture(t, { stateOptions: { cursor: 200 } })
   fixture.api.pushUpdates(updatesBatch())
 
-  await waitFor(() => fixture.core.length === 5)
-  assert.deepEqual(fixture.core, [
-    'private hello',
-    'mention text',
-    'text mention',
-    '/status',
-    '> quoted\nreply body',
-  ])
+  await waitFor(() => fixture.core.length === 1)
+  // The private update comes first and pins chat 500; every valid group update
+  // in the same batch belongs to another window and is silently ignored.
+  assert.deepEqual(fixture.core, ['private hello'])
   assert.equal(fixture.state.state.cursor, 210)
   assert.deepEqual(fixture.state.state.seen, [200, 201, 202, 203, 204, 205, 206, 207, 208, 209])
   assert.ok(fixture.state.state.saves.length >= 1)
   assert.ok(fixture.logger.entries.some((entry) => entry.args[0].includes('accepted private')))
   for (const entry of fixture.logger.entries) {
     assert.equal(entry.args.join(' ').includes('private hello'), false)
+    assert.equal(entry.args.join(' ').includes('accepted group'), false)
   }
+})
+
+test('runtime inbound: group addressing forms are accepted in the pinned window', async (t) => {
+  const fixture = await startFixture(t, { stateOptions: { cursor: 200 } })
+  fixture.api.pushUpdates(updatesBatch().slice(1)) // group batch only
+
+  await waitFor(() => fixture.core.length === 4)
+  assert.deepEqual(fixture.core, [
+    'mention text',
+    'text mention',
+    '/status',
+    '> quoted\nreply body',
+  ])
 })
 
 test('runtime inbound: duplicate update ids are ignored within and across batches', async (t) => {
@@ -115,7 +125,7 @@ test('runtime inbound: allowedUsers filters by Telegram user id', async (t) => {
   assert.ok(fixture.logger.entries.some((entry) => entry.args[0].includes('allowedUsers')))
 })
 
-test('runtime inbound: output point exists before core runs', async (t) => {
+test('runtime inbound: pinned window exists before core runs', async (t) => {
   let runtime = null
   const replies = []
   const fixture = await startFixture(t, {
@@ -171,7 +181,7 @@ test('runtime inbound: stop blocks a poll result that arrives afterwards', async
   assert.equal(await fixture.runtime.send('after stop'), false)
 })
 
-test('runtime inbound: topic thread id reaches the output point', async (t) => {
+test('runtime inbound: pinned topic thread id reaches send routing', async (t) => {
   const fixture = await startFixture(t, { stateOptions: { cursor: 60 } })
   fixture.api.pushUpdates([
     groupUpdate({

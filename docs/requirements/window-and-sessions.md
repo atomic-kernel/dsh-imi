@@ -162,12 +162,14 @@ ctx: 13k/64k (20%)
 ├─ model.json        # { provider, model }
 ├─ effort.json       # { reasoningEffort }
 ├─ permission.json   # { permissionPreset }
-└─ agent-preset.json # { preset }
+├─ agent-preset.json # { preset }
+└─ window.json       # /output-interval 与 /show-* 的窗口属性
 ```
 
 - 用户级共享，不按 bot 分 key。
 - 启动时 seed 窗口；`/model`、`/effort`、`/permission` 写偏好 + 窗口；有活动会话时按命令规则应用。preset 的默认值规则见 [Agent presets](agent-presets.md)。
-- `/new` 重新读取偏好；`/resume` 会话覆盖显示，但不回写偏好。
+- 窗口属性（`/output-interval`、`/show-*`）启动时从 `window.json` 恢复；命令修改后立即写回。`/new`、`/resume` 不重读 `window.json`。
+- `/new` 重新读取共享偏好；`/resume` 会话覆盖显示，但不回写偏好。
 - `/resume` 后再 `/new` 会回到最后一次 `/model` / `/permission` 的共享偏好。
 - cwd 不落偏好：启动 git root；`/new <路径>` 更新；`/resume` 从会话更新；进程重启回启动目录。
 - 偏好缺失时用 profile 的 `provider` / `model` / `reasoningEffort` / `permissionPreset`

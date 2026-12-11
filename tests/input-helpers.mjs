@@ -1,6 +1,6 @@
 // input 单测共享 FakeHost（不是测试文件本身）。不启 DSH、不写 HOME、无真实 timer/sleep。
 
-import { createInputController } from '../src/input/index.mjs'
+import { createInputController } from '../dist/input/index.js'
 
 export function createHost(overrides = {}) {
   const calls = []
@@ -37,7 +37,7 @@ export function createHost(overrides = {}) {
   const prefs = {
     showTools: { pattern: /.*/, maxArgLines: 1 },
     showToolsResult: { pattern: /.*/, maxResultLines: 20 },
-    showThinking: { enabled: true, maxLines: 20 },
+    showThinking: { enabled: true, maxLines: 3 },
     showCompact: false,
     showSubagentResult: true,
     argsLineWidth: 150,
@@ -118,6 +118,7 @@ export function createHost(overrides = {}) {
       record({ type: 'setPermission', name })
       return state.results.setPermission
     },
+    setOutputInterval: async (sec) => record({ type: 'setOutputInterval', sec }),
     presetList: async () => {
       record({ type: 'presetList' })
       return state.presetList
@@ -217,6 +218,12 @@ export function createHost(overrides = {}) {
     },
   }
 
+  // M4：marker 事件 → fake output 批量丢弃括号的同步消费（等价事件循环分发）。
+  const pushEvent = (event) => {
+    if (event?.type === 'marker' && event.marker === 'BeginLoss') output.beginInputLossBatch()
+    if (event?.type === 'marker' && event.marker === 'EndLoss') output.endInputLossBatch()
+  }
+
   Object.assign(state, overrides.state)
   Object.assign(fields, overrides.fields)
   Object.assign(prefs, overrides.prefs)
@@ -226,7 +233,7 @@ export function createHost(overrides = {}) {
   if (overrides.ctx) Object.assign(ctx, overrides.ctx)
   if (overrides.presentation) Object.assign(presentation, overrides.presentation)
 
-  const controller = createInputController({ ctx, logger, session, output, interactions, presentation })
+  const controller = createInputController({ ctx, logger, session, output, interactions, presentation, pushEvent })
 
   return {
     controller,

@@ -369,3 +369,33 @@ test('/new resolves a relative path against the window cwd and expands ~', async
     await h.close()
   }
 })
+
+// M4 等价性：/output-interval 回复在 FIFO flush 之后（聚合气泡先于命令回复）。
+test('/output-interval reply comes after the pending FIFO flush bubble', async () => {
+  const h = await host({ config: { outputIntervalSec: 2 } })
+  try {
+    await h.inputText('hello')
+    const active = h.agent
+    const [msg] = h.claimNext(active) // claim + visible：清除 user 零间隔
+    h.step(active, { turn: active.turnSeq, step: 1 })
+    h.showMessage(active, msg)
+    h.assistant(active, assistantMessage({ turn: active.turnSeq, step: 1, text: 'first body', stream: textStream([{ at: 1000, text: 'first body' }]) }))
+    await h.settle()
+    await h.advance(500) // 首 A flush
+    h.assistant(active, assistantMessage({ turn: active.turnSeq, step: 1, text: 'second body', stream: textStream([{ at: 2000, text: 'second body' }]) }))
+    await h.settle()
+    await h.advance(500) // 第二条 A 进 FIFO，interval timer 计时中（2s）
+    assert.equal(h.machine.inspect().fifo.length, 1)
+
+    const start = h.texts.length
+    await h.inputText('/output-interval 0') // 切 0：命令 dispatch 栈内立即 flush
+    // flush 的聚合气泡（正文+footer）先入 send actor；命令回复在其后。
+    assert.equal(h.texts.length - start, 2)
+    assert.ok(h.texts[start].includes('second body'))
+    assert.equal(h.texts.at(-1), '输出间隔：0s')
+    h.finishTurn(active, 'completed')
+    await h.settle()
+  } finally {
+    await h.close()
+  }
+})

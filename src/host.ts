@@ -1,0 +1,196 @@
+// 宿主面本地类型（零 DSH import 纪律）：不引入 DSH/Cordis 类型包。
+// 成员以「实际使用面」为准逐个声明——只声明 core 调用过的合同，不完整复刻
+// 宿主类型（那是 DSH 的职责）。宿主事件 payload 与返回值在消费模块内以局部
+// view interface 收窄；防御性读取（safe/?.）是既有行为，类型化不删运行时校验。
+
+/** Cordis/DSH 宿主注入的 logger（console 风格，支持 %s/%o 格式化）。 */
+export interface Logger {
+  info(message: string, ...args: unknown[]): void
+  warn(message: string, ...args: unknown[]): void
+  debug?(message: string, ...args: unknown[]): void
+}
+
+/** 监听 disposer（ctx.on 的返回值）。 */
+export type Dispose = () => void
+
+/** 模型路由选择（agent.model.current() / agentDefaultModel.currentSelection()）。 */
+export interface ModelSelection {
+  provider?: string
+  model?: string
+  reasoningEffort?: string
+}
+
+/** agent.model：current 返回当前路由；select 切换路由。 */
+export interface AgentModel {
+  current(): ModelSelection | null | undefined
+  select(selection: { provider: string; model: string; reasoningEffort?: string }): void
+}
+
+/** 会话事件（只读消费：presets 判 turn/start 用）。 */
+export interface SessionEvent {
+  type?: string
+}
+
+/** DSH agent 的 session 引用（只读消费面）。 */
+export interface SessionRef {
+  id: string
+  header: { cwd?: string }
+  events: SessionEvent[]
+}
+
+/** DSH agent：create/resume 返回、core 侧只读驱动。steer/followup 是 input 投递面
+ *  （DSH Agent 合同必带；缺方法走调用处 catch，与 .mjs 版一致）。 */
+export interface Agent {
+  id: string
+  status: string
+  session: SessionRef
+  model: AgentModel
+  cancel(options: { kind: string }): void
+  steer(message: unknown): void
+  followup(message: unknown): void
+}
+
+/** ctx.agents.create/resume 返回的句柄。 */
+export interface AgentHandle {
+  agent: Agent
+  dispose(): Promise<void>
+}
+
+/** ctx.sessionPersistence.list() 的会话快照（mru.recentSessions 消费面）。 */
+export interface SessionSnapshot {
+  header: { id: string; cwd?: string; createdAt?: number; origin?: string }
+}
+
+/** ctx.llm 使用面。 */
+export interface LlmService {
+  resolveCallConfig(selection: {
+    provider: string
+    model: string
+    reasoningEffort?: string
+  }): Promise<unknown>
+  resolveModelInfo(provider: string, model: string): Promise<unknown>
+  listProviders?(): Array<{ id?: string }>
+  listModels(providerId: string): Promise<Array<{ id?: string }>>
+}
+
+/** ctx.permissionPresets 使用面。 */
+export interface PermissionPresetsService {
+  readonly names?: string[]
+  readonly defaultPreset?: string
+  resolve(name: string): unknown
+  current(session: SessionRef): string | undefined
+  set(session: SessionRef, name: string): void
+}
+
+/** skills.list/get 的 scope 视图（cwd + 可选 agent scope）。 */
+export interface SkillView {
+  cwd?: string
+  scope?: unknown
+}
+
+export interface SkillEntry {
+  name?: string
+  userInvocable?: boolean
+  description?: string
+  invocation?: { userInvocable?: boolean }
+}
+
+/** ctx.skills 使用面。 */
+export interface SkillsService {
+  list(view?: SkillView): Promise<SkillEntry[]>
+  get(name: string, view?: SkillView): Promise<SkillEntry | undefined>
+}
+
+/** ctx.commands 使用面（/compact、/goal 透传）。 */
+export interface CommandsService {
+  execute(
+    agent: Agent,
+    command: string,
+    args: string[],
+    signal?: AbortSignal,
+  ): Promise<unknown>
+}
+
+/** turn 边界投影（presets 判「有 turn」用）。 */
+export interface TurnBoundary {
+  openTurnStartSeq: number | null
+  lastTurn: number
+}
+
+export interface AgentsService {
+  create(options: Record<string, unknown>): Promise<AgentHandle>
+  resume(options: Record<string, unknown>): Promise<AgentHandle>
+  turnBoundaryOf(session: SessionRef): TurnBoundary | undefined
+}
+
+export interface SessionPersistenceService {
+  list(): Promise<SessionSnapshot[]>
+}
+
+/** contextPressure 投影（machine footer 消费面）。 */
+export interface PressureView {
+  projectedTokens?: number
+  pressureTokens?: number
+  contextWindow?: number
+  values?: { contextPressure?: PressureView }
+}
+
+export interface SessionProjectionsService {
+  snapshot(session: SessionRef, fields: string[]): PressureView | undefined
+}
+
+export interface TokenMeterService {
+  contextPressure(session: SessionRef): PressureView | undefined
+}
+
+export interface WorkingDirectoryService {
+  get?(session: SessionRef): string | null | undefined
+}
+
+export interface AgentDefaultModelService {
+  currentSelection?(): ModelSelection | undefined
+}
+
+/** ctx.agentPresets 使用面（presets/index 消费）。 */
+export interface AgentPreset {
+  id?: string
+  name?: string
+}
+
+export interface AgentPresetsRegistry {
+  register(definition: unknown): unknown
+  mount?(session: SessionRef, preset: unknown, options?: unknown): unknown
+}
+
+/** ctx.loader.entries() 的条目（presets/index 只读 baseUrl）。 */
+export interface LoaderEntry {
+  parent?: { tree?: { ctx?: { baseUrl?: string } } }
+}
+
+export interface LoaderService {
+  entries(): Iterable<LoaderEntry>
+}
+
+/**
+ * Cordis 宿主 ctx（使用面子集）。on/extend/effect 是 Cordis 插件机制的合同；
+ * 其余是 inject 声明的 12 个服务。类型只覆盖本仓库实际调用过的成员。
+ */
+export interface HostContext {
+  logger: Logger
+  on(name: string, handler: (...args: unknown[]) => void, options?: { prepend?: boolean }): Dispose
+  effect(teardown: () => void | Promise<void> | Dispose): Dispose
+  extend?(options: { baseUrl: string }): HostContext
+  baseUrl: string
+  agents: AgentsService
+  commands: CommandsService
+  sessionPersistence: SessionPersistenceService
+  sessionProjections: SessionProjectionsService
+  tokenMeter: TokenMeterService
+  workingDirectory?: WorkingDirectoryService
+  permissionPresets: PermissionPresetsService
+  skills: SkillsService
+  llm: LlmService
+  agentDefaultModel?: AgentDefaultModelService
+  agentPresets?: AgentPresetsRegistry
+  loader: LoaderService
+}

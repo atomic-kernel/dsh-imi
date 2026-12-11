@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHarness } from './output-helpers.mjs'
-import { createInteractions } from '../src/interactions/index.mjs'
+import { createInteractions } from '../dist/interactions/index.js'
 
 const APPROVAL_PROMPT = '[审批] bash\n原因：r\n回复：允许 / 拒绝；/esc 拒绝'
 
@@ -12,11 +12,16 @@ function interactionHarness() {
     toolSettleDelayMs: 0,
     render: block => block.text ?? String(block.kind),
   })
-  const interactions = createInteractions({
+  let interactions
+  interactions = createInteractions({
     ctx: output.ctx,
     machine: output.machine,
     getMainAgent: () => output.agent,
     logger: { warn() {} },
+    // 单测无 loop：标记同步消费（等价 drain-on-push），保持「emit 后立即 inspect」断言。
+    pushEvent(event) {
+      if (event?.type === 'marker' && event.marker === 'PromoteInteraction') interactions.pump()
+    },
   })
   interactions.wire()
   return { output, interactions }

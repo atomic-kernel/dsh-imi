@@ -9,6 +9,7 @@ import {
   stripBotMention,
   updateIdOf,
 } from '../src/inbound.mjs'
+
 import {
   BOT,
   botCommandEntity,
@@ -18,6 +19,12 @@ import {
 } from './helpers.mjs'
 
 const BOT_OPTS = { botId: BOT.id, username: BOT.username }
+
+// normalizeInbound returns the mention-stripped body and the platform quote
+// block separately; the runtime composes them only for input().
+function textOf(inbound) {
+  return `${inbound.quote}${inbound.body}`
+}
 
 test('inbound: private text is always addressed and keeps @bot text', () => {
   const update = privateUpdate({
@@ -30,13 +37,15 @@ test('inbound: private text is always addressed and keeps @bot text', () => {
   const result = normalizeInbound(update, BOT_OPTS)
   assert.deepEqual(result, {
     updateId: 10,
-    text: `hello @${BOT.username}`,
+    body: `hello @${BOT.username}`,
+    quote: '',
     chatId: 500,
     chatType: 'private',
     messageThreadId: null,
     lastMessageId: 20,
     senderId: '1001',
   })
+  assert.equal(textOf(result), `hello @${BOT.username}`)
 })
 
 test('inbound: group messages need platform evidence of addressing', () => {
@@ -49,7 +58,7 @@ test('inbound: group messages need platform evidence of addressing', () => {
 
   const addressed = groupUpdate({ text: `@${BOT.username} hi` })
   assert.equal(isAddressed(addressed.message, BOT_OPTS), true)
-  assert.equal(normalizeInbound(addressed, BOT_OPTS).text, 'hi')
+  assert.equal(normalizeInbound(addressed, BOT_OPTS).body, 'hi')
 })
 
 test('inbound: mention, text_mention and bot_command are accepted', () => {
@@ -57,14 +66,14 @@ test('inbound: mention, text_mention and bot_command are accepted', () => {
     updateId: 21,
     text: `@${BOT.username} hello`,
   })
-  assert.equal(normalizeInbound(mention, BOT_OPTS).text, 'hello')
+  assert.equal(normalizeInbound(mention, BOT_OPTS).body, 'hello')
 
   const textMention = groupUpdate({
     updateId: 22,
     text: 'hello',
     entities: [{ type: 'text_mention', offset: 0, length: 5, user: { id: BOT.id } }],
   })
-  assert.equal(normalizeInbound(textMention, BOT_OPTS).text, 'hello')
+  assert.equal(normalizeInbound(textMention, BOT_OPTS).body, 'hello')
 
   const otherMention = groupUpdate({
     updateId: 23,
@@ -79,7 +88,7 @@ test('inbound: mention, text_mention and bot_command are accepted', () => {
     text: commandText,
     entities: [botCommandEntity(commandText)],
   })
-  assert.equal(normalizeInbound(command, BOT_OPTS).text, '/status')
+  assert.equal(normalizeInbound(command, BOT_OPTS).body, '/status')
 
   const bareCommandText = '/status'
   const bareCommand = groupUpdate({
@@ -99,7 +108,7 @@ test('inbound: mention in caption is accepted and stripped', () => {
       caption_entities: [mentionEntity(caption)],
     },
   })
-  assert.equal(normalizeInbound(update, BOT_OPTS).text, 'caption text')
+  assert.equal(normalizeInbound(update, BOT_OPTS).body, 'caption text')
 })
 
 test('inbound: reply to bot is addressed, reply to someone else is not', () => {
@@ -108,7 +117,10 @@ test('inbound: reply to bot is addressed, reply to someone else is not', () => {
     entities: [],
     message: { reply_to_message: { message_id: 1, from: { id: BOT.id }, text: 'old' } },
   })
-  assert.equal(normalizeInbound(replyToBot, BOT_OPTS).text, '> old\nfollow up')
+  const quoted = normalizeInbound(replyToBot, BOT_OPTS)
+  assert.equal(quoted.quote, '> old\n')
+  assert.equal(quoted.body, 'follow up')
+  assert.equal(textOf(quoted), '> old\nfollow up')
 
   const replyToOther = groupUpdate({
     text: 'follow up',
@@ -148,7 +160,7 @@ test('inbound: mentions are stripped case-insensitively with boundaries', () => 
   assert.equal(stripBotMention('@dsh_test_botX', BOT.username), '@dsh_test_botX')
 
   const direct = privateUpdate({ text: `@${BOT.username} hi` })
-  assert.equal(normalizeInbound(direct, BOT_OPTS).text, `@${BOT.username} hi`)
+  assert.equal(normalizeInbound(direct, BOT_OPTS).body, `@${BOT.username} hi`)
 })
 
 test('inbound: quote block comes from reply/caption/external reply/quote', () => {
@@ -162,32 +174,43 @@ test('inbound: quote block comes from reply/caption/external reply/quote', () =>
       },
     },
   })
-  assert.equal(normalizeInbound(fromReply, BOT_OPTS).text, '> line1\n> line2\nbody')
+  assert.equal(textOf(normalizeInbound(fromReply, BOT_OPTS)), '> line1\n> line2\nbody')
 
   const fromCaption = privateUpdate({
     text: 'body',
     message: { reply_to_message: { caption: 'caption quote' } },
   })
-  assert.equal(normalizeInbound(fromCaption, BOT_OPTS).text, '> caption quote\nbody')
+  assert.equal(textOf(normalizeInbound(fromCaption, BOT_OPTS)), '> caption quote\nbody')
 
   const fromExternal = privateUpdate({
     text: 'body',
     message: { external_reply: { text: 'external quote' } },
   })
-  assert.equal(normalizeInbound(fromExternal, BOT_OPTS).text, '> external quote\nbody')
+  assert.equal(textOf(normalizeInbound(fromExternal, BOT_OPTS)), '> external quote\nbody')
 
   const fromQuote = privateUpdate({
     text: 'body',
     message: { quote: { text: 'partial quote' } },
   })
-  assert.equal(normalizeInbound(fromQuote, BOT_OPTS).text, '> partial quote\nbody')
+  assert.equal(textOf(normalizeInbound(fromQuote, BOT_OPTS)), '> partial quote\nbody')
 
   const missing = privateUpdate({
     text: 'body',
     message: { reply_to_message: { message_id: 4, photo: [{ file_id: 'x' }] } },
   })
-  assert.equal(normalizeInbound(missing, BOT_OPTS).text, 'body')
+  assert.equal(textOf(normalizeInbound(missing, BOT_OPTS)), 'body')
   assert.equal(extractQuoteText(missing.message), '')
+})
+
+test('inbound: command matching sees the body, never the assembled quote', () => {
+  const quotedCommand = privateUpdate({
+    text: '/set-window-here',
+    message: { reply_to_message: { text: 'old message' } },
+  })
+  const inbound = normalizeInbound(quotedCommand, BOT_OPTS)
+  assert.equal(inbound.quote, '> old message\n')
+  assert.equal(inbound.body, '/set-window-here')
+  assert.notEqual(textOf(inbound), '/set-window-here')
 })
 
 test('inbound: quote lines keep the "> " prefix and quoted @bot is untouched', () => {
@@ -198,7 +221,7 @@ test('inbound: quote lines keep the "> " prefix and quoted @bot is untouched', (
     },
   })
   assert.equal(
-    normalizeInbound(update, BOT_OPTS).text,
+    textOf(normalizeInbound(update, BOT_OPTS)),
     `> a\n> \n> @${BOT.username} kept\n> last\nbody`,
   )
 })

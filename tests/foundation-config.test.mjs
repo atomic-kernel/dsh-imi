@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { parseConfig } from '../src/config.mjs'
+import { parseConfig } from '../dist/config.js'
 
 function expectInvalid(raw, pattern) {
   assert.throws(() => parseConfig(raw), (error) => {

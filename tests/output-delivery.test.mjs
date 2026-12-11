@@ -3,9 +3,9 @@ import assert from 'node:assert/strict'
 import {
   beginBatch, claim, clearSteer, createLedger, discard, endBatch, failAll, failClaimed,
   firstPendingId, hasPending, markVisible, noteBatchLoss, register, size,
-} from '../src/output/delivery.mjs'
+} from '../dist/output/delivery.js'
 import { createHarness, settle } from './output-helpers.mjs'
-import { DISCARD_TEXT, LOST_TEXT, STEER_OK_TEXT } from '../src/output/texts.mjs'
+import { DISCARD_TEXT, LOST_TEXT, STEER_OK_TEXT } from '../dist/output/texts.js'
 
 test('delivery ledger transitions pending -> claimed -> visible/removed', () => {
   const ledger = createLedger()

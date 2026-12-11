@@ -32,6 +32,20 @@ test('index: missing context.logger fails with the exact contract message', asyn
   await imi_backend_stop()
 })
 
+test('index: missing context.input fails with the exact contract message', async () => {
+  const logger = {
+    info() {},
+    warn() {},
+    error() {},
+    debug() {},
+  }
+  await assert.rejects(
+    imi_backend_start({}, { logger }),
+    (error) => error.message === 'imi_backend_start: missing context.input',
+  )
+  await imi_backend_stop()
+})
+
 test('index: missing credentials fail before any bot is created', async () => {
   const logger = {
     info() {},
@@ -45,7 +59,7 @@ test('index: missing credentials fail before any bot is created', async () => {
         appIdEnv: 'QQ_TEST_MISSING_APP_ID',
         appSecretEnv: 'QQ_TEST_MISSING_APP_SECRET',
       },
-      { logger },
+      { logger, input: () => {} },
     ),
     /missing bot credentials/,
   )

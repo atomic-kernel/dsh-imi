@@ -1,8 +1,18 @@
-// QQ backend runtime: SDK lifecycle, inbound filtering/assembly, output point,
-// passive-reply accounting and one FIFO send queue with lossless segmentation.
+// QQ backend runtime: SDK lifecycle, inbound filtering/assembly, window pinning
+// (/set-window-here), passive-reply accounting and serial lossless segmentation
+// per send call.
 //
-// createRuntime is injectable for tests (fake bot); index.mjs is the only
-// public backend surface.
+// Window pinning (backend contract §15): the output point is the pinned window,
+// written only by the bootstrap (first valid input) or by the backend-owned
+// /set-window-here command. Normal input never moves it; input from other chats
+// is silently ignored.
+//
+// Outbound serial chain: the core serializes send calls (contract §1), but the
+// backend-originated fixed-window receipt shares the same chain so the two
+// paths never issue concurrent platform calls. Every chain op is finite-time
+// (send deadline / reply deadline or stop signal), so stop() can drain the
+// chain. createRuntime is injectable for tests (fake bot); index.mjs is the
+// only public backend surface.
 
 import { QQBot } from '@tencent-connect/qqbot-nodejs'
 import { DEFAULT_CHUNK_LIMIT, segmentText } from './segment.mjs'
@@ -20,6 +30,8 @@ const ACCOUNT_ID = 'dsh-imi-qq'
 const DEDUPE_LIMIT = 1000
 const DEFAULT_CONNECT_TIMEOUT_MS = 20_000
 const DEFAULT_SEND_TIMEOUT_MS = 30_000
+const SET_WINDOW_HERE = '/set-window-here'
+const WINDOW_REPLY_TEXT = '[窗口] 已固定在此处。'
 
 // Platform passive-reply budgets (protocol.md §3.2).
 const PASSIVE_LIMITS = Object.freeze({
@@ -62,19 +74,37 @@ export function createRuntime({
   sendInput,
   createBot = (options) => new QQBot(options),
   now = () => Date.now(),
+  replyTimeoutMs: replyTimeoutMsOption,
 }) {
   const cfg = config ?? {}
   const connectTimeoutMs = cfg.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS
   const sendTimeoutMs = cfg.sendTimeoutMs ?? DEFAULT_SEND_TIMEOUT_MS
+  const replyTimeoutMs =
+    Number.isFinite(replyTimeoutMsOption) && replyTimeoutMsOption > 0
+      ? replyTimeoutMsOption
+      : sendTimeoutMs
   const allowedUsers = Array.isArray(cfg.allowedUsers) ? cfg.allowedUsers : []
 
   let started = false
   let stopped = false
   let bot = null
   let abortController = null
-  let output = null // { scope, targetId }
+  let output = null // pinned window target { scope, targetId } — the only output point
+  // Passive-reply anchor: the last inbound message whose msg_id is consumed by
+  // physical bubbles (per-msg budget accounting). It follows every message that
+  // reaches input() and also the intercepted command, because QQ passive replies
+  // must carry the triggering msg_id and the receipt has to reply to that
+  // command. It is NOT the visual quote anchor: that one (contract §9 / impl D5)
+  // must follow input() only and is not implemented yet (outboundQuote
+  // 'last-input' currently behaves like 'none'); a later implementation needs a
+  // separate anchor.
   let lastInbound = null // { msgId, receivedAt, scope, targetId, used }
   let activeItem = null
+  let serial = Promise.resolve()
+  let signalStop
+  const stoppedSignal = new Promise((resolve) => {
+    signalStop = resolve
+  })
 
   const botIds = new Set()
   const otherBotIds = new Set()
@@ -83,10 +113,6 @@ export function createRuntime({
 
   const seen = new Set()
   const seenOrder = []
-
-  const queue = []
-  let pumping = false
-  let pumpPromise = null
 
   let waitSettled = true
   let finishWait = null
@@ -166,15 +192,35 @@ export function createRuntime({
     }
   }
 
-  function setOutput(scope, targetId, msgId) {
-    output = { scope, targetId }
-    lastInbound = {
+  // Window identity = output-point identity: chat scope + routing target.
+  function windowKeyOf(scope, targetId) {
+    return `${scope}:${targetId}`
+  }
+
+  function sameWindow(a, b) {
+    if (!a || !b) return false
+    return windowKeyOf(a.scope, a.targetId) === windowKeyOf(b.scope, b.targetId)
+  }
+
+  function pinWindow(target) {
+    output = { scope: target.scope, targetId: target.targetId }
+  }
+
+  function rememberInbound(scope, targetId, msgId) {
+    const inbound = {
       msgId: msgId || null,
       receivedAt: now(),
       scope,
       targetId,
       used: 0,
     }
+    lastInbound = inbound
+    return inbound
+  }
+
+  function runSerial(op) {
+    const run = serial.then(() => op())
+    serial = run.catch((error) => log('warn', `serial op failed: ${reasonOf(error)}`))
   }
 
   function groupTarget(msg) {
@@ -227,12 +273,34 @@ export function createRuntime({
     const targetId = kind === 'group' ? groupTarget(msg) : directTarget(msg)
     if (!targetId) return
 
+    const target = { scope: kind, targetId }
+
+    // Backend-owned command (contract §15): matched on the @-stripped live body
+    // before quote assembly, so a platform quote never hides it and user-typed
+    // "> " lines stay part of the body. The command never reaches input().
+    if (body.trim() === SET_WINDOW_HERE) {
+      pinWindow(target)
+      // The command message becomes the passive-reply anchor for its own
+      // receipt (and for core sends that follow); see lastInbound.
+      const inbound = rememberInbound(kind, targetId, messageId)
+      sendWindowReply(target, inbound)
+      log('info', `window pinned by command (${kind})`)
+      return
+    }
+
+    // Pinned-window filter: other chats are silently ignored — no input(), no
+    // reply, and the passive anchor is not refreshed.
+    if (output && !sameWindow(output, target)) return
+    if (!output) pinWindow(target) // bootstrap: the first valid input pins the window
+
     const text = assembleInbound(body, msg)
-    setOutput(kind, targetId, messageId)
+    rememberInbound(kind, targetId, messageId)
     log('info', `accepted ${kind} message`)
     callCore(text)
   }
 
+  // Physical reply target: consumes the passive msg_id anchor (see lastInbound;
+  // NOT the visual quote anchor) per platform budget.
   function buildTarget(item) {
     const target = { scope: item.target.scope, targetId: item.target.targetId }
     const inbound = item.inbound
@@ -281,49 +349,86 @@ export function createRuntime({
     })
   }
 
-  function pump() {
-    if (pumping) return
-    pumping = true
-    pumpPromise = (async () => {
+  // Backend-originated fixed-window receipt (contract §15): one short bubble on
+  // the shared serial chain, finite time; timeout/failure only logs and never
+  // rolls back the pin.
+  function sendWindowReply(target, inbound) {
+    runSerial(async () => {
+      if (stopped) return
+      let timer
       try {
-        while (!stopped && queue.length > 0) {
-          const item = queue.shift()
-          if (item.settled) continue
-          activeItem = item
-          let ok = true
-          try {
-            const chunks = segmentText(item.text, DEFAULT_CHUNK_LIMIT)
-            if (chunks.length === 0) ok = false
-            for (const chunk of chunks) {
-              if (stopped || item.settled) {
-                ok = false
-                break
-              }
-              if (now() >= item.deadline) {
-                ok = false
-                break
-              }
-              if (!bot || typeof bot.sendText !== 'function') {
-                throw new Error('QQBot.sendText is unavailable')
-              }
-              const target = buildTarget(item)
-              const call = Promise.resolve().then(() => bot.sendText(target, chunk))
-              await callWithDeadline(call, item.deadline)
-            }
-          } catch (error) {
-            ok = false
-            log('warn', `send failed: ${reasonOf(error)}`)
-          } finally {
-            if (activeItem === item) activeItem = null
-            settle(item, ok && !stopped)
-          }
+        const outcome = await Promise.race([
+          deliverReply(target, inbound).then(
+            () => 'ok',
+            (error) => reasonOf(error),
+          ),
+          stoppedSignal.then(() => 'stopped'),
+          new Promise((resolve) => {
+            timer = setTimeout(() => resolve('timeout'), replyTimeoutMs)
+            timer.unref?.()
+          }),
+        ])
+        if (outcome !== 'ok' && outcome !== 'stopped') {
+          log('warn', `window reply abandoned: ${outcome}`)
         }
       } finally {
-        pumping = false
-        if (!stopped && queue.length > 0) pump()
+        clearTimeout(timer)
       }
-    })()
-    pumpPromise.catch((error) => log('warn', `send queue failed: ${reasonOf(error)}`))
+    })
+  }
+
+  async function deliverReply(target, inbound) {
+    if (!bot || typeof bot.sendText !== 'function') {
+      throw new Error('QQBot.sendText is unavailable')
+    }
+    const replyTarget = buildTarget({ target, inbound })
+    await Promise.resolve().then(() => bot.sendText(replyTarget, WINDOW_REPLY_TEXT))
+  }
+
+  async function dispatchItem(item) {
+    // D2/D8: queued ops observe stop; a deadline that fired while the item was
+    // queued already settled it (settle is idempotent), so nothing is sent.
+    if (stopped || item.settled) {
+      settle(item, false)
+      return
+    }
+    activeItem = item
+    let ok = true
+    try {
+      const chunks = segmentText(item.text, DEFAULT_CHUNK_LIMIT)
+      if (chunks.length === 0) ok = false
+      for (const chunk of chunks) {
+        if (stopped || item.settled) {
+          ok = false
+          break
+        }
+        if (now() >= item.deadline) {
+          ok = false
+          break
+        }
+        if (!bot || typeof bot.sendText !== 'function') {
+          throw new Error('QQBot.sendText is unavailable')
+        }
+        const target = buildTarget(item)
+        const call = Promise.resolve().then(() => bot.sendText(target, chunk))
+        // Stop unblocks a hung platform call so the serial chain drains
+        // promptly; the stop race never counts as success.
+        const outcome = await Promise.race([
+          callWithDeadline(call, item.deadline).then(() => 'ok'),
+          stoppedSignal.then(() => 'stopped'),
+        ])
+        if (outcome === 'stopped') {
+          ok = false
+          break
+        }
+      }
+    } catch (error) {
+      ok = false
+      log('warn', `send failed: ${reasonOf(error)}`)
+    } finally {
+      if (activeItem === item) activeItem = null
+      settle(item, ok && !stopped)
+    }
   }
 
   async function stopRuntime() {
@@ -331,6 +436,9 @@ export function createRuntime({
     stopped = true
     started = false
     finish('stopped')
+    // Unblocks a hung receipt and any in-flight platform call wait so the
+    // serial chain can be drained below without waiting for their deadlines.
+    signalStop()
 
     try {
       abortController?.abort()
@@ -359,9 +467,10 @@ export function createRuntime({
     }
 
     if (activeItem) settle(activeItem, false)
-    for (const item of queue.splice(0)) settle(item, false)
-    // Do not await an in-flight SDK call: stop() must return promptly. The
-    // pump observes `stopped` and sends nothing more when the call settles.
+    // D2: queued ops observe `stopped` and settle/skip; awaiting the drained
+    // chain guarantees no backend send code runs after stop() returns. Every op
+    // is finite-time: item deadlines plus the receipt deadline/stop race.
+    await serial
   }
 
   return {
@@ -507,8 +616,10 @@ export function createRuntime({
       item.timer = setTimeout(() => settle(item, false), sendTimeoutMs)
       item.timer.unref?.()
 
-      queue.push(item)
-      if (!pumping) pump()
+      // Dispatch through the shared serial point so a receipt never overlaps
+      // this send (the core's serial-call contract is unchanged). The deadline
+      // timer starts here, queue wait included.
+      runSerial(() => dispatchItem(item))
       return promise
     },
   }

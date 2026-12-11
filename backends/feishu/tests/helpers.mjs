@@ -211,6 +211,7 @@ export function makeRuntime({
   now,
   sleep,
   quoteTimeoutMs = 50,
+  replyTimeoutMs,
 } = {}) {
   const fake = createFakeSdk(fakeOptions)
   const runtime = createRuntime({
@@ -222,6 +223,7 @@ export function makeRuntime({
     ...(now ? { now } : {}),
     ...(sleep ? { sleep } : {}),
     quoteTimeoutMs,
+    ...(replyTimeoutMs === undefined ? {} : { replyTimeoutMs }),
   })
   return { runtime, fake, logger, state }
 }
@@ -235,6 +237,7 @@ export async function startHarness(t, {
   now,
   sleep,
   quoteTimeoutMs = 50,
+  replyTimeoutMs,
 } = {}) {
   const core = []
   const { runtime, fake } = makeRuntime({
@@ -246,6 +249,7 @@ export async function startHarness(t, {
     now,
     sleep,
     quoteTimeoutMs,
+    replyTimeoutMs,
   })
   t.after(() => runtime.stop())
   await runtime.start()

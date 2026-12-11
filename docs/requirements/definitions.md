@@ -19,6 +19,15 @@
 - profile 可用 `@deepseek-harness-imi/dsh-imi/preset-patch` 行按 dsh-tui 同形配置替换 preset 内 row config；从 dsh-tui 迁移只改 `name`。
 - 不额外实现 plan UI/命令；`/plan` 不是核心命令，按普通消息。官方 preset 自带的 plan mode 工具/提示按 preset 组成可用。
 
+### 窗口固定（/set-window-here）
+
+- 启动后首条有效输入自动固定窗口（不需要命令、无回执）；固定后只有本窗口的输入有效，其它聊天静默忽略（不回复、不提示、不进 core）。
+- `/set-window-here`：唯一 backend 命令，任何聊天可用，固定/切换窗口并回 `[窗口] 已固定在此处。`；任何状态可用（含等待审批/问卷——有意优先于模态，解决输出串到别的聊天框的问题）。
+- 识别：剔 `@bot` 后整条（trim）恰为命令；引用回复以正文识别；带参数/多余文字不算命令，按普通输入处理。
+- 固定是聊天级（非用户级）、不持久化（重启后重新首条固定）；回执失败不回滚固定。
+- 命令受 allowedUsers 约束；名单为空时任何能驱动 bot 的聊天成员都可抢窗口（安全提醒见 [消息与输入](messages-and-output.md) §1）。
+- 不做：被忽略输入的提示、旧窗口迁出通知、按用户路由、固定持久化。
+
 ### `/esc`
 
 - 一次 `/esc` = 按一次 Esc 键，分层：审批 > 问卷 > 中断 turn > 取消 idle 手动压缩 > 无动作。
@@ -84,9 +93,12 @@
 - `/show-subagent-result` 默认 on，控制 `[子 agent]` 结论；主 agent→子 agent 的消息/工具调用
   仍是 tool/call，不受影响。off 只隐藏结论，不隐藏唤醒；非用户唤醒每个 run 立即发 `[状态变更] 模型自动唤醒`，不受本开关影响。
 - `/show-compact` 默认 off；`compaction/start` 的 K_start 总是显示，on 时额外显示 `[压缩摘要]` K_summary；两者都是普通 FIFO 完整块。无论 K_summary 是否显示，`compaction/start` 到 `compaction/end` 生效 interval 临时为 0，end 后恢复。
-- 思考：`[思考] · 12s` + 文本；整数秒、>=1s 显示；默认 on、20 行；按 dsh-tui 活跃区间口径用 data.stream 重建，接受少量偏差。
-- bash：剥离末尾状态行（exit 0 不显示），按 `[stderr]` 行拆 stdout/stderr；默认 20 行预算，两路各 `ceil(N/2)` 并互相借额度。
+- 思考：`[思考] · 12s` + 文本；整数秒、>=1s 显示；默认 on、3 行；按 dsh-tui 活跃区间口径用 data.stream 重建，接受少量偏差。
+- bash：剥离末尾状态行（exit 0 不显示），按 `[stderr]` 行拆 stdout/stderr；默认 3 行预算，两路各 `ceil(N/2)` 并互相借额度。
 - read/write/edit：路径 + 结果文本；write/edit 用 `meta.diffs` 显示 `-`/`+` 行（write 新建无 diff）。
+- glob/grep：调用头显示 pattern（+ path / include）；结果优先用结构化 meta 渲染路径或 `line: text` 行，截断时追加 `... (N total)`。
+- present：调用头显示文件数；结果优先用 `Presented` 绝对路径，按位置配对参数里的 description。
+- job_output/job_kill/job_list：调用头只显示 job id/列表；job_output 末尾 `[status: ...]` 作为预算外状态行，job_kill/job_list 保持宿主文本。
 - 通用工具：不显示时长；错误只显示 `name: code — detail`。
 - footer 固定为：
   `ctx 13k/64k (20%) · running · 12 tps · ttft 0.8s`
@@ -110,9 +122,9 @@
 ### 配置
 
 - 配置键/defaults 固定为 [命令与配置](commands-and-config.md) 第 5 节。
-- `/output-interval`、`/show-*` 只影响当前窗口，不持久化。
+- `/output-interval`、`/show-*` 属于窗口属性，持久化到 `~/.dsh-imi/window.json`，启动时恢复。
 - 未知配置键忽略；数值越界导致插件加载失败。
-- 偏好只持久化 model/effort/permission。
+- 偏好持久化 model/effort/permission/preset；窗口属性持久化到 window.json。
 
 ### 失败提示与未定义行为
 
@@ -130,7 +142,6 @@
 - 不做后台会话：任何切换前先停止当前会话（`/new` 运行中拒绝、`/resume` 先中断旧 turn），旧会话 dispose；这是有意与 dsh-tui 的 park 行为不同。
 - 不做工具时长；不做富卡片/行号视图；bash 只按文本约定拆分 stdout/stderr 和末尾状态行。
 - 不做异步通知去重、来源扩展、生成式摘要。
-- 不做 `/output-interval`、`/show-*` 持久化。
 - 不做 `/whoami`、backend bot 身份接口。
 - 不额外实现 plan UI/命令；`/plan` 不是核心命令，按普通消息。官方 preset 自带的 plan mode 工具/提示按 preset 组成可用。
 - 不做 preset picker；只支持 `/preset <id>` 列表/切换。内置官方四个 preset，不包含 dsh-tui 的 liangshen。
@@ -154,3 +165,4 @@
 9. A/B 的工具窗口（`toolSettleDelayMs`，默认 500ms）是需求，不是可删的实现细节；C/E 不受窗口影响。
 10. 正常路径下，没有成功的普通消息必须被某个 run 领取或触发 idle→running，不能静默丢弃；error/abort 停泊的消息等下一次唤醒，错误/中断气泡即异常信号；blocked 停泊发一条 `[消息] 可能未送达。`，pending 不清理；停泊后 idle 的状态推断按例外处理，不承诺。`[插话]` 成功覆盖非唤醒锚点的领取，必须在 idle 标记之前；它同时是 running-only 状态气泡，但不额外开 run 格；唤醒锚点不发成功。
 11. N 白名单只是内容策略；非用户唤醒由即时自动唤醒标记表示，不能把白名单当成完整唤醒清单。自动唤醒标记只表示唤醒，不显示工具/source/job id；之后才到的 N/用户消息仍按各自规则显示，不撤回标记；已发出的标记不因后来的 steer 取消。
+12. `/set-window-here` 是 backend 命令：首条输入自动固定、其它窗口静默忽略、模态期间可用、`/help` 不列、带参数不算命令；有意优先于审批/问卷模态。

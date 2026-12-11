@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { computeThinkingMs, computeTps, computeTtft } from '../src/output/metrics.mjs';
+import { computeThinkingMs, computeTps, computeTtft } from '../dist/output/metrics.js';
 
 function record(time, chunk) {
   return { time, chunk };

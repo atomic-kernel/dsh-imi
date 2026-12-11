@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { MruStore, parseMru, recentSessions } from '../src/window/mru.mjs'
+import { MruStore, parseMru, recentSessions } from '../dist/window/mru.js'
 import { tempDir } from './session-helpers.mjs'
 
 function snapshot(id, createdAt, extra = {}) {

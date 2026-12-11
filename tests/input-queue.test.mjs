@@ -10,12 +10,14 @@ test('FIFO: a slow command blocks delivery of a later input until it resolves', 
   host.session.prepareNew = () => new Promise((resolve) => { resolvePrepare = resolve })
 
   const first = host.controller.handleInput('/new /next')
-  const second = host.controller.handleInput('later message')
   await flush()
   assert.equal(host.calls.filter(call => call.type === 'followup').length, 0)
 
   resolvePrepare({ code: 'ok', cwd: '/next' })
-  await Promise.all([first, second])
+  await first
+  // M4：串行化由事件循环保证（loop 逐 inbound await）；控制器层不再有 tail。
+  // 模拟 loop 语义：上一条 dispatch 完成后才发起下一条。
+  await host.controller.handleInput('later message')
   assert.equal(host.sends().at(0), '已准备新会话，下一条会创建会话的输入将在 /next 新建。')
   assert.equal(host.calls.filter(call => call.type === 'followup').length, 1)
   const sendIndex = host.calls.findIndex(call => call.type === 'sendRealtime')
@@ -33,14 +35,18 @@ test('single input failure is isolated: error bubble, then later inputs still wo
   assert.equal(host.calls.filter(call => call.type === 'followup').length, 1)
 })
 
-test('close drops queued input silently and is idempotent', async () => {
+test('close drops later input silently and is idempotent; in-flight close covered below', async () => {
   const host = createHost()
-  const first = host.controller.handleInput('one')
+  // M4：控制器内部无排队（tail 删除）——「queued input 被 close 丢弃」的排队
+  // 语义归事件队列（lifecycle close 丢弃计数）；in-flight await 期间的 close
+  // 由下方两个用例覆盖。这里验证 close 后新输入 no-op + 幂等。
+  await host.controller.handleInput('one')
   host.controller.close()
   host.controller.close()
-  await first
   await host.controller.handleInput('two')
-  assert.deepEqual(host.calls, [])
+  assert.equal(host.calls.filter(call => call.type === 'followup').length, 1) // 'one' 已投递
+  assert.equal(host.calls.filter(call => call.type === 'inputBegin').length, 1) // 'two' 未投递
+  assert.equal(host.sends().length, 0)
 })
 
 test('/compact does not block later commands; /esc can still cancel it', async () => {
@@ -77,12 +83,13 @@ test('async skills lookup stays FIFO ordered with a later message', async () => 
   let resolveList
   host.ctx.skills.list = () => new Promise((resolve) => { resolveList = resolve })
   const skills = host.controller.handleInput('/skills')
-  const message = host.controller.handleInput('after')
   await flush()
   assert.equal(host.calls.filter(call => call.type === 'followup').length, 0)
 
   resolveList([])
-  await Promise.all([skills, message])
+  await skills
+  // M4：串行化由事件循环保证；模拟 loop 语义顺序 dispatch。
+  await host.controller.handleInput('after')
   assert.equal(host.sends().at(0), '没有可用的 skills。')
   assert.equal(host.calls.filter(call => call.type === 'followup').length, 1)
 })

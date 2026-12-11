@@ -21,7 +21,7 @@ const HELP = [
   '/output-interval <秒> — 设置输出聚合间隔',
   '/show-tools <正则> <行数> — 工具调用过滤/命令行行数',
   '/show-tools-result <正则> <行数> — 工具结果过滤/行数',
-  '/show-thinking [on/off] <行数> — 思考显示/行数',
+  '/show-thinking [on/off] [行数] — 思考显示/行数',
   '/show-compact [on/off] — 压缩摘要块显示',
   '/show-subagent-result [on/off] — 子 agent 结论显示',
 ].join('\n')
@@ -134,7 +134,7 @@ test('/show-* display and success texts are exact', async () => {
   assert.equal(host.sends().at(-1), '工具结果过滤：/error/，最多 5 行。')
 
   await host.controller.handleInput('/show-thinking')
-  assert.equal(host.sends().at(-1), '思考：on，最多 20 行。')
+  assert.equal(host.sends().at(-1), '思考：on，最多 3 行。')
   await host.controller.handleInput('/show-thinking off 0')
   assert.equal(host.sends().at(-1), '思考：off，最多 0 行。')
 

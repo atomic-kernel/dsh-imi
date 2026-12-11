@@ -1,9 +1,8 @@
 // Feishu backend public surface: exactly the three backend contract exports.
 //
-// The core port is imported by relative path:
-//   backends/feishu/src -> backends/feishu -> backends -> repo root/src
+// The core injects the inbound `input` callback via the start context; the
+// backend imports no core runtime module.
 
-import { imi_core_input } from '../../../src/port.mjs'
 import { parseBackendConfig } from './config.mjs'
 import { createRuntime } from './runtime.mjs'
 import { createStateStore } from './state.mjs'
@@ -13,7 +12,9 @@ let starting = false
 
 export async function imi_backend_start(config, context) {
   const logger = context?.logger
+  const input = context?.input
   if (!logger) throw new Error('imi_backend_start: missing context.logger')
+  if (typeof input !== 'function') throw new Error('imi_backend_start: missing context.input')
   if (runtime || starting) throw new Error('dsh-imi feishu: backend already started')
 
   starting = true
@@ -24,7 +25,7 @@ export async function imi_backend_start(config, context) {
     next = createRuntime({
       config: parsed,
       logger,
-      sendInput: imi_core_input,
+      sendInput: input,
       state,
     })
     await next.start()

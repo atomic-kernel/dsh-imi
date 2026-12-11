@@ -69,7 +69,7 @@ export function helpText() {
     '/output-interval <秒> — 设置输出聚合间隔',
     '/show-tools <正则> <行数> — 工具调用过滤/命令行行数',
     '/show-tools-result <正则> <行数> — 工具结果过滤/行数',
-    '/show-thinking [on/off] <行数> — 思考显示/行数',
+    '/show-thinking [on/off] [行数] — 思考显示/行数',
     '/show-compact [on/off] — 压缩摘要块显示',
     '/show-subagent-result [on/off] — 子 agent 结论显示',
   ].join('\n')
@@ -88,4 +88,4 @@ export const NO_SKILLS_TEXT = '没有可用的 skills。'
 export const SKILLS_HEADER = '可用 skills：'
 export const SHOW_TOOLS_USAGE = '用法：/show-tools <正则> <行数>'
 export const SHOW_TOOLS_RESULT_USAGE = '用法：/show-tools-result <正则> <行数>'
-export const SHOW_THINKING_USAGE = '用法：/show-thinking <on|off> <行数>'
+export const SHOW_THINKING_USAGE = '用法：/show-thinking <on|off> [行数]'

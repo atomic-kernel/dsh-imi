@@ -102,3 +102,29 @@ test('/esc cancels idle manual compaction immediately and opens the gate', async
     await h.close()
   }
 })
+
+// M4 等价性：确认气泡先于 DISCARD_TEXT（marker 括号 + 入队序）。
+test('/esc with two queued steers merges them into one DISCARD after the confirmation', async () => {
+  const h = await readyHost()
+  try {
+    await h.inputText('hello')
+    const agent = h.agent
+    const turn = agent.turnSeq
+    const [anchor] = h.claimNext(agent)
+    h.step(agent, { turn, step: 1 })
+    h.showMessage(agent, anchor)
+    await h.inputText('first steer')
+    await h.inputText('second steer')
+
+    const start = h.texts.length
+    await h.inputText('/esc')
+    // 确认气泡（ESC_INTERRUPTED）先投递；Begin/End 括号内的两条 discarded
+    // 合并为一条 DISCARD_TEXT，且在确认之后。
+    assert.deepEqual(h.texts.slice(start), [ESC_INTERRUPTED_TEXT, DISCARD_TEXT])
+    h.finishAbort(agent)
+    await h.settle()
+    assert.equal(agent.status, 'idle')
+  } finally {
+    await h.close()
+  }
+})

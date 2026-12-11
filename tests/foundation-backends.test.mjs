@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { assertBackendModule, knownBackends, loadBackend } from '../src/backends.mjs'
+import { assertBackendModule, knownBackends, loadBackend } from '../dist/backends.js'
 
 const backend = {
   imi_backend_start: async () => {},
@@ -10,7 +10,10 @@ const backend = {
 }
 
 test('knownBackends contains the built-in backend short names', () => {
-  assert.deepEqual(knownBackends(), ['fake-tui', 'qq', 'wechat', 'telegram', 'feishu'])
+  assert.deepEqual(knownBackends(), [
+    'fake-tui', 'qq', 'wechat', 'telegram', 'feishu',
+    'wecom', 'dingtalk', 'discord', 'slack', 'whatsapp', 'manual',
+  ])
 })
 
 test('loadBackend uses the static map and injected importer', async () => {
@@ -35,7 +38,7 @@ test('unknown short names fail without importing anything', async () => {
   assert.equal(imported, false)
   await assert.rejects(
     loadBackend('nope', async () => backend),
-    /known: fake-tui, qq, wechat, telegram, feishu/,
+    /known: fake-tui, qq, wechat, telegram, feishu, wecom, dingtalk, discord, slack, whatsapp, manual/,
   )
 })
 
@@ -71,8 +74,8 @@ test('qq and wechat backends load with the contract exports', async () => {
   }
 })
 
-test('telegram and feishu backends load without their runtime SDKs installed', async () => {
-  for (const name of ['telegram', 'feishu']) {
+test('backends load without their runtime SDKs installed', async () => {
+  for (const name of ['telegram', 'feishu', 'wecom', 'dingtalk', 'discord', 'slack', 'whatsapp']) {
     const module = await loadBackend(name)
     assert.equal(typeof module.imi_backend_start, 'function', `${name} start`)
     assert.equal(typeof module.imi_backend_stop, 'function', `${name} stop`)
