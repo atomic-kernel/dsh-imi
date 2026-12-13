@@ -131,10 +131,10 @@ import { COMMANDS } from '@deepseek-harness-imi/dsh-imi/command-catalog'
 2. **把数据文件挪到仓库根**：`rootDir: src` 之外，tsc 直接拒绝。
 
 选定方案把「独立只读数据文件」保留为 dist 独立产物（backend-contract §3
-原文已预留「`.mjs` 或 dist 产物」两个形态），构建链保持单一 tsc，且目录
-数据本身获得类型（`readonly CatalogEntry[]`）。代价：合同文档 §3 的示例
-路径 `../../../src/input/command-catalog.mjs` 过时——不改 docs/design（边界
-纪律），记入 findings.md 待 lead 更新。
+   原文已预留「`.mjs` 或 dist 产物」两个形态），构建链保持单一 tsc，且目录
+   数据本身获得类型（`readonly CatalogEntry[]`）。代价：合同文档 §3 的示例
+   路径 `../../../src/input/command-catalog.mjs` 过时——本波不改 docs/design
+   （边界纪律）；后续提交已把 §3 更新为「最终形态（已冻结）」，即上方子路径。
 
 ## 3. 三类关键类型（定型自现实现）
 
@@ -361,6 +361,7 @@ engines `>=22` 不变；README 安装段不动（npm 用户视角无感：入口
 
 - backend-contract.md §3 示例路径过时（`../../../src/input/command-catalog.mjs`
   → `@deepseek-harness-imi/dsh-imi/command-catalog`），本波不改 docs/design。
+  **已解决**：§3 已更新为「最终形态（已冻结）」。
 - 11 个 backend 的命令目录消费尚未发生（合同能力保留）；首个消费者出现时
   按子路径导出接入。
 - `noUncheckedIndexedAccess` / `exactOptionalPropertyTypes` 未启用（设计
