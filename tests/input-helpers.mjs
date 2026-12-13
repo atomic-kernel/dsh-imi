@@ -38,7 +38,7 @@ export function createHost(overrides = {}) {
     showTools: { pattern: /.*/, maxArgLines: 1 },
     showToolsResult: { pattern: /.*/, maxResultLines: 20 },
     showThinking: { enabled: true, maxLines: 3 },
-    showCompact: false,
+    showCompactSummary: { maxLines: 3 },
     showSubagentResult: true,
     argsLineWidth: 150,
     toolResultsLineWidth: 500,
@@ -58,7 +58,6 @@ export function createHost(overrides = {}) {
     steerThrows: false,
     followupThrows: false,
     cancelThrows: false,
-    beginBatchThrows: false,
     skillsList: [],
     skillsGetResult: undefined,
     skillsListThrows: false,
@@ -133,7 +132,7 @@ export function createHost(overrides = {}) {
     setShowTools: (pattern, maxArgLines) => record({ type: 'setShowTools', pattern, maxArgLines }),
     setShowToolsResult: (pattern, maxResultLines) => record({ type: 'setShowToolsResult', pattern, maxResultLines }),
     setShowThinking: (enabled, maxLines) => record({ type: 'setShowThinking', enabled, maxLines }),
-    setShowCompact: (on) => record({ type: 'setShowCompact', on }),
+    setShowCompactSummary: (maxLines) => record({ type: 'setShowCompactSummary', maxLines }),
     setShowSubagentResult: (on) => record({ type: 'setShowSubagentResult', on }),
   }
 
@@ -145,11 +144,6 @@ export function createHost(overrides = {}) {
     noteDirectWake: (id) => record({ type: 'noteDirectWake', id }),
     clearDirectWake: (id) => record({ type: 'clearDirectWake', id }),
     inputDeliveryFailed: (id, reason) => record({ type: 'inputDeliveryFailed', id, reason }),
-    beginInputLossBatch: () => {
-      record({ type: 'beginInputLossBatch' })
-      if (state.beginBatchThrows) throw new Error('batch boom')
-    },
-    endInputLossBatch: () => record({ type: 'endInputLossBatch' }),
     sendRealtime: async (text) => {
       record({ type: 'sendRealtime', text })
       return state.sendRealtimeResult
@@ -218,12 +212,6 @@ export function createHost(overrides = {}) {
     },
   }
 
-  // M4：marker 事件 → fake output 批量丢弃括号的同步消费（等价事件循环分发）。
-  const pushEvent = (event) => {
-    if (event?.type === 'marker' && event.marker === 'BeginLoss') output.beginInputLossBatch()
-    if (event?.type === 'marker' && event.marker === 'EndLoss') output.endInputLossBatch()
-  }
-
   Object.assign(state, overrides.state)
   Object.assign(fields, overrides.fields)
   Object.assign(prefs, overrides.prefs)
@@ -233,7 +221,7 @@ export function createHost(overrides = {}) {
   if (overrides.ctx) Object.assign(ctx, overrides.ctx)
   if (overrides.presentation) Object.assign(presentation, overrides.presentation)
 
-  const controller = createInputController({ ctx, logger, session, output, interactions, presentation, pushEvent })
+  const controller = createInputController({ ctx, logger, session, output, interactions, presentation })
 
   return {
     controller,

@@ -34,7 +34,7 @@ test('plain blocks in one flush are joined by the separator line', async () => {
   await h.settle()
 
   assert.equal(h.texts().length, 2)
-  assertBodyContains(h.texts()[0], ['[bash] (b)', SECTION_SEPARATOR, 'a'])
+  assertBodyContains(h.texts()[0], ['[bash(callId: c1)] (b)', SECTION_SEPARATOR, 'a'])
   assertFooter(h.texts()[0], { status: 'running' })
 })
 
@@ -107,7 +107,7 @@ test('markdown C block has no call header and no thematic break', async () => {
   await h.settle()
 
   assert.equal(h.texts().length, 3)
-  assert.match(h.texts()[2], /^\*\*\[工具结果\]\*\* bash\n\n````text\nhi\n````/u)
+  assert.match(h.texts()[2], /^\*\*\[工具结果\]\*\* bash\(callId: call-bash\)\n\n````text\nhi\n````/u)
 })
 
 test('markdown zero result lines keep a blank line before status', async () => {
@@ -142,5 +142,5 @@ test('empty separator joins blocks with a blank line', async () => {
   await h.settle()
 
   assert.equal(h.texts().length, 2)
-  assert.match(h.texts()[0], /^\[bash\] \(b\)\n\na\nctx .* · running · /u)
+  assert.match(h.texts()[0], /^\[bash\(callId: c1\)\] \(b\)\n\na\nctx .* · running · /u)
 });

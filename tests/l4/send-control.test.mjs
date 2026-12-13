@@ -7,40 +7,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { startHarness } from './harness.mjs'
-
-const FAIL_TEXT = '[发送失败] 消息未送达。'
-
-function waitFor(predicate, { timeoutMs = 15_000, intervalMs = 10 } = {}) {
-  const deadline = Date.now() + timeoutMs
-  return new Promise((resolve, reject) => {
-    const tick = () => {
-      let matched = false
-      try {
-        matched = predicate()
-      } catch (error) {
-        reject(error)
-        return
-      }
-      if (matched) {
-        resolve()
-        return
-      }
-      if (Date.now() >= deadline) {
-        reject(new Error('L4 send-control wait timed out'))
-        return
-      }
-      setTimeout(tick, intervalMs)
-    }
-    tick()
-  })
-}
+import { startHarness, SEND_FAIL_TEXT, exact, text } from './lib/index.mjs'
 
 test('one failed send adds exactly one fixed failure bubble, then later sends work', { timeout: 45_000 }, async () => {
   const h = await startHarness({ toolSettleDelayMs: 0 })
   try {
-    const bubbles = []
-    h.onBubble(text => bubbles.push(text))
+    h.model.chat(text('body'))
 
     let sends = 0
     h.setSendHandler(() => {
@@ -48,18 +20,10 @@ test('one failed send adds exactly one fixed failure bubble, then later sends wo
       return sends !== 1
     })
 
-    h.model.onRequest(request => {
-      if (request.purpose !== undefined) {
-        request.respond({ parts: [] })
-        return
-      }
-      request.respond({ parts: [{ type: 'text', text: 'body' }] })
-    })
+    await h.say('hello')
+    await h.bubbles.waitFor(exact(SEND_FAIL_TEXT))
 
-    await h.input('hello')
-    await waitFor(() => bubbles.includes(FAIL_TEXT))
-
-    assert.equal(bubbles.filter(text => text === FAIL_TEXT).length, 1)
+    assert.equal(h.bubbles.countOf(exact(SEND_FAIL_TEXT)), 1)
     assert.equal(sends >= 2, true)
   } finally {
     await h.close()

@@ -53,7 +53,7 @@ test('a throwing handler is isolated: warn + one ERROR_TEXT bubble, loop continu
   await done
   assert.equal(h.seen.length, 2)
   assert.match(h.warnings.join('\n'), /dispatch failed: dispatch boom/)
-  assert.deepEqual(h.errors, ['[错误] 当前回合失败。'])
+  assert.deepEqual(h.errors, ['[ERROR] dsh-imi内部异常'])
 })
 
 test('a rejecting async handler is isolated the same way', async () => {
@@ -70,7 +70,7 @@ test('a rejecting async handler is isolated the same way', async () => {
   await done
   assert.equal(h.seen.length, 2)
   assert.match(h.warnings.join('\n'), /dispatch failed: async boom/)
-  assert.deepEqual(h.errors, ['[错误] 当前回合失败。'])
+  assert.deepEqual(h.errors, ['[ERROR] dsh-imi内部异常'])
 })
 
 test('loop awaits async handlers: next event is not dispatched before settle', async () => {

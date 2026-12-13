@@ -141,10 +141,10 @@ import { COMMANDS } from '@deepseek-harness-imi/dsh-imi/command-catalog'
 ### 3.1 事件 discriminated union（`src/events/queue.ts` 导出）
 
 定型依据：queue.mjs 头注释 + 全部生产者（machine.wire / fifo / send-actor /
-input.esc / session.controller）与消费者（lifecycle.dispatchEvent）：
+interactions）与消费者（lifecycle.dispatchEvent）：
 
 ```ts
-export type MarkerKind = 'BeginLoss' | 'EndLoss'
+export type MarkerKind = 'PromoteInteraction'
 export type TickKind = 'tool' | 'flush'
 
 export type CoreEvent =
@@ -152,7 +152,7 @@ export type CoreEvent =
   | { type: 'host'; name: string; args: unknown[]; wake?: string | null } // 宿主监听（wake = agent/status 快照）
   | { type: 'tick'; kind: TickKind; id?: number }           // timer 到点（tool 窗 / fifo flush）
   | { type: 'sent'; seq: number; ok: boolean }              // send actor 完成结果
-  | { type: 'marker'; marker: MarkerKind }                  // 批量丢弃括号（BeginLoss/EndLoss）
+  | { type: 'marker'; marker: MarkerKind }                  // 交互提升（PromoteInteraction）
 ```
 
 `args: unknown[]` 是诚实边界：宿主回调参数不假装知道形状，消费端
@@ -174,8 +174,6 @@ export interface Core {
   noteDirectWake(id: string): void
   clearDirectWake(id: string): void
   inputDeliveryFailed(id: string, reason: string): void
-  beginInputLossBatch(): void
-  endInputLossBatch(): void
   onInteractionStart(): string                       // token
   isInteractionActive(token: string): boolean
   onInteractionEnd(token: string): void
@@ -367,4 +365,3 @@ engines `>=22` 不变；README 安装段不动（npm 用户视角无感：入口
   按子路径导出接入。
 - `noUncheckedIndexedAccess` / `exactOptionalPropertyTypes` 未启用（设计
   决策，见 §1.1），可作为后续收紧项。
-

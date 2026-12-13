@@ -5,7 +5,7 @@ function formatToken(value: number): string {
 }
 
 /**
- * Render the ctx fragment used by the footer and `/status`.
+ * Render the ctx fragment used by the footer, `/status` and the compaction K bubbles.
  * Any missing/invalid side collapses the whole fragment to the placeholder.
  */
 export function formatCtx(used: number | undefined, window: number | undefined): string {

@@ -9,7 +9,7 @@ const DEFAULT_PREFS = {
   showTools: { pattern: /.*/, maxArgLines: 1 },
   showToolsResult: { pattern: /.*/, maxResultLines: 20 },
   showThinking: { enabled: true, maxLines: 20 },
-  showCompact: false,
+  showCompactSummary: { maxLines: 3 },
   showSubagentResult: true,
   argsLineWidth: 150,
   toolResultsLineWidth: 500,
@@ -22,7 +22,7 @@ function prefs({
   showTools,
   showToolsResult,
   showThinking,
-  showCompact,
+  showCompactSummary,
   showSubagentResult,
   argsLineWidth,
   toolResultsLineWidth,
@@ -34,7 +34,7 @@ function prefs({
     showTools: { ...DEFAULT_PREFS.showTools, ...showTools },
     showToolsResult: { ...DEFAULT_PREFS.showToolsResult, ...showToolsResult },
     showThinking: { ...DEFAULT_PREFS.showThinking, ...showThinking },
-    showCompact: showCompact ?? DEFAULT_PREFS.showCompact,
+    showCompactSummary: { ...DEFAULT_PREFS.showCompactSummary, ...showCompactSummary },
     showSubagentResult: showSubagentResult ?? DEFAULT_PREFS.showSubagentResult,
     argsLineWidth: argsLineWidth ?? DEFAULT_PREFS.argsLineWidth,
     toolResultsLineWidth: toolResultsLineWidth ?? DEFAULT_PREFS.toolResultsLineWidth,
@@ -323,34 +323,40 @@ test('empty block and unknown kind render to empty string', () => {
   assert.equal(render({ kind: 'unknown' }, prefs()), '');
 });
 
-test('E1 attempt reuses assistant rendering and appends the warning', () => {
+test('turn-end notice renders its fixed text verbatim', () => {
+  assert.equal(render({ kind: 'turn-end', text: '[INFO: 回合已中断]' }, prefs()), '[INFO: 回合已中断]');
+});
+
+const EH = '[WARNING: 非完整块] assistant/attempt';
+
+test('E1 attempt renders the header first, then the assistant rendering', () => {
   assert.equal(
     render({ kind: 'attempt', reasoningText: 'r', text: 't' }, prefs()),
-    `[思考]\nr\n${SEP}\nt\n[WARNING：回合中断]`,
+    `${EH}\n[思考]\nr\n${SEP}\nt`,
   );
 });
 
 test('E2 attempt with only thinking', () => {
   assert.equal(
     render({ kind: 'attempt', reasoningText: 'r', text: '' }, prefs()),
-    '[思考]\nr\n[WARNING：回合中断]',
+    `${EH}\n[思考]\nr`,
   );
 });
 
-test('E3 attempt with only thinking is warning-only when thinking is off', () => {
+test('E3 attempt with only thinking is header-only when thinking is off', () => {
   assert.equal(
     render(
       { kind: 'attempt', reasoningText: 'r', text: '' },
       prefs({ showThinking: { enabled: false } }),
     ),
-    '[WARNING：回合中断]',
+    EH,
   );
 });
 
 test('E4 attempt with only body', () => {
   assert.equal(
     render({ kind: 'attempt', reasoningText: '', text: 't' }, prefs()),
-    't\n[WARNING：回合中断]',
+    `${EH}\nt`,
   );
 });
 
@@ -360,45 +366,45 @@ test('E5 attempt thinking lines are truncated', () => {
       { kind: 'attempt', reasoningText: 'r1\nr2', text: 't' },
       prefs({ showThinking: { maxLines: 1 } }),
     ),
-    `[思考]\nr1\n...\n${SEP}\nt\n[WARNING：回合中断]`,
+    `${EH}\n[思考]\nr1\n...\n${SEP}\nt`,
   );
 });
 
-test('E6 whitespace-only attempt body still emits the warning', () => {
+test('E6 whitespace-only attempt body still emits the header', () => {
   assert.equal(
     render({ kind: 'attempt', reasoningText: '', text: '  \n ' }, prefs()),
-    '[WARNING：回合中断]',
+    EH,
   );
 });
 
 test('E7 already joined multi-block attempt text is preserved', () => {
   assert.equal(
     render({ kind: 'attempt', reasoningText: 'r\n(block2)', text: '' }, prefs()),
-    '[思考]\nr\n(block2)\n[WARNING：回合中断]',
+    `${EH}\n[思考]\nr\n(block2)`,
   );
 });
 
-test('E8 zero thinking lines with only thinking keeps the attempt header', () => {
+test('E8 zero thinking lines with only thinking keeps the thinking header', () => {
   assert.equal(
     render(
       { kind: 'attempt', reasoningText: 'r', text: '' },
       prefs({ showThinking: { maxLines: 0 } }),
     ),
-    '[思考]\n[WARNING：回合中断]',
+    `${EH}\n[思考]`,
   );
 });
 
-test('E9 markdown attempt separates the warning with a blank line', () => {
+test('E9 markdown attempt separates the header with a blank line', () => {
   assert.equal(
     render({ kind: 'attempt', reasoningText: '', text: 't' }, prefs({ markdown: true })),
-    't\n\n[WARNING：回合中断]',
+    `${EH}\n\nt`,
   );
 });
 
 test('E10 empty attempt is never empty', () => {
   assert.equal(
     render({ kind: 'attempt', reasoningText: '', text: '' }, prefs()),
-    '[WARNING：回合中断]',
+    EH,
   );
 });
 

@@ -11,7 +11,6 @@ import { assistantMessage, textStream } from '../helpers/acceptance-events.mjs'
 import { assertBodyContains, assertFooter } from '../helpers/acceptance-asserts.mjs'
 import {
   COMPACT_NO_SESSION_TEXT,
-  ERROR_TEXT,
   INTERVAL_USAGE_TEXT,
   MODEL_RUNNING_TEXT,
   NEW_RUNNING_TEXT,
@@ -214,8 +213,8 @@ test('/show-* display and usage replies are user-visible and non-persistent', as
     assert.deepEqual(h.texts.slice(-1), [SHOW_THINKING_USAGE])
     await h.inputText('/show-tools')
     assert.deepEqual(h.texts.slice(-1), ['工具调用过滤：/.*/，命令行最多 1 行。'])
-    await h.inputText('/show-compact on')
-    assert.deepEqual(h.texts.slice(-1), ['压缩摘要：on'])
+    await h.inputText('/show-compact-summary -1')
+    assert.deepEqual(h.texts.slice(-1), ['压缩摘要：最多 -1 行。'])
   } finally {
     await h.close()
   }

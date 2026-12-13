@@ -32,7 +32,7 @@ const COMMANDS: readonly CatalogEntry[] = Object.freeze([
   { name: 'show-tools', usage: '<正则> <行数>', description: '工具调用过滤/命令行行数' },
   { name: 'show-tools-result', usage: '<正则> <行数>', description: '工具结果过滤/行数' },
   { name: 'show-thinking', usage: '[on/off] [行数]', description: '思考显示/行数' },
-  { name: 'show-compact', usage: '[on/off]', description: '压缩摘要块显示' },
+  { name: 'show-compact-summary', usage: '<行数>', description: '压缩摘要行数' },
   { name: 'show-subagent-result', usage: '[on/off]', description: '子 agent 结论显示' },
 ].map(command => Object.freeze(command)))
 

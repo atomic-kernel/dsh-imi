@@ -96,6 +96,10 @@ export function stepStart(turn = 1, step = 1, time) {
   return sessionEvent('step/start', { turn, step }, time)
 }
 
+export function stepEnd(turn = 1, step = 1, time) {
+  return sessionEvent('step/end', { turn, step }, time)
+}
+
 export function toolCall({
   turn = 1, step = 1, callId = 'call-1', name = 'bash', args = '{}', time,
 } = {}) {

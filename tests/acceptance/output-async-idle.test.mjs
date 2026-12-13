@@ -65,7 +65,7 @@ test('idle with an open B and A: running footer for both, then D', async () => {
   await h.settle()
 
   assert.equal(h.texts().length, 2)
-  assertBodyContains(h.texts()[0], ['[bash] (b)', 'a'])
+  assertBodyContains(h.texts()[0], ['[bash(callId: c1)] (b)', 'a'])
   assertFooter(h.texts()[0], { status: 'running' })
   assert.equal(h.texts()[1], IDLE_TEXT)
 })

@@ -2,6 +2,10 @@
 
 > 适用范围：本机 `@deepseek-ai/dsh@0.2.2-rc.5`，session format v4，标准 `dsh-agent-loop` + `dsh-tools` 执行器。
 >
+> **版本适用**：以下内容对 DSH 0.3.0-rc.1 也适用（2026-12-13 复核，行为结论与 session format v4 均不变）。
+> 文中行号对应 0.2.2-rc.5；新版里文件搬家或代码有增删的引用只列在文末 [§8 版本差异](#8-版本差异030-rc1)，
+> 未列出的引用原样成立（仅行号漂移，见 §8.2 对照表）。
+>
 > 本文只讨论**一个 Agent 实例**的**核心事件**：`agent/status`、`turn/*`、`step/*`、`assistant/attempt`、`assistant/message`、`tool/call`、`tool/result`。插件自有事件、`agent/inbox/*`、`agent/assistant-stream`、`agent/error`、`agent/turn-stopping` 等不在核心文法内；inbox/异步事件见 [异步消息](dsh-async-events.md)，流式通道见 [assistant 输出通道](dsh-output-channels.md)。
 
 ---
@@ -418,7 +422,7 @@ live.settle('assistant/message', () => this.session.append('assistant/message', 
 
 ### 4.6 `assistant/message` 之后才执行工具，且工具 batch 阻塞 step
 
-`.../dsh-agent-loop/src/agent.ts:592-603`：
+`.../dsh-agent-loop/src/agent.ts:592-603`（0.3.0-rc.1 为 `:568-586`，见 §8.1）：
 
 ```ts
 const toolCalls = message.content.filter(block => block.type === 'tool-call')
@@ -430,7 +434,7 @@ const result = await this.loopCtx.tools.execute({
 return result.concluded ? { kind: 'completed' } : null
 ```
 
-`.../dsh-tools/src/executor.ts:73-85`：
+`.../dsh-tools/src/executor.ts:73-85`（0.3.0-rc.1 起该文件已删，实现搬到 `ToolsService.execute`，见 §8.1）：
 
 ```ts
 /**
@@ -673,3 +677,44 @@ seq 211  turn/start     turn=2
 ## 7. 一句话总结
 
 > **turn 是多轮 ReAct；step 是其中一轮；`assistant/message` 是这一轮的模型输出；`tool/result` 是这一轮的工具结果；下一次思考一定是下一个 `step/start`。单个 Agent 实例的 `agent/status` 在 emitter 层严格交替；用“白名单事件 + 单观察者 + 同步打印 + 单调时间戳 + 本地 seq”，就能得到一条稳定的单 Agent 日志序列。**
+
+---
+
+## 8. 版本差异（0.3.0-rc.1）
+
+> 只列文件搬家、代码有增删或语义有新增的条目；第 0-7 节的结论全部成立，正文不重写。
+
+### 8.1 代码有增删 / 文件搬家
+
+| 原引用 | 0.3.0-rc.1 | 变化 |
+|---|---|---|
+| `dsh-tools/src/executor.ts:73-85`（`ToolExecutor.execute`） | `dsh-tools/src/index.ts:536-576`（`ToolsService.execute`） | 文件已删。JSDoc 原句保留："the batch never settles while started work is still running"；新增：内部失败在 drain 后以 `ToolBatchExecutionError` reject |
+| `dsh-agent-loop/src/agent.ts:592-603`（§4.6 代码） | `:568-586` | 入参 `toolSet: decision.toolSet` → `toolStep: decision.toolStep`（`ToolStep.capture` 在 `:295`，v0.2.3-alpha.2 "tool executors become root tool registries"）；`tools.execute` 结果里的 `additionalContexts` 会 `inbox.splice('next-step', …)`；catch `ToolBatchExecutionError` 后回填 `partial.additionalContexts` 再 `throw error.cause`（§4.8 恢复路径的前置） |
+| `dsh-agent-loop/src/constants.ts:6`（`DEFAULT_MAX_PARALLEL_TOOL_CALLS = 10`） | 定义在 `dsh-tools/src/batch.ts:24`，`constants.ts:6` 只剩转发 | 值仍 10 |
+| `dsh-tools/src/pipeline.ts:106-115`（`executionMode`） | `:170-180` | `resolveExecution()` 也进了 `try`：lookup 抛错 → `exclusive`（更 fail-closed） |
+| `dsh-session/src/index.ts:952-963`（重入保护）、`:972-992`（`commit()`） | `dsh-session-store/src/index.ts:461-473`、`:481-501` | `@deepseek-ai/dsh-session` 不再是插件（v0.2.3-alpha.3），`Session` 实现迁到 `dsh-session-store`；重入报错文案一字不差；`commit()` 仍是"快照监听器 → `log.push` → 同步回调"，中间多一步 `this.data.append([event])` |
+| `dsh-agent/src/dispatch.ts:119-137`（`dispatch.emit`） | `:120-137` | 逻辑不变，新增注释说明**故意不跟** Cordis `ctx.emit()` 的 AggregateError 变更（v0.2.3-alpha.3），仍逐监听器隔离、不等待返回值 |
+| `dsh-tools/src/contracts.ts:71-84` | `:141-154` | JSDoc 首句不变，后面多两段说明 |
+| `dsh-tool-bash/src/index.ts:1-7` | `:1-13` | 文件头扩长，"every call" → "every local call"，新增 remote exec-host 分支说明；Job 语义不变 |
+| `dsh-llm/src/assembler.ts:38-120` | `:38-208` | 类范围放宽（`BlockAssembler`：`push` 按 `chunk.index` 建 partial，`assemble` 按 blockType 产块） |
+
+**新增事实（Cordis 4.2.0）**：一次 dispatch 中被前序监听器注销的监听器不再执行（`@deepseek-ai/cordis/src/events.ts:207-216` 的 `hook.removed` 检查，v0.2.3-alpha.3 "A removed listener no longer runs in an active dispatch"）。`dispatch.emit` 与 `session/event` 的 `collectSessionCallbacks`（`dsh-session-store/src/index.ts:57-59`）都走这条路径。`ctx.on(..., { prepend: true })` 仍支持（`cordis/src/events.ts:107,122-127`）。
+
+**未变**：`turn/end` reason 集合仍为 `completed / aborted / blocked / error / max-tokens / interrupted / forked`（`dsh-session/src/types.ts:201-230`，`interrupted`/`forked` 仍只在恢复/fork 合成）；`SESSION_FORMAT_VERSION = 4`（`dsh-session/src/types.ts:92`）；`repair.ts:157-197`、`batch.ts:138-150,243-280`、`runtime-types.ts:130-136,310` 行号完全相同。
+
+### 8.2 行号漂移对照（同路径同语义）
+
+| 原引用（`dsh-agent-loop/src/agent.ts`） | 0.3.0-rc.1 |
+|---|---|
+| `:157-168`（`get status` / `setPhase`） | `:154-166` |
+| `:235-257`（`wakeDriver`） | `:232-254` |
+| `:274-287`（`kick`） | `:271-284` |
+| `:332-345` / `:342`（`turn/start`） | `:322-327` / `:324` |
+| `:354-365`（空 turn 两分支） | `:336-346` |
+| `:367`（`step/start`） | `:348` |
+| `:392-395`（`step/end`） | `:373-376` |
+| `:425-432`（`turn/end`） | `:407-414` |
+| `:505-537`（中断分支） | `:481-522` |
+| `:549-590`（attempt / message） | `:525-565` |
+
+其余：`dsh-tools/src/batch.ts:219-233` → `:219-230`；`dsh-session/src/index.ts:66-79`（`session/event` 声明） → `:62-75`；`DSH/docs/agent-lifecycle.md:54-68,85` → `:54-65,84`。

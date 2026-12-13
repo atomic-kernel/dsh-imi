@@ -14,7 +14,6 @@ import type { HostContext, Logger } from '../host.js'
 import type { SessionController } from '../session/controller.js'
 import type { Core } from '../output/machine.js'
 import type { Interactions } from '../interactions/index.js'
-import type { CoreEvent } from '../events/queue.js'
 
 export interface InputControllerDeps {
   ctx: HostContext
@@ -24,7 +23,6 @@ export interface InputControllerDeps {
     | 'inputDeliveryFailed' | 'sendRealtime' | 'currentCtx'>
   interactions: Pick<Interactions, 'isActive' | 'handleInput'>
   presentation: { formatCtx: (used: number | undefined, window: number | undefined) => string }
-  pushEvent: (event: CoreEvent) => void
 }
 
 export interface InputController {
@@ -32,7 +30,7 @@ export interface InputController {
   close(): void
 }
 
-export function createInputController({ ctx, logger, session, output, interactions, presentation, pushEvent }: InputControllerDeps): InputController {
+export function createInputController({ ctx, logger, session, output, interactions, presentation }: InputControllerDeps): InputController {
   const required = [
     ['ctx.commands.execute', ctx?.commands?.execute],
     ['ctx.skills.list', ctx?.skills?.list],
@@ -53,7 +51,7 @@ export function createInputController({ ctx, logger, session, output, interactio
     ['session.setShowTools', session?.setShowTools],
     ['session.setShowToolsResult', session?.setShowToolsResult],
     ['session.setShowThinking', session?.setShowThinking],
-    ['session.setShowCompact', session?.setShowCompact],
+    ['session.setShowCompactSummary', session?.setShowCompactSummary],
     ['session.setShowSubagentResult', session?.setShowSubagentResult],
     ['output.inputBegin', output?.inputBegin],
     ['output.noteDirectWake', output?.noteDirectWake],
@@ -64,7 +62,6 @@ export function createInputController({ ctx, logger, session, output, interactio
     ['interactions.isActive', interactions?.isActive],
     ['interactions.handleInput', interactions?.handleInput],
     ['presentation.formatCtx', presentation?.formatCtx],
-    ['pushEvent', pushEvent],
   ]
   for (const [name, value] of required) {
     if (typeof value !== 'function') throw new Error(`createInputController: missing ${name}`)
@@ -100,7 +97,6 @@ export function createInputController({ ctx, logger, session, output, interactio
     presentation,
     closeSignal: closeAbort.signal,
     reply,
-    pushEvent,
     isClosed: () => closed,
     logger,
   })

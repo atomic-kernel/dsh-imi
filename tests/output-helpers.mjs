@@ -52,7 +52,7 @@ export function createCtx(options = {}) {
     },
     handlers,
     sessionProjections: {
-      snapshot: (session, keys) => options.projection
+      getProjections: (session, keys) => options.projection
         ? options.projection(session, keys)
         : { values: {} },
     },
@@ -72,15 +72,20 @@ export function defaultRender(block) {
         .filter(value => value !== undefined && value !== '')
         .join('\n')
     case 'tool':
-      return `[tool] ${block.name}`
+      return block.unfinished === true ? `unfinished-tool:${block.name}` : `[tool] ${block.name}`
     case 'result':
       return `[result] ${block.name}`
     case 'attempt':
       return `[attempt] ${block.reasoningText} ${block.text}`.trim()
     case 'async':
       return `[${block.source}] ${block.text}`
+    case 'turn-end':
+      return block.text
     case 'compact':
-      return block.phase === 'start' ? '[压缩] 已开始压缩。' : (block.summaryText ?? '')
+      if (block.phase === 'start') return '[压缩] 已开始压缩。'
+      return block.phase === 'abort' ? '[压缩] 压缩已中止。' : (block.summaryText ?? '')
+    case 'unexpected':
+      return `${block.variant === 'call' ? 'unexpected-call' : 'unexpected-result'}:${block.name}`
     default:
       return ''
   }
@@ -96,6 +101,8 @@ export function createHarness(options = {}) {
   const clock = options.clock ?? createClock()
   const sent = []
   const warnings = []
+  // 回合异常结束时的撤回（status-flow §3.3）：默认只记录；测试用 h.discarded(id) 模拟宿主的 discarded。
+  const withdrawn = []
   const sendResult = options.sendResult ?? (() => true)
   const deps = {
     logger: { warn: (...args) => warnings.push(args) },
@@ -122,6 +129,10 @@ export function createHarness(options = {}) {
       computeThinkingMs: () => undefined,
     },
     clock,
+    withdraw: options.withdraw ?? ((id) => {
+      withdrawn.push(id)
+      return true
+    }),
   }
   const ctx = createCtx(options.ctx)
   // M3：machine 事件经同步泵消费（真实运行时归事件循环；见 helpers/machine-event-pump.mjs）
@@ -138,9 +149,12 @@ export function createHarness(options = {}) {
 
   const api = {
     machine, ctx, deps, sent, warnings, clock, agent, status, emitSession, emitAgent,
+    withdrawn,
     inspect: () => machine.inspect(),
     turnStart: (turn = 1) => emitSession({ type: 'turn/start', time: clock.now(), data: { turn } }),
     stepStart: (turn = 1, step = 1) => emitSession({ type: 'step/start', time: clock.now(), data: { turn, step } }),
+    stepEnd: (turn = 1, step = 1) => emitSession({ type: 'step/end', time: clock.now(), data: { turn, step } }),
+    turnEnd: (turn = 1, reason = { kind: 'completed' }) => emitSession({ type: 'turn/end', time: clock.now(), data: { turn, reason } }),
     assistantMessage: (input = {}) => {
       const {
         turn = 1, step = 1, text = 'hi', reasoning, interrupted = false,

@@ -4,7 +4,7 @@
 import { COMMANDS } from './command-catalog.js'
 import { runEsc } from './esc.js'
 import { isUserInvocable, renderSkills, skillView } from './skills.js'
-import { parseOutputInterval, parseShowRule, parseShowThinking } from './slash.js'
+import { parseLineLimit, parseOutputInterval, parseShowRule, parseShowThinking } from './slash.js'
 import * as T from './texts.js'
 
 const COMPACTION_GATED = new Set(['new', 'resume', 'goal', 'preset'])
@@ -15,7 +15,6 @@ const hasWarnings = (res: unknown): boolean => Array.isArray((res as { warnings?
 /**
  * @param {{ctx:object, session:object, output:object, compact:object,
  *   presentation:{formatCtx:Function}, closeSignal:AbortSignal,
- *   pushEvent:(event:object)=>void,
  *   reply:(text:string, options?:{raw?:boolean})=>void, isClosed:()=>boolean, logger:object}} deps
  */
 export interface CommandsDeps {
@@ -25,13 +24,12 @@ export interface CommandsDeps {
   compact: { isActive(): boolean; start(): void; cancel(): void }
   presentation: { formatCtx: (used: number | undefined, window: number | undefined) => string }
   closeSignal: AbortSignal
-  pushEvent: (event: import('../events/queue.js').CoreEvent) => void
   reply: (text: string, options?: { raw?: boolean }) => void
   isClosed: () => boolean
   logger: import('../host.js').Logger
 }
 
-export function createCommands({ ctx, session, output, compact, presentation, closeSignal, pushEvent, reply, isClosed, logger }: CommandsDeps) {
+export function createCommands({ ctx, session, output, compact, presentation, closeSignal, reply, isClosed, logger }: CommandsDeps) {
   const { formatCtx } = presentation
 
   function gate(name: string): boolean {
@@ -207,7 +205,7 @@ export function createCommands({ ctx, session, output, compact, presentation, cl
     },
 
     esc() {
-      runEsc({ session, compact, logger, pushEvent, reply })
+      runEsc({ session, compact, logger })
     },
 
     async new(raw) {
@@ -526,21 +524,22 @@ export function createCommands({ ctx, session, output, compact, presentation, cl
       reply(T.showThinkingValue(view.showThinking.enabled, view.showThinking.maxLines))
     },
 
-    async 'show-compact'(raw) {
+    async 'show-compact-summary'(raw) {
       const arg = raw.trim()
       if (arg !== '') {
-        if (arg !== 'on' && arg !== 'off') {
-          reply(T.SHOW_COMPACT_USAGE)
+        const maxLines = parseLineLimit(arg)
+        if (maxLines === null) {
+          reply(T.SHOW_COMPACT_SUMMARY_USAGE)
           return
         }
-        await session.setShowCompact(arg === 'on')
-        reply(T.showCompactValue(arg === 'on'))
+        await session.setShowCompactSummary(maxLines)
+        reply(T.showCompactSummaryValue(maxLines))
         return
       }
       const prefs = readPrefs()
       if (prefs === null) return
-      const view = prefs as { showCompact: boolean }
-      reply(T.showCompactValue(view.showCompact))
+      const view = prefs as { showCompactSummary: { maxLines: number } }
+      reply(T.showCompactSummaryValue(view.showCompactSummary.maxLines))
     },
 
     async 'show-subagent-result'(raw) {

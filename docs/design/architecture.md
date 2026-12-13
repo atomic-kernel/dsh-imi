@@ -136,7 +136,7 @@ backend 不负责：创建/恢复会话、解析命令、审批/问答业务语�
 ## 6. 文档
 
 - [backend 合同](backend-contract.md)：三个导出函数、注入的 `input` 回调、核心命令目录、过滤、引用、输出点、串行发送、窗口固定与自有命令（§15）。
-- [事件队列与处理循环](output-flow.md)：单一事件队列、单串行处理循环、send actor、交互事件化、批量丢弃括号、唤醒归因、宿主行为假设。
+- [事件队列与处理循环](output-flow.md)：单一事件队列、单串行处理循环、send actor、交互事件化、逐条丢失提示、唤醒归因、宿主行为假设。
 - [需求索引](../requirements/README.md)：窗口/会话、输入/插话/`/esc`、交互、输出、底栏、工具、命令。
 - [研究索引](../research/README.md)：DSH 事件序列、异步消息、dsh-tui 行为证据。
 - [fake-tui backend](../../backends/fake-tui/docs/README.md)：本地聊天环境、配置、验证。

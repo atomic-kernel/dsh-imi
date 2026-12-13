@@ -2,10 +2,11 @@
 // ~/.dsh-imi/window.json（本模块只负责序列化/校验字段）。
 // presentation 的 render 只消费完整 Prefs 快照；pattern 由 input 编译成无 g/y 的 RegExp。
 // 默认值：showTools /.*/、1 行；showToolsResult /.*/、3 行；showThinking on、3 行；
-// showCompact off；showSubagentResult on；宽度/分隔/markdown 来自 config。
+// showCompactSummary 3 行；showSubagentResult on；宽度/分隔/markdown 来自 config。
 
 import {
   DEFAULT_ARGS_LINE_WIDTH,
+  DEFAULT_COMPACT_SUMMARY_LINES,
   DEFAULT_MARKDOWN,
   DEFAULT_SEPARATOR,
   DEFAULT_TEXT_RESULTS_LINE_WIDTH,
@@ -22,12 +23,13 @@ const DEFAULT_PATTERN = /.*/
 interface ShowToolsState { pattern: RegExp; maxArgLines: number }
 interface ShowToolsResultState { pattern: RegExp; maxResultLines: number }
 interface ShowThinkingState { enabled: boolean; maxLines: number }
+interface ShowCompactSummaryState { maxLines: number }
 
 interface DisplayState {
   showTools: ShowToolsState
   showToolsResult: ShowToolsResultState
   showThinking: ShowThinkingState
-  showCompact: boolean
+  showCompactSummary: ShowCompactSummaryState
   showSubagentResult: boolean
   argsLineWidth: number
   toolResultsLineWidth: number
@@ -41,7 +43,7 @@ export interface PersistedWindowPrefs {
   showTools: { pattern: string; maxArgLines: number }
   showToolsResult: { pattern: string; maxResultLines: number }
   showThinking: { enabled: boolean; maxLines: number }
-  showCompact: boolean
+  showCompactSummary: { maxLines: number }
   showSubagentResult: boolean
 }
 
@@ -60,7 +62,7 @@ export interface DisplayPrefs {
   setShowTools(pattern: RegExp, maxArgLines: number): void
   setShowToolsResult(pattern: RegExp, maxResultLines: number): void
   setShowThinking(enabled: boolean, maxLines: number): void
-  setShowCompact(on: unknown): void
+  setShowCompactSummary(maxLines: number): void
   setShowSubagentResult(on: unknown): void
 }
 
@@ -100,7 +102,7 @@ function snapshotOf(prefs: DisplayState): RenderPrefs {
       enabled: prefs.showThinking.enabled,
       maxLines: prefs.showThinking.maxLines,
     }),
-    showCompact: prefs.showCompact,
+    showCompactSummary: Object.freeze({ maxLines: prefs.showCompactSummary.maxLines }),
     showSubagentResult: prefs.showSubagentResult,
     argsLineWidth: prefs.argsLineWidth,
     toolResultsLineWidth: prefs.toolResultsLineWidth,
@@ -125,7 +127,7 @@ function persistedOf(prefs: DisplayState): PersistedWindowPrefs {
       enabled: prefs.showThinking.enabled,
       maxLines: prefs.showThinking.maxLines,
     },
-    showCompact: prefs.showCompact,
+    showCompactSummary: { maxLines: prefs.showCompactSummary.maxLines },
     showSubagentResult: prefs.showSubagentResult,
   }
 }
@@ -159,7 +161,9 @@ function applyWindowPrefs(prefs: DisplayState, raw: unknown): void {
     }
   }
 
-  if (typeof raw.showCompact === 'boolean') prefs.showCompact = raw.showCompact
+  if (isRecord(raw.showCompactSummary) && isLineLimit(raw.showCompactSummary.maxLines)) {
+    prefs.showCompactSummary.maxLines = raw.showCompactSummary.maxLines
+  }
   if (typeof raw.showSubagentResult === 'boolean') prefs.showSubagentResult = raw.showSubagentResult
 }
 
@@ -171,7 +175,7 @@ export function createDisplayPrefs(config: DisplayPrefsConfig = {}): DisplayPref
     showTools: { pattern: DEFAULT_PATTERN, maxArgLines: DEFAULT_TOOL_ARG_LINES },
     showToolsResult: { pattern: DEFAULT_PATTERN, maxResultLines: DEFAULT_TOOL_RESULT_LINES },
     showThinking: { enabled: true, maxLines: DEFAULT_THINKING_LINES },
-    showCompact: false,
+    showCompactSummary: { maxLines: DEFAULT_COMPACT_SUMMARY_LINES },
     showSubagentResult: true,
     argsLineWidth: width(config.argsLineWidth, DEFAULT_ARGS_LINE_WIDTH),
     toolResultsLineWidth: width(config.toolResultsLineWidth, DEFAULT_TOOL_RESULTS_LINE_WIDTH),
@@ -193,8 +197,8 @@ export function createDisplayPrefs(config: DisplayPrefsConfig = {}): DisplayPref
     setShowThinking(enabled: boolean, maxLines: number) {
       prefs.showThinking = { enabled: Boolean(enabled), maxLines }
     },
-    setShowCompact(on: unknown) {
-      prefs.showCompact = Boolean(on)
+    setShowCompactSummary(maxLines: number) {
+      prefs.showCompactSummary = { maxLines }
     },
     setShowSubagentResult(on: unknown) {
       prefs.showSubagentResult = Boolean(on)

@@ -1,11 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  beginBatch, claim, clearSteer, createLedger, discard, endBatch, failAll, failClaimed,
-  firstPendingId, hasPending, markVisible, noteBatchLoss, register, size,
+  claim, clearSteer, createLedger, discard, failAll, failClaimed,
+  firstPendingId, hasPending, markVisible, register, size,
 } from '../dist/output/delivery.js'
 import { createHarness, settle } from './output-helpers.mjs'
-import { DISCARD_TEXT, LOST_TEXT, STEER_OK_TEXT } from '../dist/output/texts.js'
+import { DISCARD_TEXT, IDLE_TEXT, STEER_OK_TEXT, WARN_TEXT } from '../dist/output/texts.js'
 
 test('delivery ledger transitions pending -> claimed -> visible/removed', () => {
   const ledger = createLedger()
@@ -28,28 +28,22 @@ test('delivery failClaimed removes only claimed and failAll removes everything',
   assert.equal(failClaimed(ledger), true)
   assert.deepEqual([...ledger.entries.keys()], ['pending'])
   assert.equal(failClaimed(ledger), false)
-  assert.equal(failAll(ledger), true)
-  assert.equal(failAll(ledger), false)
+  assert.equal(failAll(ledger), 1)
+  assert.equal(failAll(ledger), 0)
   assert.equal(size(ledger), 0)
 })
 
-test('delivery batch marks loss and returns it once; clearSteer resets all', () => {
+test('clearSteer resets every steer flag', () => {
   const ledger = createLedger()
   register(ledger, 'm1', { claimed: false, steer: true })
-  assert.equal(endBatch(ledger), undefined)
-  beginBatch(ledger)
-  noteBatchLoss(ledger)
   clearSteer(ledger)
   assert.equal(ledger.entries.get('m1').steer, false)
-  assert.equal(endBatch(ledger), true)
-  assert.equal(ledger.lossBatch, null)
 })
 
 test('claim sends STEER_OK only for non-anchor registered messages', async () => {
-  const h = createHarness({ agentStatus: 'running' })
+  const h = createHarness({ agentStatus: 'idle' })
   h.machine.inputBegin('m1', {})
   h.machine.noteDirectWake('m1')
-  h.status('idle')
   h.status('running') // 用户唤醒：m1 成为 anchor，不发自动标记
   await h.settle()
   assert.equal(h.inspect().runAnchor, 'm1')
@@ -62,38 +56,36 @@ test('claim sends STEER_OK only for non-anchor registered messages', async () =>
   assert.ok(h.sent.includes(STEER_OK_TEXT))
 })
 
-test('claimed-but-invisible input becomes LOST_TEXT on assistant message', async () => {
+test('claimed-but-invisible input becomes WARN_TEXT on assistant message', async () => {
   const h = createHarness({ agentStatus: 'running', agentInstall: true })
   h.machine.inputBegin('m1', {})
   h.claimed('m1')
   h.assistantMessage({ text: 'a' })
   await h.settle()
-  assert.ok(h.sent.includes(LOST_TEXT))
+  assert.ok(h.sent.includes(WARN_TEXT))
   assert.equal(h.inspect().delivery.size, 0)
 })
 
-test('batch discards emit exactly one DISCARD_TEXT; unregistered ids are no-ops', async () => {
+test('each discarded message sends its own DISCARD_TEXT; unregistered ids are no-ops', async () => {
   const h = createHarness({ agentStatus: 'running' })
   h.machine.inputBegin('m1', {})
   h.machine.inputBegin('m2', {})
   h.discarded('unknown')
-  h.machine.beginInputLossBatch()
   h.discarded('m1')
   h.discarded('m2')
-  h.machine.endInputLossBatch()
   await h.settle()
-  assert.equal(h.sent.filter(text => text === DISCARD_TEXT).length, 1)
+  assert.deepEqual(h.sent, [DISCARD_TEXT, DISCARD_TEXT])
   assert.equal(h.inspect().zero.user, undefined)
 })
 
-test('outside batch each discard sends one DISCARD_TEXT', async () => {
+test('reset sends one DISCARD_TEXT per outstanding message', async () => {
   const h = createHarness({ agentStatus: 'running' })
   h.machine.inputBegin('m1', {})
   h.machine.inputBegin('m2', {})
-  h.discarded('m1')
-  h.discarded('m2')
+  h.machine.resetOutputState()
   await h.settle()
-  assert.equal(h.sent.filter(text => text === DISCARD_TEXT).length, 2)
+  assert.deepEqual(h.sent, [DISCARD_TEXT, DISCARD_TEXT])
+  assert.equal(h.inspect().delivery.size, 0)
 })
 
 test('inputDeliveryFailed uses steer failure text only for steer registrations', async () => {
@@ -105,7 +97,57 @@ test('inputDeliveryFailed uses steer failure text only for steer registrations',
   h.machine.inputDeliveryFailed('unknown', 'x')
   await h.settle()
   assert.ok(h.sent.includes('[插话] 未送入：当前回合已结束'))
-  assert.equal(h.sent.filter(text => text === LOST_TEXT).length, 1)
+  // followup 投递失败：消息没被接受、没有 run 起来 → INFO（当作没发送）。
+  assert.equal(h.sent.filter(text => text === DISCARD_TEXT).length, 1)
+})
+
+test('discarding the wake anchor sends WARN_TEXT instead of DISCARD_TEXT; the idle marker still follows', async () => {
+  // run 已翻转、首个 step 还没领取锚点的窄窗口：锚点被丢弃后，该 run 的 idle 标记
+  // 还会再关一次格——扣格会破坏用户侧计数，所以不发 INFO。
+  const h = createHarness({ agentStatus: 'idle' })
+  h.machine.inputBegin('m1', {})
+  h.machine.noteDirectWake('m1')
+  h.status('running')
+  assert.equal(h.inspect().runAnchor, 'm1')
+  h.discarded('m1')
+  await h.settle()
+  assert.deepEqual(h.sent, [WARN_TEXT])
+
+  h.status('idle')
+  await h.settle()
+  assert.deepEqual(h.sent, [WARN_TEXT, IDLE_TEXT])
+})
+
+test('discarding the anchor and a queued steer sends WARN then DISCARD, one prompt per message', async () => {
+  const h = createHarness({ agentStatus: 'idle' })
+  h.machine.inputBegin('m1', {})
+  h.machine.noteDirectWake('m1')
+  h.status('running')
+  h.machine.inputBegin('m2', {})
+  h.discarded('m1')
+  h.discarded('m2')
+  await h.settle()
+  assert.deepEqual(h.sent, [WARN_TEXT, DISCARD_TEXT])
+
+  h.status('idle')
+  await h.settle()
+  assert.deepEqual(h.sent, [WARN_TEXT, DISCARD_TEXT, IDLE_TEXT])
+})
+
+test('runAnchor is cleared at idle: a later discard is INFO again', async () => {
+  const h = createHarness({ agentStatus: 'idle' })
+  h.machine.inputBegin('m1', {})
+  h.machine.noteDirectWake('m1')
+  h.status('running')
+  h.discarded('m1')
+  h.status('idle')
+  await h.settle()
+  assert.deepEqual(h.sent, [WARN_TEXT, IDLE_TEXT])
+
+  h.machine.inputBegin('m2', {})
+  h.discarded('m2')
+  await h.settle()
+  assert.equal(h.sent.at(-1), DISCARD_TEXT)
 })
 
 test('inputBegin duplicate id warns and keeps the old entry', async () => {

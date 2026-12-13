@@ -6,7 +6,7 @@ const COMMANDS = [
   ['help', ''], ['skills', ''], ['sessions', ''], ['status', ''], ['esc', ''],
   ['new', ''], ['resume', '1'], ['model', ''], ['effort', ''], ['permission', ''], ['preset', ''],
   ['output-interval', '1'], ['show-tools', ''], ['show-tools-result', ''],
-  ['show-thinking', ''], ['show-compact', ''], ['show-subagent-result', ''],
+  ['show-thinking', ''], ['show-compact-summary', ''], ['show-subagent-result', ''],
   ['goal', ''], ['compact', ''],
 ]
 
@@ -45,12 +45,12 @@ test('running gate rejects /new, /model, /compact and /preset', async () => {
   await host.controller.handleInput('/status')
   await host.controller.handleInput('/help')
   await host.controller.handleInput('/output-interval 2')
-  await host.controller.handleInput('/show-compact on')
+  await host.controller.handleInput('/show-compact-summary 5')
   assert.equal(host.calls.filter(call => call.type === 'resume').length, 1)
   assert.equal(host.calls.filter(call => call.type === 'setReasoning').length, 1)
   assert.equal(host.calls.filter(call => call.type === 'setPermission').length, 1)
   assert.equal(host.calls.filter(call => call.type === 'setOutputInterval').length, 1)
-  assert.equal(host.calls.filter(call => call.type === 'setShowCompact').length, 1)
+  assert.equal(host.calls.filter(call => call.type === 'setShowCompactSummary').length, 1)
 })
 
 test('manual compaction gate rejects /new, /resume, /goal, /compact until /esc cancels', async () => {

@@ -217,7 +217,11 @@ npm 方式不需要 clone、`npm install` 或 `setup-profile`；装完后直接�
 git clone https://github.com/atomic-kernel/dsh-imi.git
 cd dsh-imi
 # 源码方式：QQ/微信/飞书/企业微信/钉钉 backend 有运行时依赖，先在仓库根安装
+# 环境设置了 NODE_ENV=production 时需加 --include=dev，否则 TypeScript 不会安装
 npm install
+
+# 从源码构建 dist（TypeScript 源码必须先构建；插件入口与命令目录都在 dist）
+npm run build
 
 # 创建 profile，并写入完整配置（默认 fake-tui）
 node scripts/setup-profile.mjs imi
@@ -368,7 +372,7 @@ imi_backend_stop()
 /show-tools <正则> <参数行数>
 /show-tools-result <正则> <结果行数>
 /show-thinking [on/off] [行数]
-/show-compact [on/off]
+/show-compact-summary <行数>
 /show-subagent-result [on/off]
 /set-window-here
 ```
@@ -405,7 +409,7 @@ effort.json          { reasoningEffort }
 permission.json      { permissionPreset }
 agent-preset.json    { preset }
 window.json          { outputIntervalSec, showTools, showToolsResult,
-                       showThinking, showCompact, showSubagentResult }
+                       showThinking, showCompactSummary, showSubagentResult }
 ```
 
 model/effort/permission/preset 用户级共享，只保存“下一次新会话的默认值”，不会覆盖另一个 bot 进程的活动会话。

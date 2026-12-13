@@ -72,14 +72,14 @@ test('ask_user_question call/result stays silent (null sentinel)', async () => {
   assert.equal(h.inspect().calls, 0)
 })
 
-test('orphan tool result only warns, never builds C', async () => {
+test('a tool result with no matching call is an unexpected event, never C', async () => {
   const h = createHarness({ toolSettleDelayMs: 0 })
   h.turnStart(1)
   h.stepStart(1, 1)
   h.toolResult({ callId: 'missing', text: 'x' })
   await h.settle()
-  assert.equal(h.sent.length, 0)
-  assert.ok(h.warnings.some(args => String(args[0]).includes('orphan')))
+  assert.deepEqual(h.sent, ['unexpected-result:callId missing'])
+  assert.ok(h.warnings.some(args => String(args[0]).includes('unexpected tool/result')))
 })
 
 test('assistant/attempt builds E with block-grouped texts via presentation contract', async () => {

@@ -21,7 +21,7 @@ import {
 } from '../helpers/acceptance-asserts.mjs'
 import {
   DISCARD_TEXT,
-  LOST_TEXT,
+  WARN_TEXT,
   SECTION_SEPARATOR,
   steerFail,
 } from '../helpers/golden-texts.mjs'
@@ -155,7 +155,7 @@ test('a new input invalidates the previous target A; the old A cannot clear the 
   assert.equal(h.texts().length, 3)
 })
 
-test('claimed-but-not-visible input becomes [消息] 未送达 and does not block later A', async () => {
+test('claimed-but-not-visible input becomes WARN_TEXT and does not block later A', async () => {
   const h = createMachineHarness({
     agentStatus: 'idle',
     toolSettleDelayMs: 500,
@@ -170,7 +170,7 @@ test('claimed-but-not-visible input becomes [消息] 未送达 and does not bloc
   h.emit(assistantMessage({ text: 'A', time: 1000 }))
   await h.advance(500)
 
-  assertSendTexts(h.texts().slice(0, 2).map(text => text.split('\n')[0]), [LOST_TEXT, 'A'])
+  assertSendTexts(h.texts().slice(0, 2).map(text => text.split('\n')[0]), [WARN_TEXT, 'A'])
   assert.equal(h.texts().length, 2)
 
   h.emit(assistantMessage({ text: 'later', time: 1500 }))
@@ -199,7 +199,7 @@ test('interaction cause holds 0 only while active', async () => {
   assert.equal(h.texts().length, 2)
 })
 
-test('compaction cause holds 0 between start and end', async () => {
+test('compaction cause holds 0 between start and end; K_abort itself is realtime', async () => {
   const h = createMachineHarness({
     agentStatus: 'running',
     toolSettleDelayMs: 500,
@@ -212,22 +212,20 @@ test('compaction cause holds 0 between start and end', async () => {
   h.emit(compactionEnd({ turn: 1, time: 1500 }))
   h.emit(assistantMessage({ text: 'after', time: 2000 }))
   await h.advance(500)
-  assert.equal(h.texts().length, 2)
+  assert.equal(h.texts().length, 3) // + K_abort; "after" now waits for the interval
   await h.advance(5000)
-  assert.equal(h.texts().length, 3)
+  assert.equal(h.texts().length, 4)
 })
 
-test('batch discard emits one DISCARD_TEXT and clears the batch', async () => {
+test('each discarded message emits its own DISCARD_TEXT', async () => {
   const h = createMachineHarness({ agentStatus: 'running' })
   h.machine.inputBegin('m1', { steer: false })
   h.machine.inputBegin('m2', { steer: false })
-  h.machine.beginInputLossBatch()
   h.discarded('m1')
   h.discarded('m2')
-  h.machine.endInputLossBatch()
   await h.settle()
 
-  assertSendTexts(h.texts(), [DISCARD_TEXT])
+  assertSendTexts(h.texts(), [DISCARD_TEXT, DISCARD_TEXT])
 })
 
 test('sync delivery failure uses steer vs followup wording', async () => {
@@ -238,7 +236,7 @@ test('sync delivery failure uses steer vs followup wording', async () => {
   h.machine.inputDeliveryFailed('f1', '会话不可用')
   await h.settle()
 
-  assertSendTexts(h.texts(), [steerFail('投递失败'), LOST_TEXT])
+  assertSendTexts(h.texts(), [steerFail('投递失败'), DISCARD_TEXT])
 })
 
 test('reset-first drops open/FIFO output, emits one DISCARD, and filters old events', async () => {
@@ -248,11 +246,12 @@ test('reset-first drops open/FIFO output, emits one DISCARD, and filters old eve
     outputIntervalSec: 5,
   })
   // An open A plus a pending delivery entry; reset must drop the block, clear
-  // the delivery ledger and emit exactly one DISCARD_TEXT.
+  // the delivery ledger and emit exactly one DISCARD_TEXT. 用户消息先登记、再开 A：
+  // 登记那一刻没有开放块（有的话按保序规则会先发出）。
+  h.machine.inputBegin('m1', { steer: false })
   h.emit(assistantMessage({ text: 'old', time: 1000 }))
   await h.settle()
   assert.equal(h.texts().length, 0)
-  h.machine.inputBegin('m1', { steer: false })
 
   h.machine.resetOutputState()
   await h.settle()

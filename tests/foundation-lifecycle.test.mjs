@@ -84,12 +84,6 @@ function createHarness({ startError = null, onStart = null, failInit = false } =
     sendRealtime() {
       return Promise.resolve(true)
     },
-    beginInputLossBatch() {
-      calls.push('beginLoss')
-    },
-    endInputLossBatch() {
-      calls.push('endLoss')
-    },
   }
 
   const session = {
@@ -239,22 +233,16 @@ test('assembly order: load -> machine/session.init -> interactions/input -> wire
 
     // pushEvent feeds the event queue; M3 dispatch routes host/tick/sent to the
     // machine consumption methods (inbound keeps going to input.handleInput);
-    // M4 routes sent onward to interactions.onSent (machine first) and marker
-    // to the loss-batch methods.
+    // M4 routes sent onward to interactions.onSent (machine first).
     h.state.machineDeps.pushEvent({ type: 'host', name: 'agent/status', args: [{}] })
     h.state.machineDeps.pushEvent({ type: 'tick', kind: 'flush' })
     h.state.machineDeps.pushEvent({ type: 'sent', seq: 7, ok: false })
-    // M4：marker（BeginLoss/EndLoss 批量丢弃括号）分发到 machine 批方法。
-    h.state.machineDeps.pushEvent({ type: 'marker', marker: 'BeginLoss' })
-    h.state.machineDeps.pushEvent({ type: 'marker', marker: 'EndLoss' })
     await settle()
-    assert.deepEqual(h.calls.slice(-6), [
+    assert.deepEqual(h.calls.slice(-4), [
       'host:agent/status',
       'tick:flush',
       'sent:7:false',
       'interactions.onSent:7:false',
-      'beginLoss',
-      'endLoss',
     ])
     assert.equal(h.calls.includes('input:undefined'), false)
   } finally {

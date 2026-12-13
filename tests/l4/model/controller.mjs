@@ -120,6 +120,11 @@ function createModelController() {
     return find(entry).abort()
   }
 
+  function dispose() {
+    listeners.clear()
+    entries.length = 0
+  }
+
   return {
     onRequest,
     get requests() {
@@ -128,6 +133,7 @@ function createModelController() {
     enqueue,
     respond,
     abort,
+    dispose,
   }
 }
 

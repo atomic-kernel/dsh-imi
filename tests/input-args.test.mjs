@@ -102,9 +102,17 @@ test('/show-thinking defaults omitted lines to 3 and keeps old setting on invali
   await host.controller.handleInput('/show-thinking off 3')
   assert.equal(host.sends().at(-1), '思考：off，最多 3 行。')
 
-  await host.controller.handleInput('/show-compact perhaps')
-  assert.equal(host.sends().at(-1), '用法：/show-compact <on|off>')
-  assert.equal(host.calls.filter(call => call.type === 'setShowCompact').length, 0)
+  await host.controller.handleInput('/show-compact-summary perhaps')
+  assert.equal(host.sends().at(-1), '用法：/show-compact-summary <行数>')
+  await host.controller.handleInput('/show-compact-summary -2')
+  assert.equal(host.sends().at(-1), '用法：/show-compact-summary <行数>')
+  assert.equal(host.calls.filter(call => call.type === 'setShowCompactSummary').length, 0)
+
+  await host.controller.handleInput('/show-compact-summary 0')
+  assert.equal(host.sends().at(-1), '压缩摘要：最多 0 行。')
+  assert.deepEqual(host.calls.find(call => call.type === 'setShowCompactSummary'), {
+    type: 'setShowCompactSummary', maxLines: 0,
+  })
 
   await host.controller.handleInput('/show-subagent-result ON')
   assert.equal(host.sends().at(-1), '用法：/show-subagent-result <on|off>')

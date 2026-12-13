@@ -33,8 +33,6 @@ export function createMachineEventPump() {
       return interactions === null ? undefined : interactions.onSent(event.seq, event.ok)
     }
     if (event.type === 'marker') {
-      if (event.marker === 'BeginLoss') return machine.beginInputLossBatch()
-      if (event.marker === 'EndLoss') return machine.endInputLossBatch()
       if (event.marker === 'PromoteInteraction') {
         return interactions === null ? undefined : interactions.pump()
       }

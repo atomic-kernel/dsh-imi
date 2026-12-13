@@ -12,4 +12,7 @@
 ## 环境与验证缺口（接手须知）
 
 - 2026-12-11 · 接手环境 · node_modules/dist 不随仓库分发；`NODE_ENV=production` 下 `npm install` 会静默省略 devDependencies（typescript），需 `npm install --include=dev` 才能 build/test。全量基线：`npm test` 1793 / 1792 / 1（/set-window-here 波次收口）。
+- 2026-12-11 · TS 波次后验 · README 源码安装流程缺 `npm run build` 步骤（setup-profile/dsh 加载 dist 入口，fresh clone 不构建即失败）——已补快速开始段；系统 tsc（/usr/bin/tsc 6.0.3）对本仓 `--noEmit` 实测通过，但工具链锚点仍是本地 devDep typescript@5.9。
 - 2026-12-11 · l4 · 真实链路依赖真实 DSH 环境：TS 波次曾 25/25 绿（ts-migration §7）；/set-window-here 波次改动 manual 后未复跑（当时缺环境），属验证债务。
+- 2026-12-13 · 接手环境 · **DSH 升级到 0.3.0-rc.1 后默认配置建不了会话**：`src/presets/definitions.ts` 是从 0.2.2-rc.5 生成的静态数据，其中 `standard`/`ptc` 引用的 `@deepseek-ai/dsh-tool-office`、`@deepseek-ai/dsh-tool-executor-ptc` 在新版安装里已不存在。宿主 roster 报这两个 preset `broken: ... never started`，`mount` 抛错，`ctx.agents.create` 被拒绝，首条消息只回 `[INFO] 消息已丢弃。`；`minimal`/`cordis` 不受影响。按文件头注释重跑 `node scripts/sync-presets.mjs && npm run build` 即可（新版另有 `chat` preset，不在脚本名单内）。修复前 L4 带回合的用例全部失败，属验证债务。
+- 2026-12-13 · 接手环境 · **上一条已对齐**：重跑 `node scripts/sync-presets.mjs && npm run build`（名册仍四个——dsh-tui 0.21.2 的 `UPSTREAM_PRESET_IDS` 不含 `chat`），`ctx.sessionProjections.snapshot()`（已 `@deprecated`）切到 `getProjections()`（`host.ts` / `machine.ts` + 3 个测试 fake）。全量基线更新为 `npm test` **1842 / 1841 / 1 skip**，`npm run test:l4` **118 / 118**（真实 DSH 0.3.0-rc.1 进程内；/set-window-here 波次的验证债务一并清掉）。preset 实现来源（dsh-tui `bundled-presets.ts` / `preset-patch.ts` / `switchPreset` 的逐函数移植）记录在 `docs/research/dsh-tui-presets.md`。

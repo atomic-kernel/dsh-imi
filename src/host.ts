@@ -48,6 +48,8 @@ export interface Agent {
   cancel(options: { kind: string }): void
   steer(message: unknown): void
   followup(message: unknown): void
+  /** inbox.remove：回合异常结束时撤回尚未被领取的消息（status-flow §3.3）；旧宿主/fake 可能没有。 */
+  inbox?: { remove(messageId: string): boolean }
 }
 
 /** ctx.agents.create/resume 返回的句柄。 */
@@ -135,8 +137,9 @@ export interface PressureView {
   values?: { contextPressure?: PressureView }
 }
 
+/** ctx.sessionProjections 使用面。getProjections 自 DSH 0.3.0-rc.1 起取代已 @deprecated 的 snapshot()，调用形状相同。 */
 export interface SessionProjectionsService {
-  snapshot(session: SessionRef, fields: string[]): PressureView | undefined
+  getProjections(session: SessionRef, fields: string[]): PressureView | undefined
 }
 
 export interface TokenMeterService {

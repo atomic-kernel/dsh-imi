@@ -1,6 +1,9 @@
 # dsh-tui 工具显示研究
 
 > 研究记录，基于 DSH 0.2.2-rc.5 / dsh-tui 0.20.2。路径缩写见 [README](README.md)。
+> **版本适用**：以下内容对 DSH 0.3.0-rc.1 / dsh-tui 0.21.2 也适用（2026-12-13 复核，行为结论全部成立）。
+> 文中行号对应原基线；DSH 侧 `dsh-tool-fs` / `dsh-tool-fs-search` 源码已按工具拆分、`dsh-tools/lib/types/batch.js` 已删，
+> TUI 侧 `lib/types/*.js` 已打包为 `lib/bundle/chunks/*.js`——这些只列在文末「版本差异」。
 > 本文只描述 DSH/dsh-tui 的行为，不是 dsh-imi 的设计；最终设计见 [design](../design/README.md)。
 
 ## 1. 不是按工具名硬编码
@@ -59,3 +62,38 @@ glob/grep 的 search card 直接使用 `result.meta` 的结构化形状（`paths
 - 特殊工具：`ask_user_question` 抑制工具卡，走问卷面板；`todo_write` 有专用展示；job 和 subagent 各自是独立行/卡，不是普通 tool 卡。
 
 证据：`TUI/lib/types/channel/projection.js:798-850,854-940`；`DSH/dsh-tools/lib/types/batch.js:82-89,106-118`；`TUI/lib/types/dsh-adapter/channel/projection-helpers.js:6-18`。
+
+---
+
+## 版本差异（DSH 0.3.0-rc.1 / dsh-tui 0.21.2）
+
+> 结论不变（card 类型、各工具 `presentCall`/`presentResult` 字段与 `meta` 形状、job 工具只有 `presentCall`、
+> `running | ok | error` 三态、model order 提交、present 的 `Presented ` 行解析均成立），不重写正文。
+
+### DSH：源码拆分 / 文件删除
+
+| 原引用 | 0.3.0-rc.1 | 变化 |
+|---|---|---|
+| `DSH/dsh-tools/lib/types/presentation.d.ts:41,130` | 同 | 行号完全相同（`ToolCallView` / `ToolResultView`） |
+| `DSH/dsh-tools/lib/types/batch.js:82-89,106-118`（并行分组、model order） | `DSH/dsh-tools/src/batch.ts:70-130` | `lib/types/batch.js` 已不存在；JSDoc 仍写明 “Results and contexts commit in model order”，`commitReady` 在 `:138-150` |
+| `DSH/dsh-tool-bash/lib/index.js:253-293`（渲染字段） | `DSH/dsh-tool-bash/src/index.ts:144-184` | `lib/index.js:253-293` 现为 exec-host 代码；前台 `card: 'terminal'`（`command/description/workdir/run_in_background`）、后台 generic 不变 |
+| `DSH/dsh-shell/lib/index.js:31-46` | `DSH/dsh-shell/src/render.ts:10-38` | `[exit code: N]` / `[killed by signal: X]` 标记的恢复逻辑不变；标记发射在 `dsh-tool-bash/src/render.ts:59-61`（原 `render.ts:18-39`） |
+| `DSH/dsh-tool-bash/lib/index.js:678`（meta 只有 `cwd`） | `DSH/dsh-tool-bash/src/index.ts:598` | `presentationMeta: (_args, value) => ({ cwd: value.cwd })` |
+| `DSH/dsh-tool-fs/lib/index.js:324,594,1400`（`diffsFromMeta` / 结构化 meta） | `:353`（read `presentationMeta`）、`:475`（`diffsFromMeta`）、`:1402`（apply-patch） | 行号漂移 |
+| `DSH/dsh-tool-fs/lib/index.js:360-393,617-641,1534-1555`（read / write / edit 渲染） | `:628-660`（write）、`:1550-1592`（edit）；read 在 `:353` 附近 | 源码已拆成 `src/read.ts:190,214`、`write.ts:134`、`edit.ts:152,162`、`apply-patch.ts:52-53`；`lib/index.js` 仍是打包产物 |
+| `DSH/dsh-tool-fs-search/lib/index.js:681-700,725-731,1018-1044` | `src/glob.ts:292,365-367`、`src/grep.ts:253`、`src/presentation.ts` | `presentCall` 仍是 `card: 'generic', kind: 'search'`；`presentationMeta` 仍带 `truncated` |
+| `DSH/dsh-tool-jobs/lib/index.js:236-243,407-412,464,476-485,520-534` | `:466,488,538` | 三个工具仍只有 `presentCall`（`Read output from background job <id>` / `List background jobs` / `Kill background job <id>`），无 `presentResult` |
+| `DSH/dsh-tool-call-timeout-policy/lib/index.js:93-107` | `src/index.ts:25,46` | `TOOL_TIMEOUT` / `ToolTimeoutError` 不变 |
+
+### dsh-tui 0.21.2：`lib/types/*.js` → `lib/bundle/chunks/*.js`
+
+| 原 TUI 引用 | 0.21.2 | 行为 |
+|---|---|---|
+| `dsh-adapter/backend/translate.js:229-275`（调 presenter） | `chunks/chunk-BROQAF2F.js:3331-3348` | `tool?.presentCall === undefined` 时走 `presentToolView` / 通用 fallback |
+| `…/translate.js:337-341`（取 `text` block） | `chunk-BROQAF2F.js:1712-1713`（`toolResultText`） | 不变 |
+| `components/messages/AssistantToolUseMessage.js:565-585,826-845`（search card） | `chunks/chunk-6BW6ZVPB.js:2591-2602` | `view.paths` / `view.matches` 直接用 `result.meta`；`view.truncated` → `… (${view.total} total)` |
+| `…/AssistantToolUseMessage.js:737-762,932-948`（通用 fallback、错误格式） | `chunk-6BW6ZVPB.js:2226-2230`（`TEXT_BODY_MAX_LINES = 3`、`⎿` gutter）；`chunk-BROQAF2F.js:1770-1779`（`toolFailureText`） | 错误文本仍是 `${name}: ${code} — ${detail}`；新增 `AUTO_REVIEW_DENIED` 专用文案 |
+| `…/AssistantToolUseMessage.js:160-174,661-665,950-967`、`channel/transcript.js:3-4,16-18,249-272`（截断预算） | `chunk-6BW6ZVPB.js:1042`（`LONG_LINE_MAX_CHARS = 1e3`）、`:2226-2227`（正文 3 行 / diff 8 行）、`:2620`（`capLines`）、`:2884-2890` | 单行 1000 字符、正文 3 行成立；**参数 JSON 的“压空白 + 160 字符”截断未在 0.21.2 bundle 里定位到**，以 `view.rawInput`（DSH presenter 给的原始参数）直接渲染，本文该细节按 0.20.2 保留 |
+| `dsh-adapter/present-tool.js:43-97` | `chunk-BROQAF2F.js:2866-2910`、`:3303-3304` | 仍按行 `startsWith("Presented ")` 解析绝对路径，本地合成 `files` 卡 |
+| `channel/projection.js:798-850,854-940`（工具卡创建/更新） | `chunk-BROQAF2F.js:6285`（`applyToolCall` → `status: 'running'`）、`:1781-1792`（`restoreToolResult`：按 `callId` 原地更新 `ok/error`） | 找不到 `tool/call` 的 result 仍丢弃 |
+| `dsh-adapter/channel/projection-helpers.js:6-18` | `chunk-BROQAF2F.js:2687-2699` | `SUBAGENT_TOOL_NAMES` 集合（新增 `subagent_claude_code` / `subagent_codex`，保留 `spawn_teammate` 兼容） |

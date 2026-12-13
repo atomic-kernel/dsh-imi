@@ -197,7 +197,7 @@ export async function createRuntime({ ctx, raw, core, modules }: {
    * tail 串行已随 M4 删除，串行化由 loop 保证）；host/tick → machine 消费
    * （M3 语义事件化，machine 内做 mainAgent/main session 过滤）；sent →
    * machine.onSent（M3 空钩子）+ interactions.onSent（M4 交互 fail-closed，
-   * 排在 machine 之后）；marker → machine 批量丢弃括号（M4）。
+   * 排在 machine 之后）；marker → interactions.pump（M4 交互提升）。
    * closed guard 对齐 inbound 既有语义：shutdown 置位后 in-flight 事件丢弃。
    */
   function dispatchEvent(event: CoreEvent): unknown {
@@ -218,8 +218,6 @@ export async function createRuntime({ ctx, raw, core, modules }: {
       }
       case 'marker': {
         if (closed) return undefined
-        if (event.marker === 'BeginLoss') return machine!.beginInputLossBatch()
-        if (event.marker === 'EndLoss') return machine!.endInputLossBatch()
         if (event.marker === 'PromoteInteraction') return interactions!.pump()
         return undefined
       }
@@ -279,6 +277,12 @@ export async function createRuntime({ ctx, raw, core, modules }: {
       footer: modules.footer,
       stream: modules.stream,
       metrics: modules.metrics,
+      // 回合异常结束时撤回未领取的消息（status-flow §3.3）：宿主 inbox.remove 同步 emit
+      // agent/inbox/discarded，经队列排在当前事件之后处理。
+      withdraw: (id) => {
+        const inbox = session!.currentAgent()?.inbox
+        return typeof inbox?.remove === 'function' ? inbox.remove(id) === true : false
+      },
     })
     // Preset registration must finish before the first session is created:
     // dsh-imi moves the model-facing tool set into the preset roster, and the
@@ -292,7 +296,6 @@ export async function createRuntime({ ctx, raw, core, modules }: {
       config: core,
       output: machine,
       presets: presets as unknown as import('./session/controller.js').PresetControllerLike | null,
-      pushEvent: (event) => events.push(event),
     })
     await session.init()
 
@@ -310,7 +313,6 @@ export async function createRuntime({ ctx, raw, core, modules }: {
       output: machine,
       interactions,
       presentation: { formatCtx: modules.formatCtx },
-      pushEvent: (event) => events.push(event),
     })
     assertRuntimePieces({ machine, session, interactions, input })
 

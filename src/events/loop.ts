@@ -11,7 +11,7 @@
 // 分发表（lifecycle dispatchEvent，M3 落地）：
 //   inbound → dispatchInbound(text)
 //   host    → machine.handleHostEvent(event)
-//   marker  → BeginLoss/EndLoss 批量丢弃标记
+//   marker  → interactions.pump（PromoteInteraction 交互提升）
 //   sent    → machine.onSent(seq, ok) + interactions.onSent
 //   tick    → machine.handleTick(event)
 //

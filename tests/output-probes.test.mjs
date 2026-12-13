@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHarness } from './output-helpers.mjs'
-import { ERROR_TEXT, IDLE_TEXT, STEER_OK_TEXT } from '../dist/output/texts.js'
+import { IDLE_TEXT, STEER_OK_TEXT, TURN_UNKNOWN_TEXT } from '../dist/output/texts.js'
 
 // F3 动态探针：把 rev 审核时的一次性验证固化为回归测试。
 
@@ -50,13 +50,12 @@ test('probe: turn/start activation flush sends old A without consuming new turn 
   assert.equal(h.inspect().zero.turn, undefined)
 })
 
-test('probe: turn/end error first, then agent/error, sends exactly one ERROR_TEXT', async () => {
+test('probe: turn/end error first, then agent/error, sends exactly one turn-end notice', async () => {
   const h = createHarness({ agentStatus: 'running' })
   h.emitSession({ type: 'turn/end', time: h.clock.now(), data: { turn: 5, reason: { kind: 'error' } } })
   h.agentError(5)
   await h.settle()
-  assert.equal(h.sent.filter(text => text === ERROR_TEXT).length, 1)
-  assert.equal(h.inspect().lastErrorTurn, 5)
+  assert.deepEqual(h.sent, [`${TURN_UNKNOWN_TEXT} {"kind":"error"}\nfooter:running`])
 })
 
 test('probe: closeOutput with pending delivery clears state and rejects later sends', async () => {

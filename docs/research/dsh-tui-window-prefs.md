@@ -1,6 +1,9 @@
 # DSH / dsh-tui 窗口与偏好研究
 
 > 研究记录，基于 DSH 0.2.2-rc.5 / dsh-tui 0.20.2。路径缩写见 [README](README.md)。
+> **版本适用**：以下内容对 DSH 0.3.0-rc.1 / dsh-tui 0.21.2 也适用（2026-12-13 复核，三层状态、空会话不物化、
+> `--resume` 读 `resume.txt`、崩溃重试读 `last-run.json`、默认 cwd 取 git worktree root、`session-mounts.json` 均成立）。
+> 文中 TUI 路径是 0.20.2 的 `lib/types/*.js`，0.21.x 已打包为 `lib/bundle/`，对应位置只列在文末「版本差异」。
 > 本文只描述 DSH/dsh-tui 的行为，不是 dsh-imi 的设计；最终设计见 [design](../design/README.md)。
 
 ## 1. 三层状态
@@ -57,3 +60,19 @@ dsh-tui 没有持久化的“窗口设置对象”，实际分三层：
 - 没有 DSH 内建的“bot 用户名/密码”环境变量约定；provider 凭据走 `apiKeyEnv` + `$DSH_HOME/.credentials.yaml`（credentials 文件优先）。
 
 证据：`TUI/bin/dsh-tui.js:79`、`TUI/lib/types/sessionMounts.js:1-20`、`DSH/docs/subsystems/credentials.md:143`。
+
+---
+
+## 版本差异（DSH 0.3.0-rc.1 / dsh-tui 0.21.2）
+
+> 结论不变，正文不重写。
+
+| 原引用 | 0.3.0-rc.1 / 0.21.2 | 行为 |
+|---|---|---|
+| `TUI/lib/types/dsh-adapter/fresh-agent.js:169-245`（`guardedFlush`） | `TUI/lib/bundle/chunks/chunk-BROQAF2F.js:4584,4636-4662` | 空会话不物化：`writer.flush` 仍被换成 `guardedFlush` |
+| `TUI/lib/types/sessions/workspaceCounts.js:3-15`（`hasPrompt` 过滤） | `chunks/chunk-HQY4OBLN.js:16`（`sessions.filter(s => !s.archived && s.hasPrompt && s.kind.kind !== "subagent" && …)`） | 不变；`hasPrompt` 的派生在 `extensions-VIOPCQEG.js:631-667,814-836` |
+| `TUI/lib/types/utils/workspaceRoot.js:23-41`（默认 cwd） | `TUI/lib/bundle/dsh-adapter/plugin.js:7203-7225`（`resolveSessionCwd` → `gitWorktreeRoot(start) ?? start`，向上找 `.git`） | 不变 |
+| `TUI/bin/dsh-tui.js:79` | `:1105-1141` | 崩溃重试：读 `~/.dsh-tui/last-run.json` 注入 `DSH_TUI_RESUME_SESSION`（`:1141`）；`:1115` 注释仍提到 `resume.txt` |
+| `TUI/lib/types/sessionMounts.js:1-20` | `chunks/chunk-PE3QAWXC.js:26`（`MOUNTS_FILE = "session-mounts.json"`） | 不变 |
+| `DSH/node_modules/@deepseek-ai/dsh-session-persistence-jsonl/src/index.ts:353-380` | `:345-385`（flush / 物化注释） | 行号漂移 |
+| `DSH/docs/subsystems/credentials.md:143`（`.credentials.yaml`） | 新版 `credentials.md` 已无 `.credentials.yaml` 字样（只余 `ctx.credentials` / `credentialsController` 段，`:131,224`） | **该行引用失效**；凭据文件路径未在新版文档重核 |

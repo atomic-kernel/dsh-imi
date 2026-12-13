@@ -12,6 +12,7 @@ export const DEFAULT_TEXT_RESULTS_LINE_WIDTH = 10000
 export const DEFAULT_TOOL_ARG_LINES = 1
 export const DEFAULT_TOOL_RESULT_LINES = 3
 export const DEFAULT_THINKING_LINES = 3
+export const DEFAULT_COMPACT_SUMMARY_LINES = 3
 export const DEFAULT_SEPARATOR = '〰︎〰︎ .｡oO ( 🐳 ) 〰︎〰︎'
 export const DEFAULT_MARKDOWN = false
 
@@ -19,7 +20,13 @@ export const NO_OUTPUT = '(no output)'
 export const UNKNOWN_ERROR = '（未知错误）'
 export const TOOL_ERROR_MARKER = '[dsh错误：工具失败]'
 export const TOOL_ERROR_MARKER_MARKDOWN = '**dsh错误：工具失败**'
-export const ATTEMPT_WARNING = '[WARNING：回合中断]'
+/** 尝试块（E）首行（output-flow §2.4）：这次模型输出没有完整结束，不代表回合已结束。 */
+export const ATTEMPT_HEADER = '[WARNING: 非完整块] assistant/attempt'
+/** 非预期工具事件提示头（output-flow §2.3）：所属 step/turn 结束后才到的调用/结果，或没有对应调用的结果。 */
+export const UNEXPECTED_CALL_TAG = '[WARNING：非预期工具调用]'
+export const UNEXPECTED_RESULT_TAG = '[WARNING：非预期工具结果]'
+/** 未结束工具调用提示头（output-flow §2.2）：step/end 时仍开放、始终没有结果的 B。 */
+export const UNFINISHED_CALL_TAG = '[WARNING：非预期未结束工具调用]'
 
 export const ELLIPSIS = '...'
 export const MIN_WIDTH = 1

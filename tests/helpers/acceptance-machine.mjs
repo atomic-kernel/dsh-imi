@@ -19,7 +19,7 @@ export function defaultPrefs() {
     showTools: { pattern: /.*/, maxArgLines: 1 },
     showToolsResult: { pattern: /.*/, maxResultLines: 20 },
     showThinking: { enabled: true, maxLines: 20 },
-    showCompact: false,
+    showCompactSummary: { maxLines: 3 },
     showSubagentResult: true,
     argsLineWidth: 150,
     toolResultsLineWidth: 500,
@@ -55,6 +55,8 @@ export const METRICS = Object.freeze({ computeTtft, computeTps, computeThinkingM
 export function createMachineHarness(options = {}) {
   const clock = options.clock ?? createClock()
   const warnings = []
+  // 回合异常结束时的撤回（status-flow §3.3）：默认只记录；测试用 h.discarded(id) 模拟宿主的 discarded。
+  const withdrawn = []
   const logger = {
     warn: (...args) => warnings.push(args.map(value => String(value)).join(' ')),
     info: () => {},
@@ -86,6 +88,10 @@ export function createMachineHarness(options = {}) {
     footer,
     stream: STREAM,
     metrics: METRICS,
+    withdraw: options.withdraw ?? ((id) => {
+      withdrawn.push(id)
+      return true
+    }),
   })
   pump.attach(machine)
 
@@ -107,6 +113,7 @@ export function createMachineHarness(options = {}) {
     clock,
     prefs,
     warnings,
+    withdrawn,
     emit,
     append: (type, data, time) => session.append(type, data, { time }),
     status(next) {

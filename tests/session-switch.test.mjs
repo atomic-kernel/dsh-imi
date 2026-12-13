@@ -14,8 +14,7 @@ async function settle(rounds = 40) {
 }
 
 function makeMachine(sent) {
-  // M3：事件经同步泵消费（真实运行时归事件循环）；M4：controller 的 marker
-  // 也走同一泵（pushEvent）。
+  // M3：事件经同步泵消费（真实运行时归事件循环）。
   const pump = createMachineEventPump()
   const machine = createMachine({
     logger: { warn: () => {} },
@@ -46,7 +45,7 @@ function makeMachine(sent) {
   return { machine, pump }
 }
 
-test('reset-first prepareNew emits exactly one DISCARD via real output machine', async (t) => {
+test('reset-first prepareNew emits one DISCARD per pending message via real output machine', async (t) => {
   const dir = tempDir(t)
   const startCwd = join(dir, 'work')
   const target = join(dir, 'target')
@@ -54,7 +53,7 @@ test('reset-first prepareNew emits exactly one DISCARD via real output machine',
   mkdirSync(target)
 
   const sent = []
-  const { machine, pump } = makeMachine(sent)
+  const { machine } = makeMachine(sent)
   const agent = makeAgent({ id: 's1', cwd: startCwd }).agent
   const handle = makeHandle(agent)
   const ctx = makeCtx()
@@ -63,19 +62,19 @@ test('reset-first prepareNew emits exactly one DISCARD via real output machine',
     ctx,
     config: {},
     output: machine,
-    pushEvent: pump.push,
     dirs: { prefsDir: join(dir, 'prefs'), startCwd },
     now: () => 1000,
   })
   await controller.init()
 
   machine.inputBegin('pending-1')
+  machine.inputBegin('pending-2')
   await controller.ensureSession()
   const result = await controller.prepareNew(target)
   await settle()
 
   assert.equal(result.code, 'ok')
-  assert.equal(sent.filter(text => text === DISCARD_TEXT).length, 1)
+  assert.deepEqual(sent, [DISCARD_TEXT, DISCARD_TEXT])
   assert.equal(machine.inspect().mainAgent, null)
   assert.equal(machine.inspect().delivery.size, 0)
   assert.equal(controller.statusFields().hasSession, false)
@@ -89,7 +88,7 @@ test('reset-first resume emits exactly one DISCARD and attaches the target', asy
   mkdirSync(targetCwd)
 
   const sent = []
-  const { machine, pump } = makeMachine(sent)
+  const { machine } = makeMachine(sent)
   const oldAgent = makeAgent({ id: 'old', cwd: startCwd }).agent
   const oldHandle = makeHandle(oldAgent)
   const newAgent = makeAgent({ id: 'new', cwd: targetCwd, status: 'idle' }).agent
@@ -101,7 +100,6 @@ test('reset-first resume emits exactly one DISCARD and attaches the target', asy
     ctx,
     config: {},
     output: machine,
-    pushEvent: pump.push,
     dirs: { prefsDir: join(dir, 'prefs'), startCwd },
     now: () => 1000,
   })

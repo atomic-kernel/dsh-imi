@@ -33,7 +33,7 @@
 | `host` | `{ type:'host', name, args }`（`name` 如 `'agent/status'`；`args` 为监听回调参数数组，原样携带 session/agent 事件对象） | machine.wire / interactions.wire 监听 | **仅形状**：Wave 2 M3 改为入队（暂不生产） |
 | `tick` | `{ type:'tick', kind, id }`（`kind` 如 `'flush'`/`'tool'`；`id` 定位到具体 timer/window） | machine 内 timer 到点 | **仅形状**：Wave 2（timer 回调只入队） |
 | `sent` | `{ type:'sent', seq, ok }` | send actor 完成回调 | **M1 生效**：事件已回队；dispatch 消费接口 Wave 2 提供（当前空实现） |
-| `marker` | `{ type:'marker', marker }`（`marker` 如 `'BeginLoss'`/`'EndLoss'`） | handler 调用宿主 API 前后 | **仅形状**：Wave 2 M3 批量丢弃括号 |
+| `marker` | `{ type:'marker', marker }`（`marker` 如 `'PromoteInteraction'`） | interactions 请求登记后 | **仅形状**：M4 交互提升（批量丢弃括号曾用此形状，2026-12-12 已移除） |
 
 设计说明：`host` 事件 `name+args` 而非拆散字段——宿主事件种类多且 M1 不解释，
 拆散是过度设计；Wave 2 M3 按消费需要再决定是否细化（记入 findings 候选）。
@@ -78,7 +78,7 @@ for (;;) {
 ```
 
 - **catch 隔离**（flow §4）：dispatch 同步抛错或 async reject 都被捕获；warn +
-  `notifyError(ERROR_TEXT)`（文案沿用 `[错误] 当前回合失败。` 语义）。
+  `notifyError(ERROR_TEXT)`（文案 `[ERROR] dsh-imi内部异常`；2026-12-13 前是 `[错误] 当前回合失败。`）。
 - **错误提示不走事件队列**：错误处理本身也是输出（经 send actor），入队会制造
   反馈循环（错误事件 → handler 失败 → 再入队）。`notifyError` 由 lifecycle 提供，
   当前实现为 `machine.sendRealtime(ERROR_TEXT)`（close 后安全跳过）。

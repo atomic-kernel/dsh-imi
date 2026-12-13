@@ -49,7 +49,23 @@ function makeAgent({ session, host, selection }) {
     id: session.header.id,
     status: 'idle',
     turnSeq: 0,
-    inbox: { nextStep: [], nextTurn: [], byId: new Map() },
+    inbox: {
+      nextStep: [],
+      nextTurn: [],
+      byId: new Map(),
+      // 与真实 DSH 同形：remove 只删仍未领取的消息，并同步 emit discarded（status-flow §3.3）。
+      remove(id) {
+        const message = agent.inbox.byId.get(id)
+        if (message === undefined) return false
+        for (const queue of [agent.inbox.nextStep, agent.inbox.nextTurn]) {
+          const index = queue.findIndex(item => item.id === id)
+          if (index !== -1) queue.splice(index, 1)
+        }
+        agent.inbox.byId.delete(id)
+        host.ctx.dispatch('agent/inbox/discarded', { agent, message })
+        return true
+      },
+    },
     selection: { ...selection },
     steerCalls: [],
     followupCalls: [],
@@ -149,6 +165,11 @@ export async function createWindowHost(options = {}) {
     footer,
     stream: STREAM,
     metrics: METRICS,
+    // 与 lifecycle 同样的装配：回合异常结束时经当前 agent 的 inbox.remove 撤回（status-flow §3.3）。
+    withdraw: (id) => {
+      const inbox = session.currentAgent()?.inbox
+      return typeof inbox?.remove === 'function' ? inbox.remove(id) === true : false
+    },
   })
 
   const session = createSessionController({
@@ -157,7 +178,6 @@ export async function createWindowHost(options = {}) {
     output: machine,
     dirs,
     now: () => clock.now(),
-    pushEvent: pump.push,
   })
   await session.init()
 
@@ -175,7 +195,6 @@ export async function createWindowHost(options = {}) {
     output: machine,
     interactions,
     presentation: { formatCtx },
-    pushEvent: pump.push,
   })
 
   const unwireMachine = machine.wire(ctx)
@@ -237,7 +256,8 @@ export async function createWindowHost(options = {}) {
 
   function finishAbort(agent) {
     const turn = agent.turnSeq
-    agent.session.append('turn/end', { turn, reason: { kind: 'aborted' } }, { time: clock.now() })
+    // 与真实 DSH 同形：/esc 取消的 reason 带 user 原因。
+    agent.session.append('turn/end', { turn, reason: { kind: 'aborted', reason: { kind: 'user' } } }, { time: clock.now() })
     setAgentStatus(agent, 'idle')
   }
 
@@ -553,7 +573,7 @@ function createHostServices({ clock, config, dirs, skills, projection, tokenMete
       },
     },
     sessionProjections: projection === undefined ? ctxProjectionStub() : {
-      snapshot: () => projection,
+      getProjections: () => projection,
     },
     tokenMeter: tokenMeter === undefined ? ctxTokenMeterStub() : {
       contextPressure: () => tokenMeter,
@@ -561,7 +581,7 @@ function createHostServices({ clock, config, dirs, skills, projection, tokenMete
   }
 
   function ctxProjectionStub() {
-    return { snapshot: () => ({ values: {} }) }
+    return { getProjections: () => ({ values: {} }) }
   }
   function ctxTokenMeterStub() {
     return { contextPressure: () => undefined }

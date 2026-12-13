@@ -5,10 +5,12 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { createWindowHost } from '../helpers/acceptance-host.mjs'
+import { assertBodyContains, assertFooter } from '../helpers/acceptance-asserts.mjs'
 import {
+  COMPACT_ABORT_TEXT,
   DISCARD_TEXT,
   ESC_COMPACT_CANCELLED_TEXT,
-  ESC_INTERRUPTED_TEXT,
+  TURN_ABORTED_TEXT,
 } from '../helpers/golden-texts.mjs'
 
 async function readyHost(options = {}) {
@@ -23,7 +25,7 @@ async function readyHost(options = {}) {
   return h
 }
 
-test('/esc while running interrupts; queued steer is discarded after the confirmation', async () => {
+test('/esc while running interrupts; the queued steer gets one discard prompt, no separate confirmation', async () => {
   const h = await createWindowHost()
   try {
     await h.inputText('hello')
@@ -37,11 +39,15 @@ test('/esc while running interrupts; queued steer is discarded after the confirm
 
     const start = h.texts.length
     await h.inputText('/esc')
-    assert.deepEqual(h.texts.slice(start), [ESC_INTERRUPTED_TEXT, DISCARD_TEXT])
+    // 中断 turn 不单独回执（input-turn-control §4.2）；只提示被丢弃的消息。
+    assert.deepEqual(h.texts.slice(start), [DISCARD_TEXT])
 
-    // The host settles the aborted turn and goes idle.
+    // The host settles the aborted turn and goes idle: 回合结束提示 + idle 标记。
     h.finishAbort(agent)
     await h.settle()
+    assert.equal(h.texts.length, start + 3)
+    assertBodyContains(h.texts.at(-2), [TURN_ABORTED_TEXT])
+    assertFooter(h.texts.at(-2), { status: 'running' })
     assert.equal(h.texts.at(-1), '[状态变更] idle')
     assert.equal(agent.status, 'idle')
   } finally {
@@ -49,7 +55,7 @@ test('/esc while running interrupts; queued steer is discarded after the confirm
   }
 })
 
-test('/esc while running with no queued messages only interrupts', async () => {
+test('/esc while running with no queued messages interrupts silently, then the turn-end notice', async () => {
   const h = await createWindowHost()
   try {
     await h.inputText('hello')
@@ -60,9 +66,12 @@ test('/esc while running with no queued messages only interrupts', async () => {
 
     const start = h.texts.length
     await h.inputText('/esc')
-    assert.deepEqual(h.texts.slice(start), [ESC_INTERRUPTED_TEXT])
+    assert.deepEqual(h.texts.slice(start), [])
     h.finishAbort(agent)
     await h.settle()
+    assert.equal(h.texts.length, start + 2)
+    assertBodyContains(h.texts.at(-2), [TURN_ABORTED_TEXT])
+    assertFooter(h.texts.at(-2), { status: 'running' })
     assert.equal(h.texts.at(-1), '[状态变更] idle')
   } finally {
     await h.close()
@@ -87,12 +96,17 @@ test('/esc cancels idle manual compaction immediately and opens the gate', async
     h.services.state.compactMode = 'hang'
     await h.inputText('/compact')
     await h.settle()
-    assert.ok(h.texts.some(text => text.startsWith('[压缩] 已开始压缩。')))
+    assert.ok(h.texts.some(text => text.startsWith('[压缩] 已开始压缩，当前ctx ')))
     assert.equal(h.services.state.executeCalls.at(-1).line, '/compact')
 
     const start = h.texts.length
     await h.inputText('/esc')
-    assert.deepEqual(h.texts.slice(start), [ESC_COMPACT_CANCELLED_TEXT])
+    // 取消确认 + K_abort（compaction/end 触发），没有其它气泡。不断言顺序：同步泵把
+    // abort() 里同步写入的 end 先于确认送达，真实事件循环里确认先出。
+    assert.deepEqual(
+      [...h.texts.slice(start)].sort(),
+      [COMPACT_ABORT_TEXT, ESC_COMPACT_CANCELLED_TEXT].sort(),
+    )
     assert.equal(h.agent.status, 'idle')
 
     // Gate is cleared immediately: /new works before any compaction/end wait.
@@ -103,8 +117,8 @@ test('/esc cancels idle manual compaction immediately and opens the gate', async
   }
 })
 
-// M4 等价性：确认气泡先于 DISCARD_TEXT（marker 括号 + 入队序）。
-test('/esc with two queued steers merges them into one DISCARD after the confirmation', async () => {
+// 每条被丢弃的消息各一条提示（入队序）；没有单独的中断回执。
+test('/esc with two queued steers sends one DISCARD each, then one turn-end notice', async () => {
   const h = await readyHost()
   try {
     await h.inputText('hello')
@@ -118,11 +132,13 @@ test('/esc with two queued steers merges them into one DISCARD after the confirm
 
     const start = h.texts.length
     await h.inputText('/esc')
-    // 确认气泡（ESC_INTERRUPTED）先投递；Begin/End 括号内的两条 discarded
-    // 合并为一条 DISCARD_TEXT，且在确认之后。
-    assert.deepEqual(h.texts.slice(start), [ESC_INTERRUPTED_TEXT, DISCARD_TEXT])
+    assert.deepEqual(h.texts.slice(start), [DISCARD_TEXT, DISCARD_TEXT])
     h.finishAbort(agent)
     await h.settle()
+    assert.equal(h.texts.length, start + 4)
+    assert.deepEqual(h.texts.slice(start, start + 2), [DISCARD_TEXT, DISCARD_TEXT])
+    assertBodyContains(h.texts.at(-2), [TURN_ABORTED_TEXT])
+    assert.equal(h.texts.at(-1), '[状态变更] idle')
     assert.equal(agent.status, 'idle')
   } finally {
     await h.close()

@@ -4,7 +4,7 @@
 > [M1 事件骨架](m1-event-queue.md)（下称「M1」）。
 > Wave 2 / M3 范围：machine 的刺激源从「host 监听直调 + timer 直调」改为
 > 「全部入队、loop 消费」；`dispatchEvent` 落地 host/tick/sent 三类消费。
-> 交互 fail-closed 事件化、BeginLoss/EndLoss marker、input tail 删除归 M4。
+> 交互 fail-closed 事件化、input tail 删除归 M4（BeginLoss/EndLoss marker 曾归 M4，2026-12-12 已移除）。
 > 本文是实现级文档：事件载荷、消费接口、等价性论证、删除清单、测试。
 
 ## 1. 范围与不动项
@@ -16,7 +16,7 @@
 **不动**（形状冻结，M4 从消费侧接）：
 
 - machine 对外接口：`inputBegin` / `inputDeliveryFailed` / `noteDirectWake` /
-  `clearDirectWake` / `beginInputLossBatch` / `endInputLossBatch` /
+  `clearDirectWake` /
   `onInteractionStart` / `onInteractionEnd` / `isInteractionActive` /
   `sendRealtime` / `attachMainAgent` / `resetOutputState` / `closeOutput`；
 - `src/input/`、`src/interactions/`、`src/session/` 业务逻辑；
@@ -24,7 +24,7 @@
 
 ## 2. 事件生产（machine 侧，全部只入队）
 
-### 2.1 host 监听入队（wire 的 6 个监听）
+### 2.1 host 监听入队（wire 的 5 个监听）
 
 ```js
 // wire 内：每个监听只做一件事——构造 {type:'host', name, args} 并 pushEvent。
@@ -32,7 +32,6 @@
 on('session/event',       (…args) => pushEvent({ type:'host', name:'session/event', args }))
 on('agent/inbox/claimed', (…args) => pushEvent({ type:'host', name:'agent/inbox/claimed', args }))
 on('agent/inbox/discarded',(…args) => pushEvent({ type:'host', name:'agent/inbox/discarded', args }))
-on('agent/error',         (…args) => pushEvent({ type:'host', name:'agent/error', args }))
 on('agent/disposed',      (…args) => pushEvent({ type:'host', name:'agent/disposed', args }))
 // agent/status 保持 prepend 注册（入队序保证，flow §3/§8）；
 // 唤醒归因快照：翻转事件入队时快照 directWake 槽值（flow §7）。
@@ -42,7 +41,7 @@ on('agent/status', ({ agent, status }) => pushEvent({
 }), { prepend: true })
 ```
 
-- **prepend 注册时机不变**：wire 内仍是先注册 5 个普通监听、`agent/status`
+- **prepend 注册时机不变**：wire 内仍是先注册 4 个普通监听（`agent/error` 2026-12-13 起不再监听）、`agent/status`
   prepend 插到链最前；保证 idle 翻转先于其它 listener 同步 followup 产生的
   嵌套 running **入队**（flow §3）。
 - **过滤从 listener 移到 handler**（任务书）：旧 listener 的
@@ -66,7 +65,7 @@ on('agent/status', ({ agent, status }) => pushEvent({
 - **flush**：`ensureTimer` 回调内**同步清 `fifo.timer = null` 后入队**
   （fire 点清槽的时机不变，pump 才能设新 timer）；handle 校验
   （`machine.fifo.timer !== handle` 则 no-op）原样保留，拦截被 cancel 的迟到
-  fire。消费走 `flush(machine)`（默认参数 `footerStatus = machine.status`）。
+  fire。消费走 `flushFifo(machine)`（只发 FIFO 已有块；默认参数 `footerStatus = machine.status`）。
 - `ensureTimer(machine, sec, onFire)` 的 `onFire` 参数删除（唯一调用点 pump
   的回调就是 tick 入队）。
 
@@ -79,7 +78,7 @@ machine.onSent(seq, ok)          // M3 空实现 + TODO(M4)
 ```
 
 `handleHostEvent` 按 `name` 分发到原 onSessionEvent / onStatus / onClaimed /
-onDiscarded / reportErrorOnce / resetOutputState，先做 mainAgent/main session
+onDiscarded / resetOutputState，先做 mainAgent/main session
 过滤（§2.1）；`onStatus` 的唤醒归因改用**事件载荷快照 `event.wake`** 而非现查
 槽位，同时保留「翻转即消费」的清槽（防残留：快照是入队时真相，清槽杜绝同一
 唤醒被两次翻转消费）。`handleTick` 按 §2.2 消费。三个方法均为同步 handler
@@ -110,10 +109,9 @@ function dispatchEvent(event) {
       machine.onSent(event.seq, event.ok)          // M3 空钩子（保留：machine 侧消费口）
       return interactions.onSent(event.seq, event.ok) // M4 交互 fail-closed
     }
-    case 'marker': {                                 // M4 批量丢弃括号
+    case 'marker': {                                 // M4：当前只剩 PromoteInteraction（批量丢弃括号已于 2026-12-12 移除）
       if (closed) return undefined
-      if (event.marker === 'BeginLoss') return machine.beginInputLossBatch()
-      if (event.marker === 'EndLoss') return machine.endInputLossBatch()
+      if (event.marker === 'PromoteInteraction') return interactions.pump()
       return undefined
     }
     default:
@@ -157,7 +155,7 @@ chain.enqueue 只写一份）。
 2. **每 run 恰一个 idle 标记 / STEER_OK 先于 idle / N 不排到 idle 后**：
    agent/status prepend 不变；idle 翻转入队先于嵌套 running 入队；
    claimed/discarded 入队序随 emit 点。消费序复制旧同步栈序。
-3. **A/B/C/E/N/K 块序与 FIFO 序**：session/event 入队在 session broadcast 的
+3. **A/B/C/E/N 块序与 FIFO 序**（K 是实时输出，不进 FIFO）：session/event 入队在 session broadcast 的
    同步点，消费按入队序逐条处理——等价于旧的同步逐条直调。
 4. **tool/flush timer 的 fire 与消费之间无状态窗口**：machine 的 host/tick
    消费 handler 全同步（无 await），fire 入队到消费之间不会有其它事件插入
@@ -218,7 +216,7 @@ pushEvent: (event) => pump.push(event)
 
 新增 `tests/output-machine-events.test.mjs`（13 例，M3 接缝与不变量断言）：
 
-- 6 个 host 监听只入队（pushEvent 收到 `{type:'host',name,args}`，args 原样）；
+- 5 个 host 监听只入队（pushEvent 收到 `{type:'host',name,args}`，args 原样）；
   emit 后、消费前 machine 状态与输出完全静止（listener 只入队纪律）；
 - agent/status 事件载荷带 `wake` 快照：入队时快照、消费时不回查
   （入队后槽被清，消费仍用快照值命中 direct 唤醒）；无快照 wake 保持
@@ -228,7 +226,7 @@ pushEvent: (event) => pump.push(event)
 - mainAgent/main session 过滤移到 handler：非 main 的 host 事件入队但消费
   no-op（无 idle 标记、无块状态变化）；
 - tool tick：deadline 到点入队、消费 emitClose；迟到 tick（块已 closed）no-op；
-- flush tick：到点入队、消费 flush（内容 + footer 状态）；空 FIFO 迟到
+- flush tick：到点入队、消费 flushFifo（内容 + footer 状态）；空 FIFO 迟到
   flush tick no-op；
 - setOutputInterval（/output-interval）零间隔即 flush 不变；
 - 消费序 = 入队序（STEER_OK 先于 idle，idle 恰一条）；
@@ -252,7 +250,7 @@ interactions/session 用例另计 +15；两模块并行落地后合并终验）�
 - `onSent` 空钩子——M4 已在 dispatchEvent 的 sent case 接
   `interactions.onSent`（fail-closed 台账），machine 侧钩子保留（本模块
   范围内 machine 对 Sent 无动作）。
-- `marker` 事件——M4 已生产（批量丢弃括号）并消费。
+- `marker` 事件——M4 已生产并消费（当前只剩 `PromoteInteraction`；批量丢弃括号 2026-12-12 已移除）。
 - `sendRealtimeSeq` 的 seq 0 约定（closed/补偿项）已被 M4 消费侧采纳。
 - 测试泵与 lifecycle dispatchEvent 的双分发表（测试环境无 loop 的权衡），
   以注释锚定，漂移由 foundation-lifecycle 的分发用例兜底；M4 扩展

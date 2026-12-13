@@ -7,7 +7,7 @@ const DEFAULT_PREFS = {
   showTools: { pattern: /.*/, maxArgLines: 1 },
   showToolsResult: { pattern: /.*/, maxResultLines: 20 },
   showThinking: { enabled: true, maxLines: 20 },
-  showCompact: false,
+  showCompactSummary: { maxLines: 3 },
   showSubagentResult: true,
   argsLineWidth: 150,
   toolResultsLineWidth: 500,
@@ -16,10 +16,10 @@ const DEFAULT_PREFS = {
   markdown: false,
 };
 
-function prefs({ showCompact, showSubagentResult, markdown } = {}) {
+function prefs({ showCompactSummary, showSubagentResult, markdown } = {}) {
   return {
     ...DEFAULT_PREFS,
-    showCompact: showCompact ?? DEFAULT_PREFS.showCompact,
+    showCompactSummary: { ...DEFAULT_PREFS.showCompactSummary, ...showCompactSummary },
     showSubagentResult: showSubagentResult ?? DEFAULT_PREFS.showSubagentResult,
     markdown: markdown ?? DEFAULT_PREFS.markdown,
   };
@@ -80,53 +80,59 @@ test('N9 markdown async label is bold and followed by a blank line', () => {
   );
 });
 
-test('K1 compaction start is always visible', () => {
-  assert.equal(render({ kind: 'compact', phase: 'start' }, prefs()), '[压缩] 已开始压缩。');
+const CTX = { used: 13_000, window: 64_000 };
+const SUMMARY_5 = ['s1', 's2', 's3', 's4', 's5'].join('\n');
+const END_HEAD = '[压缩] 压缩已结束，当前ctx 13k/64k (20%)';
+
+test('K1 compaction start shows the current ctx and is always visible', () => {
+  assert.equal(render({ kind: 'compact', phase: 'start', ctx: CTX }, prefs()), '[压缩] 已开始压缩，当前ctx 13k/64k (20%)');
+  assert.equal(render({ kind: 'compact', phase: 'start' }, prefs()), '[压缩] 已开始压缩，当前ctx --/-- (--%)');
+});
+
+test('K2 compaction end shows the current ctx and keeps 3 summary lines by default', () => {
   assert.equal(
-    render({ kind: 'compact', phase: 'start' }, prefs({ showCompact: false })),
-    '[压缩] 已开始压缩。',
+    render({ kind: 'compact', phase: 'end', ctx: CTX, summaryText: SUMMARY_5 }, prefs()),
+    `${END_HEAD}，摘要：\ns1\ns2\ns3\n...`,
   );
 });
 
-test('K2 compaction summary when enabled', () => {
+test('K3 compaction end honors the summary line limit: -1 unlimited, n lines, 0 header only', () => {
   assert.equal(
-    render({ kind: 'compact', phase: 'summary', summaryText: 'sum' }, prefs({ showCompact: true })),
-    '[压缩摘要]\nsum',
+    render({ kind: 'compact', phase: 'end', ctx: CTX, summaryText: SUMMARY_5 }, prefs({ showCompactSummary: { maxLines: -1 } })),
+    `${END_HEAD}，摘要：\n${SUMMARY_5}`,
+  );
+  assert.equal(
+    render({ kind: 'compact', phase: 'end', ctx: CTX, summaryText: SUMMARY_5 }, prefs({ showCompactSummary: { maxLines: 2 } })),
+    `${END_HEAD}，摘要：\ns1\ns2\n...`,
+  );
+  assert.equal(
+    render({ kind: 'compact', phase: 'end', ctx: CTX, summaryText: SUMMARY_5 }, prefs({ showCompactSummary: { maxLines: 0 } })),
+    END_HEAD,
   );
 });
 
-test('K3 compaction summary when disabled', () => {
+test('K4 compaction end with a blank summary is the header line', () => {
   assert.equal(
-    render({ kind: 'compact', phase: 'summary', summaryText: 'sum' }, prefs({ showCompact: false })),
-    '',
+    render({ kind: 'compact', phase: 'end', ctx: CTX, summaryText: '  ' }, prefs({ showCompactSummary: { maxLines: -1 } })),
+    END_HEAD,
   );
 });
 
-test('K4 blank compaction summary is empty', () => {
-  assert.equal(
-    render({ kind: 'compact', phase: 'summary', summaryText: '  ' }, prefs({ showCompact: true })),
-    '',
-  );
-});
-
-test('K5 compaction summary is not truncated', () => {
-  const summary = Array.from({ length: 100 }, (_, index) => `line ${index}`).join('\n');
-  assert.equal(
-    render({ kind: 'compact', phase: 'summary', summaryText: summary }, prefs({ showCompact: true })),
-    `[压缩摘要]\n${summary}`,
-  );
+test('K5 compaction abort is always visible and carries no ctx', () => {
+  assert.equal(render({ kind: 'compact', phase: 'abort', ctx: CTX }, prefs()), '[压缩] 压缩已中止。');
 });
 
 test('K6 markdown compaction labels are bold', () => {
   assert.equal(
-    render({ kind: 'compact', phase: 'start' }, prefs({ markdown: true })),
-    '**[压缩]** 已开始压缩。',
+    render({ kind: 'compact', phase: 'start', ctx: CTX }, prefs({ markdown: true })),
+    '**[压缩]** 已开始压缩，当前ctx 13k/64k (20%)',
   );
   assert.equal(
-    render(
-      { kind: 'compact', phase: 'summary', summaryText: 'sum' },
-      prefs({ markdown: true, showCompact: true }),
-    ),
-    '**[压缩摘要]**\n\nsum',
+    render({ kind: 'compact', phase: 'end', ctx: CTX, summaryText: 's1' }, prefs({ markdown: true })),
+    '**[压缩]** 压缩已结束，当前ctx 13k/64k (20%)，摘要：\n\ns1',
+  );
+  assert.equal(
+    render({ kind: 'compact', phase: 'abort' }, prefs({ markdown: true })),
+    '**[压缩]** 压缩已中止。',
   );
 });

@@ -7,12 +7,12 @@
 
 ## 1. 总则
 
-- 所有工具调用和结果默认都要渲染，但问卷工具例外：按第 11 节专用格式，不显示普通工具卡，也不受 `/show-tools`/`/show-tools-result` 影响。
-- 仅 bash、read、write、edit、glob、grep、present、job_output、job_kill、job_list 做专门格式；问卷走专用格式（第 11 节）；其它工具用通用 fallback。
+- 所有工具调用和结果默认都要渲染，但问卷工具例外：按第 12 节专用格式，不显示普通工具卡，也不受 `/show-tools`/`/show-tools-result` 影响。
+- 仅 bash、read、write、edit、glob、grep、present、job_output、job_kill、job_list 做专门格式；问卷走专用格式（第 12 节）；其它工具用通用 fallback。
 - 工具调用先显示调用信息；结果到达后显示结果。问卷的 call/result 不产生 A 段/B/C。
 - 参数压空白并截断 `argsLineWidth`（默认 150）；read/write/edit 显示的文件名也按此截断。路径优先级：`result.meta.path` > 完整 `<path>` 信封 > 参数 `file_path`；都没有时回退通用参数形式。
 - 工具结果/错误文本逐行截断 `toolResultsLineWidth`（默认 500）；A 吸收的工具段、B、C 共用。
-- A/E 的思考与正文逐行截断 `textResultsLineWidth`（默认 10000）；N/K 不截断。
+- A/E 的思考与正文逐行截断 `textResultsLineWidth`（默认 10000）；N 不截断，K 摘要只按 `/show-compact-summary` 的行数截断。
 - 结果最多 N 行，由 `/show-tools-result` 控制；`-1` 不限制，`0` 只显示头部（以及不占预算的状态行/错误标记/host 文本/glob-grep total 标记）。
 - 截断标记统一 ASCII `...`：单行超宽保留前 N 字符并追加 `...`；行数超限追加单独一行 `...`。`...` 不占宽度/行数预算。
 - 截断顺序：先按行数选行，再逐行宽度截断；行尾 `...` 表示单行超宽，单独一行 `...` 表示行数超限，两者可同时出现。
@@ -21,6 +21,7 @@
 - 输出纯文本，不做 ANSI 颜色；参数/正文不转义（模型输出本身就是 markdown）。由 dsh-imi 生成的 markdown fence 至少 4 个反引号；内容含更长反引号串时自动加长。
 - 命令回复：dsh-imi 自己生成的 `/help`、`/status`、`/sessions`、`/models`、`/skills`、`/preset` 等多行文本在 markdown 下按空行分段；`/goal`、`/compact` 等宿主透传的 `result.text` 原样显示，不做段落化。
 - 不显示工具时长；bash 现在解析状态行与 stdout/stderr；glob/grep 使用结构化搜索元数据；present 使用声明参数与结果路径；write/edit 现在用 `meta.diffs` 做结构化 diff。
+- **callId 标注**：调用旁边没有它的结果时，调用头的工具名写成 `<工具名>(callId: <callId>)`，例如 plain `[bash(callId: c1)] (echo hi)`、markdown `**bash(callId: c1)**(`echo hi`)`；没有和调用在一起的结果（C、非预期工具结果）在结果头的工具名后同样标注，读者据此把分开的调用和结果对上。call 与 result 在同一个块里时不标。适用于：B 窗口到期仍没有结果、A 里的工具段没有结果、`step/end` 时仍未结束的 B（§7.2）、非预期工具调用（§7.1）。结果被 `/show-tools-result` 过滤时不标（结果没有发出，标了也对不上）。
 
 ## 2. 分隔与拼接
 
@@ -222,8 +223,8 @@ src/b.ts
 ```
 
 - 调用头显示本次声明的文件数 `N 个文件`；没有合法 `files` 时回退通用参数形式。
-- 结果优先用结果文本中的 `Presented <path>` 行（工具解析后的绝对路径，按调用顺序）；当数量与参数中的 `files` 一致时按位置配对，并追加参数里的 description（` — <description>`）。
-- 没有参数（C 场景）或参数/结果数量不一致时，只用 `Presented` 路径；没有可解析路径时回退宿主结果文本。
+- 有调用参数时，每个声明的文件显示一行“路径 + 说明”（` — <description>`）：路径优先用结果文本里解析后的 `Presented <path>`（按调用顺序一一对应），对不上时用调用参数里的路径。
+- 只有结果、没有调用参数时（独立工具结果），只显示 `Presented` 路径；没有可解析路径时回退宿主结果文本。
 - 行数/宽度预算同工具结果；`maxResultLines=0` 只显示调用头。
 - 不显示文件大小/修改时间（渲染不读文件系统）。
 - markdown：调用头形如 `**present**(N 个文件)`，结果用 `text` fence；call 与 result 之间空行，不插 `---`。
@@ -300,19 +301,19 @@ ToolError: EACCES — denied
 ## 7. 独立工具结果（C）
 
 ```text
-[工具结果] 工具名
+[工具结果] 工具名(callId: <callId>)
 <结果文本>
 ```
 
 markdown：
 
 ```markdown
-**[工具结果]** 工具名
+**[工具结果]** 工具名(callId: <callId>)
 
 <结果文本 / fence>
 ```
 
-- 不重复参数/调用头；工具名取调用记录，缺失时用 `工具`。
+- 不重复参数/调用头；工具名取调用记录并标注 callId（见第 1 节），缺失时用 `工具`。
 - 头与 body 之间 plain 单换行、markdown 空行；**不插 `---`**。
 - body 复用工具结果规则：通用 `(no output)`/文本；bash 走第 3 节；read/write/edit 走第 4 节；glob/grep/present 走第 5 节；job_output/job_kill/job_list 走第 5 节；错误加标记。
 - C 没有 args：read 路径只能来自 `meta.path`/信封；write 新建无法从参数合成 diff，只显示宿主句。
@@ -320,6 +321,27 @@ markdown：
 - 空结果：通用 `(no output)`；C 的 bash/read 同第 3/4 节；write/edit 空结果 `(no output)`。
 - `maxResultLines=0`：通用/read/glob/grep/present/job_kill/job_list 只显示头部；job_output 显示头部+状态行；bash 显示头部+状态；write/edit 显示头部+宿主句；错误显示头部+标记。
 - present 在 C 场景没有调用参数，因此只显示结果里的路径，不显示调用参数中的 description；job_output 在 C 场景仍保留末尾 `[status: ...]` 状态行，job_kill/job_list 的 C 结果只有正文。
+
+### 7.1 非预期工具事件
+
+所属 step/turn 结束后才到达的 `tool/call`、`tool/result`，或没有对应调用的结果（见 [完整块与输出顺序](output-flow.md) §2.3），每条实时输出一个提示：不进入 FIFO、不带 footer、不受 `/show-*` 影响，plain 与 markdown 同形。
+
+```text
+[WARNING：非预期工具调用] bash(callId: c1) (echo hi)
+[WARNING：非预期工具结果] bash(callId: c1)
+<结果文本>
+```
+
+- 调用头：普通调用头去掉开头的 `[工具名]`，接在提示标签之后，工具名标注 callId；参数行数、宽度限制同普通调用头。
+- 结果：工具名取调用记录并标注 callId，查不到调用记录时只显示 `callId <id>`；正文复用 C 的结果规则（第 3/4/5 节）与第 6 节的错误规则，没有正文时只有头。
+
+### 7.2 未结束工具调用
+
+`step/end` 时仍未收到结果的 B（当前实现，见 [完整块与输出顺序](output-flow.md) §2.2）按完整块关闭：进入 FIFO、带 footer，不受 `/show-*` 影响，plain 与 markdown 同形。
+
+```text
+[WARNING：非预期未结束工具调用] bash(callId: c1)
+```
 
 ## 8. 尝试（E）与助手（A）
 
@@ -364,9 +386,9 @@ hi
 - 思考头：plain `[思考] · Ns` / `[思考]`；markdown `_思考 · Ns_` / `_思考_`。秒数按 `floor(ms/1000)`，原始时长 >= 1s 才显示；E 通常没有时长。
 - 思考内容：plain 下一行原文；markdown 每行 `> `，空行 `>`。
 - A 的思考/正文/工具段之间用分隔（plain `separator`，markdown `---`）。
-- A 渲染后 trim 为空则整块丢弃；E **永远不为空**，没有思考/正文时只输出 `[WARNING：回合中断]`。
-- E 末尾固定追加 `[WARNING：回合中断]`（plain 单换行，markdown 空行）；不显示 `[尝试]`。
-  - 已知语义偏差：`assistant/attempt` 也包括同一步内失败后重试；固定显示“回合中断”在重试成功时会误导。按当前决策先接受。
+- A 渲染后 trim 为空则整块丢弃；E **永远不为空**，没有思考/正文时只输出首行 `[WARNING: 非完整块] assistant/attempt`。
+- E 首行固定 `[WARNING: 非完整块] assistant/attempt`（plain 单换行，markdown 空行），其后是类 A 的思考/正文；不显示 `[尝试]`。
+  - `assistant/attempt` 也包括同一步内失败后重试，所以出现 E 不代表回合已结束；回合是否结束由回合结束提示表示（[完整块与输出顺序](output-flow.md) §3.3）。
 - E 不吸收工具段、不会成为目标 A、不是 idle 标记。
 
 ## 9. 异步通知（N）
@@ -390,23 +412,30 @@ source → 标签映射（哪些来源展示见 [完整块与输出顺序](outpu
 
 ## 10. 压缩块（K）
 
-压缩开始：
+压缩开始（`K_start`）：
 
 ```text
-[压缩] 已开始压缩。
+[压缩] 已开始压缩，当前ctx 13k/64k (20%)
 ```
 
-压缩摘要：
+压缩结束（`K_end`）：
 
 ```text
-[压缩摘要]
-<摘要全文>
+[压缩] 压缩已结束，当前ctx 9k/64k (14%)，摘要：
+<摘要，最多 N 行>
 ```
 
-- markdown：`**[压缩]** 已开始压缩。` / `**[压缩摘要]**\n\n<摘要全文>`。
-- 压缩块的生成/可见性/FIFO/footer/零间隔见 [完整块与输出顺序](output-flow.md)；本文只定义文本。
-- 摘要全文由宿主提供，不截断、不做二次摘要、不应用 `textResultsLineWidth`；`/compact` 回执不受 `/show-compact` 影响。
-- `K_summary` 从 `compaction/summary` 渲染；随后的 `compact-checkpoint` user/message 不重复显示（见 output-flow）。
+压缩中止（`K_abort`）：
+
+```text
+[压缩] 压缩已中止。
+```
+
+- `当前ctx` 与 footer 的 ctx 是同一片段、同一口径（缺失时 `--/-- (--%)`）：`K_start` 取 `compaction/start` 时刻，`K_end` 取 `compaction/end` 时刻（压缩后的占用）。
+- 摘要保留的行数由 `/show-compact-summary` 控制：默认 3 行，`-1` 不限制，超出时追加单独一行 `...`；为 `0` 或摘要为空时不带“，摘要：”。摘要由宿主提供，不做二次摘要，不应用 `textResultsLineWidth`。
+- markdown：`**[压缩]** 已开始压缩，当前ctx …` / `**[压缩]** 压缩已结束，当前ctx …，摘要：\n\n<摘要>` / `**[压缩]** 压缩已中止。`。
+- 触发时机见 [完整块与输出顺序](output-flow.md) 2.6；压缩块是实时输出，不进入 FIFO、不带 footer。本文只定义文本。
+- 随后的 `compact-checkpoint` user/message 不重复显示（见 output-flow）。
 
 ## 11. `/show-*` 的渲染效果
 
@@ -415,7 +444,7 @@ source → 标签映射（哪些来源展示见 [完整块与输出顺序](outpu
 - `/show-tools` 按工具名（JS 正则、区分大小写）决定调用是否可见，并控制 bash 命令行显示行数。
 - `/show-tools-result` 只在对应调用可见时生效，按工具名决定结果是否可见和显示行数。
 - `/show-thinking` 控制思考块是否渲染及行数。
-- `/show-compact` 控制 K_summary 是否渲染；K_start 总是渲染。
+- `/show-compact-summary` 控制 K_end 保留的摘要行数（默认 3）。
 - `/show-subagent-result` 控制 `[子 agent]` 结论是否渲染；主 agent→子 agent 的 tool/call 不受影响。off 时不显示结论；非用户唤醒仍由 `[状态变更] 模型自动唤醒` 表示，标记不显示结论，也不受本开关影响。
 - 行数 `-1` 不限制，`0` 只显示头部；输出为空时按各节规则。
 - 只影响之后渲染的内容，不重写已发出的气泡；设置持久化到 `~/.dsh-imi/window.json`，启动时恢复。

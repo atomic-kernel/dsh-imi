@@ -134,6 +134,22 @@ test('requests is a frozen snapshot and unsubscribe stops delivery', () => {
   assert.equal(controller.requests.length, 1)
 })
 
+test('dispose clears listeners and entries (sequential harness cycles start clean)', () => {
+  const controller = createModelController()
+  const seen = []
+  controller.onRequest(request => seen.push(request))
+  controller.enqueue(options())
+  assert.equal(seen.length, 1)
+  assert.equal(controller.requests.length, 1)
+
+  controller.dispose()
+  assert.equal(controller.requests.length, 0)
+
+  controller.enqueue(options())
+  assert.equal(seen.length, 1) // no listener notified
+  assert.equal(controller.requests.length, 1)
+})
+
 test('the exported singleton is a controller', () => {
   assert.notEqual(modelController, undefined)
   assert.equal(typeof modelController.onRequest, 'function')

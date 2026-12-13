@@ -30,7 +30,7 @@ test('/compact success shows host text, K_start, and clears the gate', async () 
     await h.inputText('/compact')
     await h.settle()
     const fresh = h.texts.slice(start)
-    assert.ok(fresh.some(text => text.startsWith('[压缩] 已开始压缩。')))
+    assert.ok(fresh.some(text => text.startsWith('[压缩] 已开始压缩，当前ctx ')))
     assert.equal(fresh.at(-1), 'Compacted 1 history item.')
 
     await h.inputText('/new')

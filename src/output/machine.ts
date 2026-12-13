@@ -26,18 +26,18 @@
 import type { CoreEvent, HostEvent, TickEvent } from '../events/queue.js'
 import type { HostContext, Agent, Logger } from '../host.js'
 import {
-  makeAssistant, makeAttempt, makeAsync, makeCompactStart, makeCompactSummary,
-  makeResult, makeTool, makeToolResult, finalize,
+  makeAssistant, makeAttempt, makeAsync, makeCompactAbort, makeCompactEnd, makeCompactStart,
+  makeResult, makeTool, makeToolResult, makeTurnEnd, finalize,
   type Block, type FifoItem, type BlockMetrics, type ToolResult,
   type AssistantMessageData, type AssistantMessageEvent,
   type ToolCallData, type ToolResultData, type Usage,
-  type AssistantBlock, type ToolBlock, type UserMessageData,
+  type AssistantBlock, type CompleteBlock, type ContentPart, type ToolBlock, type UserMessageData,
 } from './blocks.js'
 import { cancelTimer, ensureTimer, isEmpty as fifoEmpty, push as fifoPush, spliceAll, type FifoState } from './fifo.js'
 import { footerSeparator, joinSections } from './format.js'
 import {
-  beginBatch, claim, clearSteer, createLedger, discard, endBatch, failAll as ledgerFailAll,
-  failClaimed as ledgerFailClaimed, firstPendingId, hasPending, markVisible, noteBatchLoss,
+  claim, clearSteer, createLedger, discard, failAll as ledgerFailAll,
+  failClaimed as ledgerFailClaimed, firstPendingId, hasPending, markVisible,
   register, size as ledgerSize,
   type Ledger,
 } from './delivery.js'
@@ -51,8 +51,8 @@ export type { InteractionToken } from './zero.js'
 import { clearCalls, setHidden, setTool, takeCall, type CallRecord } from './calls.js'
 import { createSendActor, type SendActor } from '../events/send-actor.js'
 import {
-  AUTO_WAKE_TEXT, BLOCKED_TEXT, DISCARD_TEXT, ERROR_TEXT, IDLE_TEXT, LOST_TEXT,
-  STEER_OK_TEXT, steerFail,
+  AUTO_WAKE_TEXT, DISCARD_TEXT, IDLE_TEXT, STEER_OK_TEXT, WARN_TEXT,
+  steerFail, turnEndNotice,
 } from './texts.js'
 import type { ExpandedRecord } from './stream.js'
 import type { RenderPrefs } from './render.js'
@@ -114,6 +114,12 @@ export interface MachineDeps {
   stream: StreamHelpers
   metrics: MetricsHelpers
   clock?: Clock
+  /**
+   * `running → idle` 时撤回尚未被领取的输入（status-flow §3.3）：从宿主 inbox 删除该消息。
+   * 宿主删除成功会同步 emit agent/inbox/discarded；提示与台账清理由 withdrawUnclaimed 当场做，
+   * 晚到的 discarded 是 no-op。缺省不撤回。
+   */
+  withdraw?: (id: string) => boolean
 }
 
 type ResolvedDeps = MachineDeps & { clock: Clock }
@@ -130,11 +136,14 @@ export interface MachineState {
   directWake: string | null
   delivery: Ledger
   zero: ZeroState
-  openBlocks: Block[]
+  openBlocks: CompleteBlock[]
   fifo: FifoState
   configuredSec: number
   toolSettleDelayMs: number
   calls: Map<string, CallRecord>
+  progress: StepProgress
+  /** 已到 compaction/summary、还没到 compaction/end 的摘要；K_end 等 end 到达才输出。 */
+  compactSummary: readonly ContentPart[] | undefined
   metrics: {
     ctxWindow: number | undefined
     lastUsage: Usage | undefined
@@ -142,7 +151,6 @@ export interface MachineState {
     stepStartAt: number | undefined
     firstStreamRecordAt: number | undefined
   }
-  lastErrorTurn: number
   closed: boolean
   idSeq: number
   chain: SendActor
@@ -161,8 +169,6 @@ export interface Core {
   noteDirectWake(id: string): void
   clearDirectWake(id: string): void
   inputDeliveryFailed(id: string, reason: string): void
-  beginInputLossBatch(): void
-  endInputLossBatch(): void
   onInteractionStart(): InteractionToken
   isInteractionActive(token: InteractionToken): boolean
   onInteractionEnd(token: InteractionToken): boolean
@@ -179,7 +185,7 @@ export interface Core {
 
 // ---------------------------------------------------------------- 宿主事件载荷视图
 
-/** session/event 信封（machine 消费的 12 个 kind；data 按 kind 收窄）。 */
+/** session/event 信封（machine 消费的 13 个 kind；data 按 kind 收窄）。 */
 interface SessionEventEnvelope {
   type: string
   data?: unknown
@@ -188,7 +194,25 @@ interface SessionEventEnvelope {
 
 interface TurnEndData {
   turn: number
-  reason?: { kind?: string; error?: { message?: unknown } }
+  reason?: { kind?: string }
+}
+
+interface TurnStartData {
+  turn: number
+}
+
+interface StepEventData {
+  turn: number
+  step: number
+}
+
+/** 已观察到的 step 进度：判定 tool/call、tool/result 是否在所属 step/turn 结束后才到达。 */
+interface StepProgress {
+  /** 最近一次 turn/start 或 step/start 的 turn；null = 尚未观察到（刚 attach 或已 reset）。 */
+  turn: number | null
+  step: number
+  /** 该 step 已 step/end、该 turn 已 turn/end，或 run 已 idle。 */
+  ended: boolean
 }
 
 interface CompactionSummaryData {
@@ -207,11 +231,6 @@ interface AgentStatusPayload {
 interface InboxPayload {
   agent: unknown
   message: { id: string }
-}
-
-interface AgentErrorPayload {
-  agent: unknown
-  turn: number
 }
 
 const REQUIRED_FNS = ['prefsSnapshot', 'send', 'pushEvent', 'render', 'footer'] as const
@@ -263,6 +282,8 @@ export function createMachine(deps: MachineDeps): Core {
     configuredSec: outputIntervalSec,
     toolSettleDelayMs,
     calls: new Map(),
+    progress: { turn: null, step: 0, ended: false },
+    compactSummary: undefined,
     metrics: {
       ctxWindow: undefined,
       lastUsage: undefined,
@@ -270,7 +291,6 @@ export function createMachine(deps: MachineDeps): Core {
       stepStartAt: undefined,
       firstStreamRecordAt: undefined,
     },
-    lastErrorTurn: -1,
     closed: false,
     idSeq: 0,
     chain: createSendActor({ send: deps.send, pushEvent: deps.pushEvent, logger: deps.logger }),
@@ -286,8 +306,6 @@ export function createMachine(deps: MachineDeps): Core {
     noteDirectWake: (id) => { machine.directWake = id },
     clearDirectWake: (id) => { if (machine.directWake === id) machine.directWake = null },
     inputDeliveryFailed: (id, reason) => inputDeliveryFailed(machine, id, reason),
-    beginInputLossBatch: () => beginInputLossBatch(machine),
-    endInputLossBatch: () => endInputLossBatch(machine),
     onInteractionStart: () => onInteractionStart(machine),
     isInteractionActive: (token) => machine.zero.interaction === token,
     onInteractionEnd: (token) => onInteractionEnd(machine, token),
@@ -332,7 +350,6 @@ function wire(machine: MachineState, ctx: HostContext): () => void {
   }, { prepend: true })
   on('agent/inbox/claimed', emitHost('agent/inbox/claimed'))
   on('agent/inbox/discarded', emitHost('agent/inbox/discarded'))
-  on('agent/error', emitHost('agent/error'))
   on('agent/disposed', emitHost('agent/disposed'))
 
   machine.disposers = disposers
@@ -353,6 +370,7 @@ function onSessionEvent(machine: MachineState, sessionEvent: unknown) {
     case 'tool/call': return onToolCall(machine, event)
     case 'tool/result': return onToolResult(machine, event)
     case 'step/start': return onStepStart(machine, event)
+    case 'step/end': return onStepEnd(machine, event)
     case 'turn/start': return onTurnStart(machine, event)
     case 'turn/end': return onTurnEnd(machine, event)
     case 'user/message': return onUserMessage(machine, event)
@@ -361,7 +379,7 @@ function onSessionEvent(machine: MachineState, sessionEvent: unknown) {
     case 'compaction/summary': return onCompactionSummary(machine, event)
     case 'compaction/end': return onCompactionEnd(machine, event)
     default:
-      // compaction/prune、job/settled、step/end、agent/assistant-stream、system/message 等忽略
+      // compaction/prune、job/settled、agent/assistant-stream、system/message 等忽略
       return undefined
   }
 }
@@ -392,7 +410,7 @@ function startWindow(machine: MachineState, block: AssistantBlock | ToolBlock) {
   )
 }
 
-function closeBlock(machine: MachineState, block: Block): FifoItem | null {
+function closeBlock(machine: MachineState, block: CompleteBlock): FifoItem | null {
   if ((block as AssistantBlock).closed) return null
   ;(block as AssistantBlock).closed = true
   machine.deps.clock.clearTimeout((block as AssistantBlock).timer)
@@ -403,18 +421,29 @@ function closeBlock(machine: MachineState, block: Block): FifoItem | null {
   return item
 }
 
-function emit(machine: MachineState, block: Block) {
+/**
+ * C/E/N/回合结束提示：创建即入 FIFO。先关闭仍开放的 A/B（保序规则，output-flow §1），
+ * FIFO 顺序才是块的创建顺序。A/B 自己的关闭走 emitClose/startWindow，不经过这里，
+ * 所以不会连带关闭并行的 A/B。
+ */
+function emit(machine: MachineState, block: CompleteBlock) {
   const item = finalize(block, machine.deps)
-  if (item !== null) pushItem(machine, item)
+  if (item === null) return
+  drainOpenBlocks(machine)
+  pushItem(machine, item)
 }
 
-function emitClose(machine: MachineState, block: Block) {
+function emitClose(machine: MachineState, block: CompleteBlock) {
   const item = closeBlock(machine, block)
   if (item !== null) pushItem(machine, item)
 }
 
-function drainOpenBlocks(machine: MachineState) {
-  for (const block of [...machine.openBlocks]) {
+/**
+ * 按创建顺序关闭开放块并入 FIFO（不 pump）。`count` 省略或等于开放块数 = 全部关闭；
+ * 传某个块的下标 = 只关闭比它更早创建的块（保序规则的唯一例外，见 onToolResult）。
+ */
+function drainOpenBlocks(machine: MachineState, count = machine.openBlocks.length) {
+  for (const block of machine.openBlocks.slice(0, count)) {
     const item = closeBlock(machine, block)
     if (item !== null) machine.fifo.items.push(item)
   }
@@ -432,6 +461,47 @@ function warnIfOpenB(machine: MachineState) {
   }
 }
 
+// ---------------------------------------------------------------- unexpected tool events
+
+/** 非预期工具事件判定（output-flow §2.3）：所属 step 已 step/end、所属 turn 已 turn/end，或 run 已 idle。 */
+function stepEnded(machine: MachineState, turn: number | undefined, step: number | undefined): boolean {
+  const progress = machine.progress
+  if (progress.turn === null || turn === undefined || step === undefined) return false
+  if (turn !== progress.turn) return turn < progress.turn
+  if (step !== progress.step) return step < progress.step
+  return progress.ended
+}
+
+/** 实时输出：render 为空则不发（与完整块的空块丢弃一致）。用于非预期工具事件与压缩块 K。 */
+function renderRealtime(machine: MachineState, block: Block): void {
+  const text = machine.deps.render(block, machine.deps.prefsSnapshot())
+  if (text === undefined || text === null || String(text).trim() === '') return
+  enqueue(machine, String(text))
+}
+
+/** 非预期 tool/call：不建 B、不开窗口；登记名字只为给随后到达的结果用（ownerId -1 = 不属于任何块）。 */
+function unexpectedCall(machine: MachineState, call: ToolCallData): void {
+  machine.deps.logger.warn('unexpected tool/call: its step/turn already ended', { callId: call.callId, turn: call.turn, step: call.step })
+  setTool(machine.calls, call.callId, call.name, -1)
+  renderRealtime(machine, {
+    kind: 'unexpected', variant: 'call', name: call.name, argsRaw: call.arguments, callId: call.callId,
+  })
+}
+
+/** 非预期 tool/result：没有对应调用、重复到达，或所属 step/turn 已结束；工具名取调用记录。 */
+function unexpectedResult(machine: MachineState, callId: string | undefined, data: ToolResultData): void {
+  const record = callId === undefined ? undefined : machine.calls.get(callId)
+  if (callId !== undefined) machine.calls.delete(callId)
+  machine.deps.logger.warn('unexpected tool/result', { callId, turn: data.turn, step: data.step })
+  renderRealtime(machine, {
+    kind: 'unexpected',
+    variant: 'result',
+    name: record !== undefined && record !== null ? record.name : `callId ${callId ?? '?'}`,
+    callId,
+    result: makeToolResult(data),
+  })
+}
+
 // ---------------------------------------------------------------- zero / delivery
 
 function settleUser(machine: MachineState) {
@@ -447,16 +517,56 @@ function clearEmptyTarget(machine: MachineState, assistantId: number) {
   if (result.userCleared) settleUser(machine)
 }
 
+/**
+ * claimed 未可见一律 WARN：claimed 的条目要么是唤醒锚点（没发成功气泡，格留给 idle 标记），
+ * 要么已发过 `[插话]` 成功（格已关）——再扣都会破坏用户侧计数。
+ */
 function failClaimed(machine: MachineState) {
-  if (ledgerFailClaimed(machine.delivery)) enqueue(machine, LOST_TEXT)
+  if (ledgerFailClaimed(machine.delivery)) enqueue(machine, WARN_TEXT)
 }
 
+/** reset/close：run 被整体拆掉，之后不再有 idle 标记来关同一格，一律 INFO；每条消息一条提示。 */
 function failAll(machine: MachineState) {
-  if (ledgerFailAll(machine.delivery)) enqueue(machine, DISCARD_TEXT)
+  const lost = ledgerFailAll(machine.delivery)
+  for (let index = 0; index < lost; index += 1) enqueue(machine, DISCARD_TEXT)
 }
 
-function hasPendingDelivery(machine: MachineState) {
-  return hasPending(machine.delivery)
+/**
+ * 一条消息确定丢失：删台账、结算用户原因、发提示（status-flow §1.2 丢失提示分级）。
+ * 是唤醒锚点时用 WARN：它的格留给所在 run 的 idle 标记，再扣就双扣。
+ * @returns 是否命中台账条目；未登记 id 一律 no-op。
+ */
+function reportDiscard(machine: MachineState, id: string): boolean {
+  if (!discard(machine.delivery, id)) return false
+  settleUser(machine)
+  enqueue(machine, id === machine.runAnchor ? WARN_TEXT : DISCARD_TEXT)
+  return true
+}
+
+/**
+ * core 代用户撤回还没被领取的消息（status-flow §3.3）：`running → idle` 时调用，且在清
+ * runAnchor 之前——被撤回的唤醒锚点按 WARN 处理。只动台账里未 claimed 的条目：已领取的由
+ * failClaimed 按丢失处理；宿主退回的已领取消息和其它来源的通知不在台账里，不动。
+ * 宿主删除成功会同步 emit agent/inbox/discarded，这里当场结算，晚到的 discarded 因条目
+ * 已删而 no-op。返回 false 表示消息已不在待办（如 /esc 后到达、已被重新唤醒的新回合领走），
+ * 这时不删台账、不提示，留给后续的 claimed/discarded 事件。宿主调用抛错同样按未撤回处理
+ * （warn 一条后继续）：idle 收尾不能被一条撤回失败打断——后面的 runAnchor/zero 清理与
+ * idle 标记都依赖本函数正常返回。
+ */
+function withdrawUnclaimed(machine: MachineState): void {
+  const withdraw = machine.deps.withdraw
+  if (withdraw === undefined) return
+  for (const [id, entry] of [...machine.delivery.entries]) {
+    if (entry.claimed) continue
+    let removed = false
+    try {
+      removed = withdraw(id)
+    } catch (error) {
+      machine.deps.logger.warn('withdraw failed', { id, error: error instanceof Error ? error.message : String(error) })
+      continue
+    }
+    if (removed) reportDiscard(machine, id)
+  }
 }
 
 function firstPendingOrdinaryId(machine: MachineState) {
@@ -504,6 +614,7 @@ function onToolCall(machine: MachineState, event: SessionEventEnvelope) {
     setHidden(machine.calls, call.callId)
     return
   }
+  if (stepEnded(machine, call.turn, call.step)) return unexpectedCall(machine, call)
   const now = machine.deps.clock.now()
   const assistant = machine.openBlocks.find(block => block.kind === 'assistant') as AssistantBlock | undefined
   if (assistant !== undefined
@@ -530,20 +641,19 @@ function onToolResult(machine: MachineState, event: SessionEventEnvelope) {
   // 宿主边界收窄：tool/result 载荷。
   const data = event.data as ToolResultData
   const callId = data.message?.source?.callId
-  if (callId === undefined || callId === null) {
-    machine.deps.logger.warn('orphan tool/result: missing callId')
-    return
+  if (callId === undefined || callId === null) return unexpectedResult(machine, undefined, data)
+  if (machine.calls.get(callId) === null) {
+    machine.calls.delete(callId)
+    return // 问卷哨兵：静默
   }
+  if (stepEnded(machine, data.turn, data.step)) return unexpectedResult(machine, callId, data)
   const looked = takeCall(machine.calls, callId)
-  if (!looked.found) {
-    machine.deps.logger.warn('orphan tool/result', { callId })
-    return
-  }
-  if (looked.record === null) return // 问卷哨兵：静默
+  if (!looked.found) return unexpectedResult(machine, callId, data)
   const record = looked.record
+  if (record === null) return // 问卷哨兵：静默（防御，正常已在上面返回）
   const result = makeToolResult(data)
   const emitResult = () => {
-    emit(machine, makeResult(nextId(machine), record, result, latestSnapshot(machine)))
+    emit(machine, makeResult(nextId(machine), record, result, latestSnapshot(machine), callId))
   }
   const block = machine.openBlocks.find(candidate => candidate.id === record.ownerId)
   if (block === undefined) {
@@ -570,6 +680,12 @@ function onToolResult(machine: MachineState, event: SessionEventEnvelope) {
   const toolBlock = block as ToolBlock
   if (now < toolBlock.deadline) {
     toolBlock.result = result
+    // 保序规则的唯一例外（output-flow §1）：B 因 tool/result 关闭时，可能还有更早创建、
+    // 仍开放的 B——先把它们按创建顺序关闭入 FIFO，再关闭自己。A 关闭时不会有其它开放的
+    // A/B，B 关闭时不会有开放的 A，所以只有这一处需要处理。
+    // 当前 DSH 走不到这里：结果按模型调用顺序提交、后建的 B 窗口更晚到期，更早的 B 总是
+    // 先关闭；保留为宿主行为变化时的兜底，正常流程下是空操作。
+    drainOpenBlocks(machine, machine.openBlocks.indexOf(toolBlock))
     emitClose(machine, toolBlock)
     return
   }
@@ -578,6 +694,9 @@ function onToolResult(machine: MachineState, event: SessionEventEnvelope) {
 }
 
 function onStepStart(machine: MachineState, event: SessionEventEnvelope) {
+  // 宿主边界收窄：step/start 载荷。
+  const data = event.data as StepEventData
+  machine.progress = { turn: data.turn, step: data.step, ended: false }
   warnIfOpenB(machine)
   drainOpenBlocks(machine)
   if (zeroEffectiveSec(machine.zero, machine.configuredSec) === 0) flush(machine, 'running')
@@ -585,8 +704,31 @@ function onStepStart(machine: MachineState, event: SessionEventEnvelope) {
   beginStep(machine, event.time ?? machine.deps.clock.now())
 }
 
+function onStepEnd(machine: MachineState, event: SessionEventEnvelope) {
+  // 宿主边界收窄：step/end 载荷。
+  const data = event.data as StepEventData
+  if (data.turn === machine.progress.turn && data.step === machine.progress.step) machine.progress.ended = true
+  closeUnfinishedTools(machine)
+}
+
+/**
+ * step/end 时仍开放的 B 始终没有结果（output-flow §2.2 异常）：关闭成完整块，
+ * 内容由 renderer 输出为固定的未结束工具调用提示；窗口 timer 在 closeBlock 内清除。
+ */
+function closeUnfinishedTools(machine: MachineState): void {
+  for (const block of [...machine.openBlocks]) {
+    if (block.kind !== 'tool') continue
+    machine.deps.logger.warn('tool block still open at step/end: no result', { id: block.id, name: block.name })
+    block.unfinished = true
+    emitClose(machine, block)
+  }
+}
+
 function onTurnStart(machine: MachineState, event: SessionEventEnvelope) {
+  // 宿主边界收窄：turn/start 载荷。
+  machine.progress = { turn: (event.data as TurnStartData).turn, step: 0, ended: false }
   setCompaction(machine.zero, false) // 缺失 compaction/end 的兜底
+  machine.compactSummary = undefined
   noteTurn(machine.zero)
   warnIfOpenB(machine)
   drainOpenBlocks(machine)
@@ -596,11 +738,14 @@ function onTurnStart(machine: MachineState, event: SessionEventEnvelope) {
 function onTurnEnd(machine: MachineState, event: SessionEventEnvelope) {
   // 宿主边界收窄：turn/end 载荷。
   const data = event.data as TurnEndData
-  reportErrorOnce(machine, data.turn, data.reason)
-  if (data.reason?.kind === 'blocked' && hasPendingDelivery(machine)) {
-    enqueue(machine, BLOCKED_TEXT)
-  }
+  if (data.turn === machine.progress.turn) machine.progress.ended = true
   failClaimed(machine)
+  const notice = turnEndNotice(data.reason)
+  if (notice !== null) {
+    machine.deps.logger.warn(`turn ${data.turn} ended: ${String(data.reason?.kind)}`)
+    // emit 内按保序规则先关闭开放的 A/B：提示排在本回合输出之后、idle 标记之前。
+    emit(machine, makeTurnEnd(nextId(machine), notice, latestSnapshot(machine)))
+  }
   if (machine.zero.user !== undefined) {
     machine.zero.user.hasVisible = false
     settleUser(machine)
@@ -609,7 +754,7 @@ function onTurnEnd(machine: MachineState, event: SessionEventEnvelope) {
     if (machine.zero.turn.targetAId === null) machine.zero.turn = undefined
     else machine.zero.turn.open = false
   }
-  clearCalls(machine.calls)
+  // calls 不在这里清：turn/end 之后才到的结果要靠它取工具名；idle/reset 统一清。
 }
 
 function onUserMessage(machine: MachineState, event: SessionEventEnvelope) {
@@ -633,23 +778,39 @@ function onRequestContext(machine: MachineState, event: SessionEventEnvelope) {
   machine.metrics.ctxWindow = (event.data as RequestContextData).contextWindow
 }
 
+// 压缩块 K（output-flow §2.6）：实时输出，不进入 FIFO、不带 footer。“压缩打开”即 zero.compaction：
+// start 置位并输出 K_start；summary 或 end 先到者清位。
+// K_end 等 compaction/end 才输出：summary 只是为替换“记价”，上下文占用要等紧随其后的
+// checkpoint user/message 完成替换才反映压缩后的值（research dsh-compaction-events §2.2）。
+// compaction/start 先 restart（统一 0 行为：先发旧 FIFO），K_start 排在旧聚合之后。
+
 function onCompactionStart(machine: MachineState, event: SessionEventEnvelope) {
+  machine.compactSummary = undefined // 上一轮 summary 没等到 end（异常）：丢弃
   setCompaction(machine.zero, true)
-  restart(machine) // 先发旧 FIFO，避免 K_start 混入旧聚合
-  emit(machine, makeCompactStart(nextId(machine), latestSnapshot(machine)))
+  restart(machine)
+  renderRealtime(machine, makeCompactStart(currentCtx(machine)))
 }
 
 function onCompactionSummary(machine: MachineState, event: SessionEventEnvelope) {
-  if (machine.zero.compaction !== true) return
+  if (machine.zero.compaction !== true) return // 压缩未打开：迟到的 summary
   // 宿主边界收窄：compaction/summary 载荷。
   const data = event.data as CompactionSummaryData
-  emit(machine, makeCompactSummary(nextId(machine), data.summary, latestSnapshot(machine)))
+  machine.compactSummary = data.summary
+  setCompaction(machine.zero, false)
+  restart(machine)
 }
 
 function onCompactionEnd(machine: MachineState, event: SessionEventEnvelope) {
-  if (machine.zero.compaction !== true) return
+  if (machine.compactSummary !== undefined) {
+    const summary = machine.compactSummary
+    machine.compactSummary = undefined
+    renderRealtime(machine, makeCompactEnd(summary, currentCtx(machine)))
+    return
+  }
+  if (machine.zero.compaction !== true) return // 压缩未打开：迟到的 end
   setCompaction(machine.zero, false)
   restart(machine)
+  renderRealtime(machine, makeCompactAbort())
 }
 
 // ---------------------------------------------------------------- 事件消费（M3）
@@ -684,12 +845,6 @@ function handleHostEvent(machine: MachineState, event: HostEvent) {
       if (view.agent !== machine.mainAgent) return undefined
       return onDiscarded(machine, view.message)
     }
-    case 'agent/error': {
-      const [payload] = event.args
-      const view = payload as AgentErrorPayload
-      if (view.agent !== machine.mainAgent) return undefined
-      return reportErrorOnce(machine, view.turn, { kind: 'error' })
-    }
     case 'agent/disposed': {
       const [payload] = event.args
       const view = payload as { agent: unknown }
@@ -715,7 +870,8 @@ function handleTick(machine: MachineState, event: TickEvent) {
       return emitClose(machine, block)
     }
     case 'flush':
-      return flush(machine)
+      // interval 定时器到点：只发 FIFO 里已有的块，不关闭仍在工具窗口里的 A/B。
+      return flushFifo(machine)
     default:
       return undefined
   }
@@ -750,11 +906,15 @@ function onStatus(machine: MachineState, next: string, wake: string | null = nul
 
   // running -> idle
   machine.status = 'idle'
+  machine.progress.ended = true
+  clearSteerEntries(machine)
+  failClaimed(machine)
+  // 在清 runAnchor 之前撤回还没被领取的消息：被撤回的锚点按 WARN 处理（status-flow §3.3）。
+  withdrawUnclaimed(machine)
   machine.runAnchor = null
   machine.directWake = null
   machine.zero = zeroClearAll()
-  clearSteerEntries(machine)
-  failClaimed(machine)
+  machine.compactSummary = undefined
   const hadB = machine.openBlocks.some(block => block.kind === 'tool')
   if (hadB) machine.deps.logger.warn('tool block still open at idle')
   drainOpenBlocks(machine)
@@ -780,20 +940,7 @@ function onClaimed(machine: MachineState, message: { id: string }) {
 }
 
 function onDiscarded(machine: MachineState, message: { id: string }) {
-  if (!discard(machine.delivery, message.id)) return
-  settleUser(machine)
-  if (machine.delivery.lossBatch !== null) noteBatchLoss(machine.delivery)
-  else enqueue(machine, DISCARD_TEXT)
-}
-
-function reportErrorOnce(machine: MachineState, turn: number, reason: { kind?: string; error?: { message?: unknown } } | undefined) {
-  if (reason === undefined || reason === null || reason.kind !== 'error') return
-  if (turn > machine.lastErrorTurn) {
-    const detail = typeof reason.error?.message === 'string' ? reason.error.message.trim() : ''
-    machine.deps.logger.warn(`turn ${turn} failed${detail ? `: ${detail}` : ''}`)
-    enqueue(machine, ERROR_TEXT)
-    machine.lastErrorTurn = turn
-  }
+  reportDiscard(machine, message.id)
 }
 
 // ---------------------------------------------------------------- metrics
@@ -833,7 +980,7 @@ function currentCtx(machine: MachineState): FooterCtx {
   const read = <T>(fn: () => T): T | undefined => {
     try { return fn() } catch { return undefined }
   }
-  const view = read(() => ctx.sessionProjections.snapshot(mainAgent.session, ['contextPressure'])?.values?.contextPressure)
+  const view = read(() => ctx.sessionProjections.getProjections(mainAgent.session, ['contextPressure'])?.values?.contextPressure)
   const fallback = read(() => ctx.tokenMeter.contextPressure(mainAgent.session))
   const lastUsage = machine.metrics.lastUsage
   let used = view?.projectedTokens ?? view?.pressureTokens ?? fallback?.pressureTokens
@@ -851,11 +998,16 @@ function currentCtx(machine: MachineState): FooterCtx {
 
 // ---------------------------------------------------------------- fifo / flush
 
+/**
+ * 有块入 FIFO 后的处理。生效 0 时只发 FIFO 里已有的块（flushFifo）：这里不关闭
+ * A/B——A/B 自己关闭后也会走到这里，一刀切会连带关掉并行的 B；其它块入 FIFO 前
+ * 已在 emit 里关闭过开放的 A/B。
+ */
 function pump(machine: MachineState) {
   const sec = zeroEffectiveSec(machine.zero, machine.configuredSec)
   if (sec === 0) {
     cancelTimer(machine)
-    if (!fifoEmpty(machine.fifo)) flush(machine)
+    if (!fifoEmpty(machine.fifo)) flushFifo(machine)
     return
   }
   if (!fifoEmpty(machine.fifo)) {
@@ -864,12 +1016,28 @@ function pump(machine: MachineState) {
   }
 }
 
+/** 原因/配置变化后的处理：生效 0 做完整 flush（含开放的 A/B）；否则只维护定时器。 */
 function restart(machine: MachineState) {
   cancelTimer(machine)
-  pump(machine)
+  const sec = zeroEffectiveSec(machine.zero, machine.configuredSec)
+  if (sec === 0) {
+    flush(machine)
+    return
+  }
+  if (!fifoEmpty(machine.fifo)) ensureTimer(machine, sec)
 }
 
+/**
+ * 完整 flush（output-flow 保序规则）：先关闭仍开放的 A/B 入 FIFO，再把 FIFO 合成一个
+ * 气泡发出。除 interval 定时器到点外的 flush 都走这里。
+ */
 function flush(machine: MachineState, footerStatus: 'running' | 'idle' = machine.status): boolean {
+  drainOpenBlocks(machine)
+  return flushFifo(machine, footerStatus)
+}
+
+/** 只发送 FIFO 里已有的块，不关闭仍在工具窗口里的 A/B。 */
+function flushFifo(machine: MachineState, footerStatus: 'running' | 'idle' = machine.status): boolean {
   cancelTimer(machine)
   if (fifoEmpty(machine.fifo)) return false
   const batch = spliceAll(machine.fifo)
@@ -922,21 +1090,8 @@ function inputDeliveryFailed(machine: MachineState, id: string, reason: string) 
   if (entry === undefined) return
   machine.delivery.entries.delete(id)
   if (machine.directWake === id) machine.directWake = null
-  enqueue(machine, entry.steer ? steerFail(reason) : LOST_TEXT)
+  enqueue(machine, entry.steer ? steerFail(reason) : DISCARD_TEXT)
   settleUser(machine)
-}
-
-function beginInputLossBatch(machine: MachineState) {
-  if (machine.delivery.lossBatch !== null) {
-    machine.deps.logger.warn('input loss batch already active')
-    return
-  }
-  beginBatch(machine.delivery)
-}
-
-function endInputLossBatch(machine: MachineState) {
-  const lost = endBatch(machine.delivery)
-  if (lost === true) enqueue(machine, DISCARD_TEXT)
 }
 
 function onInteractionStart(machine: MachineState): InteractionToken {
@@ -982,13 +1137,13 @@ function resetOutputState(machine: MachineState) {
   machine.fifo.items.length = 0
   cancelTimer(machine)
   machine.zero = zeroClearAll()
+  machine.compactSummary = undefined
   failAll(machine)
-  machine.delivery.lossBatch = null
+  machine.progress = { turn: null, step: 0, ended: false }
   clearCalls(machine.calls)
   clearMetrics(machine)
   machine.mainAgent = null
   machine.status = 'idle'
-  machine.lastErrorTurn = -1
   // configuredSec / chain / closed 保留
 }
 
@@ -1017,7 +1172,6 @@ function inspect(machine: MachineState) {
     delivery: {
       size: ledgerSize(machine.delivery),
       pending: hasPending(machine.delivery),
-      batch: machine.delivery.lossBatch,
       ids: [...machine.delivery.entries.keys()],
     },
     zero: {
@@ -1044,6 +1198,7 @@ function inspect(machine: MachineState) {
       firstStreamRecordAt: machine.metrics.firstStreamRecordAt,
     },
     calls: machine.calls.size,
-    lastErrorTurn: machine.lastErrorTurn,
+    progress: { ...machine.progress },
+    compactSummary: machine.compactSummary !== undefined,
   }
 }

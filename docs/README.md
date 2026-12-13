@@ -47,6 +47,7 @@ docs/
    ├─ dsh-tui-thinking.md
    ├─ dsh-tui-tools.md
    ├─ dsh-metrics-status.md
+   ├─ dsh-tui-presets.md
    └─ evidence-index.md
 ```
 
@@ -66,8 +67,8 @@ docs/
 - 一次用户气泡 = 一次 input 回调 = 一次 dsh-tui 输入框 Enter 提交。
 - 一次 `/esc` = 按一次 Esc 键：审批/问卷 > 中断 turn > 取消 idle 手动压缩 > 无动作，分层处理。
 - 用户可见行为默认照 dsh-tui；无法映射到 IM 的行为先记录到需求定义记录，不自行发明。
-- 完整块进入 FIFO 不带指标 footer；footer 只在 flush 时生成一次；异步 N 与压缩开始/摘要块都是普通 FIFO 完整块；压缩零间隔从 `compaction/start` 到 `compaction/end`。
-- 状态判定以未结算计数为准（单个 agent、无切换场景；`/resume` 等切换后不保证，以 `/status` 或新 run 输出为准）：每条普通用户消息、每个自动唤醒标记各开一个待结算项；idle 标记或消息首个终态（成功/未送入/已丢弃/未送达、投递前 skill/命令失败）结算；批量丢弃/未送达的单条提示关闭该批全部未结算消息（锚点格除外）；还有待结算项 ⇒ running。running→idle 用 idle 标记；用户唤醒不发起始气泡，非用户唤醒发即时 `[状态变更] 模型自动唤醒`。N 白名单只是内容策略，不是唤醒来源的完整清单。
+- 完整块进入 FIFO 不带指标 footer；footer 只在 flush 时生成一次；异步 N 与回合结束提示是普通 FIFO 完整块；压缩块 K 与非预期工具事件提示走实时旁路（无 footer）；压缩零间隔从 `compaction/start` 到 `compaction/summary` 或 `compaction/end` 先到者。
+- 状态判定以未结算计数为准（单个 agent、无切换场景；`/resume` 等切换后不保证，以 `/status` 或新 run 输出为准）：每条普通用户消息、每个自动唤醒标记各开一个待结算项；idle 标记或消息首个终态（成功/未送入/`[INFO] 消息已丢弃。`、投递前 skill/命令失败）结算；每条 `[INFO]` 关闭它对应那条消息的格；`[WARNING] 消息可能未送达。` 不扣，出现后计数不保证；还有待结算项 ⇒ running。running→idle 用 idle 标记；用户唤醒不发起始气泡，非用户唤醒发即时 `[状态变更] 模型自动唤醒`。N 白名单只是内容策略，不是唤醒来源的完整清单。
 
 ## 输出文档
 

@@ -22,7 +22,7 @@ const HELP = [
   '/show-tools <正则> <行数> — 工具调用过滤/命令行行数',
   '/show-tools-result <正则> <行数> — 工具结果过滤/行数',
   '/show-thinking [on/off] [行数] — 思考显示/行数',
-  '/show-compact [on/off] — 压缩摘要块显示',
+  '/show-compact-summary <行数> — 压缩摘要行数',
   '/show-subagent-result [on/off] — 子 agent 结论显示',
 ].join('\n')
 
@@ -138,10 +138,10 @@ test('/show-* display and success texts are exact', async () => {
   await host.controller.handleInput('/show-thinking off 0')
   assert.equal(host.sends().at(-1), '思考：off，最多 0 行。')
 
-  await host.controller.handleInput('/show-compact')
-  assert.equal(host.sends().at(-1), '压缩摘要：off')
-  await host.controller.handleInput('/show-compact on')
-  assert.equal(host.sends().at(-1), '压缩摘要：on')
+  await host.controller.handleInput('/show-compact-summary')
+  assert.equal(host.sends().at(-1), '压缩摘要：最多 3 行。')
+  await host.controller.handleInput('/show-compact-summary -1')
+  assert.equal(host.sends().at(-1), '压缩摘要：最多 -1 行。')
 
   await host.controller.handleInput('/show-subagent-result')
   assert.equal(host.sends().at(-1), '子 agent 结论：on')
@@ -183,8 +183,9 @@ test('/goal, /compact and /esc fixed texts', async () => {
 
   host.state.active = host.agent
   host.setRunning(true)
+  const before = host.sends().length
   await host.controller.handleInput('/esc')
-  assert.equal(host.sends().at(-1), '[已中断] 当前回合已停止。')
+  assert.equal(host.sends().length, before) // 中断 turn 不单独回执
 })
 
 test('/goal without session creates one, forwards raw args, and never opens a user ledger entry', async () => {

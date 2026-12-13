@@ -4,7 +4,7 @@
 > 模块实现设计 [m1-event-queue](./m1-event-queue.md)（下称「M1」）、
 > [m3-machine-events](./m3-machine-events.md)（下称「M3」）。
 > Wave 2 / M4 范围：input 串行 tail 删除、交互事件化（Sent 通路）、
-> 批量丢弃 BeginLoss/EndLoss 标记、命令/compact await 审计、唤醒归因配合。
+> 批量丢弃 BeginLoss/EndLoss 标记（2026-12-12 已移除，见 §4）、命令/compact await 审计、唤醒归因配合。
 > 本文是实现级文档：接口、删除清单、接缝、测试。行为语义以 requirements 为准。
 
 ## 1. 模块清单
@@ -12,11 +12,11 @@
 | 文件 | 改动 |
 | --- | --- |
 | `src/input/index.mjs` | 删 `tail` 串行链与「单条异常隔离」模板；`handleInput` 改 async 直通 |
-| `src/input/esc.mjs` | `/esc` 丢弃括号：直调 begin/end → 入队 BeginLoss/EndLoss marker |
+| `src/input/esc.mjs` | `/esc` 丢弃括号：直调 begin/end → 入队 BeginLoss/EndLoss marker（2026-12-12 已移除：不再发确认气泡、不再入队 marker，丢失提示逐条） |
 | `src/input/commands.mjs` | deps 增 `pushEvent`（esc 转发）；await 审计结论：无违规 |
 | `src/interactions/index.mjs` | `sendBubble` 的「await sendRealtime → 重查 active」改为「投递取 seq → 台账 → `onSent` 消费」 |
-| `src/session/controller.mjs` | `switchSyncSegment`/`release` 的 batch 直调 → marker 入队 |
-| `src/lifecycle.mjs` | dispatchEvent：`sent` 接 interactions 消费、`marker` 分发到 machine；`assertRuntimePieces` interactions 增 `onSent`；input/session 装配注入 `pushEvent` |
+| `src/session/controller.mjs` | `switchSyncSegment`/`release` 的 batch 直调 → marker 入队（2026-12-12 已移除：reset 的 `failAll()` 逐条发提示） |
+| `src/lifecycle.mjs` | dispatchEvent：`sent` 接 interactions 消费、`marker` 分发到 machine（2026-12-12 起只剩 `PromoteInteraction`，分发到 interactions.pump）；`assertRuntimePieces` interactions 增 `onSent`；input/session 装配注入 `pushEvent` |
 | `src/index.mjs` | 不变（lifecycle 闭包注入，无新模块） |
 | `tests/helpers/machine-event-pump.mjs`（共享，M3 建立） | marker case + interactions.onSent 消费（两处分发表注释锚定） |
 | `tests/helpers/acceptance-host.mjs`（共享，M3 建立） | input/session 构造点注入 pushEvent；pump 绑 interactions |
@@ -42,7 +42,7 @@ async function handleInput(text) {
 - **异常隔离上移**：旧模板的 `catch → warn + reply(ERROR_COMMAND)` 删除；
   dispatch 抛错由 loop catch（warn + notifyError → send actor 直送一条
   ERROR_TEXT）。文案从 `ERROR_COMMAND`（命令执行失败）变为 `ERROR_TEXT`
-  （当前回合失败）——单条输入处理失败的用户可见提示文案变化，语义等价
+  （dsh-imi内部异常）——单条输入处理失败的用户可见提示文案变化，语义等价
   （一条通用错误气泡），记 findings 候选供 lead 裁决。
 - `handleOne` 里的交互失败 catch（`interaction failed` → reply ERROR_COMMAND）
   **保留**：它不是「重查 active」模式，是交互分流层的普通 try/catch
@@ -139,9 +139,8 @@ function onSent(seq, ok) {
 dispatchEvent 两处以注释锚定）：
 
 ```js
-if (event.type === 'marker') {
-  if (event.marker === 'BeginLoss') return machine.beginInputLossBatch()
-  if (event.marker === 'EndLoss') return machine.endInputLossBatch()
+if (event.type === 'marker') {                        // 2026-12-12 起：BeginLoss/EndLoss 已移除
+  if (event.marker === 'PromoteInteraction') return interactions?.pump()
   return undefined
 }
 if (event.type === 'sent') {
@@ -181,6 +180,10 @@ fake machine 的 `sendRealtime` 不再是异步链——改为记录 sendPlan，
 
 ## 4. 批量丢弃括号 marker（范围 3）
 
+> 〔2026-12-12 起已移除：丢失提示改为每条被丢弃的消息各发一条，
+> `BeginLoss`/`EndLoss` marker、machine 的 `beginInputLossBatch`/`endInputLossBatch`
+> 以及 input/session controller 的 `pushEvent` 依赖一并删除。本节保留为 M4 当时的实现记录。〕
+
 marker 事件（M1 §2 形状）：`{ type: 'marker', marker: 'BeginLoss' | 'EndLoss' }`。
 
 **生产者**（三个调用点，全部从直调 machine.begin/endInputLossBatch 改为
@@ -205,7 +208,7 @@ case 'marker':
 - 生产纪律（flow §7）：调用宿主 API（cancel/dispose）**前后**入队 marker；
   括号内宿主同步 emit 的 discarded 事件（`agent/inbox/discarded` host 事件）
   在队列里位于 Begin/End 之间——由 machine 的 lossBatch 状态合并，EndLoss
-  处理时发一条 DISCARD_TEXT。**宿主假设 #2 依然成立**（同步 emit），marker
+  处理时发一条丢失提示（批内含唤醒锚点为 WARN_TEXT，否则 DISCARD_TEXT）。**宿主假设 #2 依然成立**（同步 emit），marker
   只是保证「括号内有没有 await 都不再重要」的队列化包装。
 - **切换同步段纪律保持**：`resetOutputState`（直接同步调用，非事件）先于
   任何 await——这是 session 切换的 reset-first 纪律，不由 marker 承载
@@ -288,8 +291,8 @@ session = createSessionController({ ctx, config: core, output: machine, presets,
    - 答案先入队 → 答案生效（settle allowed），随后的 sent(false) 忽略；
    - sent(false) 先入队 → fail-closed（cancelled/ASK_CANCELLED），随后答案
      走普通输入分流（`isActive()` false）。
-2. **`/esc` 确认气泡先于 DISCARD_TEXT**（input-esc 适配 + 既有验收）：
-   确认气泡投 send actor 在 marker Begin 之前，DISCARD_TEXT 在 EndLoss
+2. **`/esc` 确认气泡先于丢失提示**（input-esc 适配 + 既有验收）〔2026-12-12 起作废：`/esc` 不再发确认气泡、不再有 marker 括号；丢失提示逐条，见 §4〕：
+   确认气泡投 send actor 在 marker Begin 之前，丢失提示在 EndLoss
    消费时发出——pump 内同步顺序断言。
 3. **`/output-interval` 回复在 flush 后**（既有验收）：
    `await session.setOutputInterval`（宿主调用）后 reply 投递——flush
@@ -304,7 +307,7 @@ session = createSessionController({ ctx, config: core, output: machine, presets,
   通路、台账、答案/sent 先后、seq=0 同步失败、reset 晚到、幂等、事件序）。
 - `tests/input-tail.test.mjs`（4 例，真实 queue+loop+input）：tail 删除后的
   FIFO/异常隔离上移/切换期间输入排队/close 丢弃。
-- 验收新增：`/esc` 多条排队 steer 合并一条 DISCARD 且确认在前
+- 验收新增：`/esc` 多条排队 steer 合并一条 DISCARD 且确认在前（2026-12-12 起改为逐条 DISCARD、无确认气泡）
   （input-esc）；`/output-interval` 切 0 时命令 dispatch 栈内 flush 先于回复
   （input-commands）。lifecycle 的 marker/sent 分发序并入
   foundation-lifecycle 既有用例。
@@ -324,7 +327,7 @@ session = createSessionController({ ctx, config: core, output: machine, presets,
 | --- | --- |
 | `src/input/index.mjs` `tail` promise 链 + 单条异常隔离模板 | **删**（loop 逐事件 catch 承接） |
 | `src/interactions/index.mjs` `sendBubble` await + active 重查 + `gen`/`epoch` | **删**（Sent 事件 + 台账承接） |
-| `src/input/esc.mjs`、`src/session/controller.mjs` 直调 begin/endInputLossBatch | **改**为 marker 入队 |
+| `src/input/esc.mjs`、`src/session/controller.mjs` 直调 begin/endInputLossBatch | **改**为 marker 入队（2026-12-12 起连 marker 一起移除，改为逐条丢失提示） |
 | `interactions-helpers.mjs` 的 `trackHostPromise`/`sendLog.hostPending` 等 await 时代断言 | **改写**为事件序断言 |
 | `esc.mjs`/`commands.mjs` 的 `output` 依赖、input 工厂的 `begin/endInputLossBatch` 必需校验 | **删**（marker 化后 input 层不再触碰 loss batch，审核清理） |
 

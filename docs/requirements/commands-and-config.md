@@ -24,7 +24,7 @@
 /show-tools <正则> <参数行数>
 /show-tools-result <正则> <结果行数>
 /show-thinking [on/off] [行数]
-/show-compact [on/off]
+/show-compact-summary <行数>
 /show-subagent-result [on/off]
 /set-window-here
 ```
@@ -62,7 +62,7 @@
 | `/compact` | **拒绝** | 运行中不压缩 |
 | `/output-interval` | 允许 | 实时命令；切换模式可能立即发送 |
 | `/show-*` | 允许 | 影响之后渲染的内容 |
-| `/show-compact` | 允许 | 控制压缩摘要块 K_summary 是否显示；窗口级 |
+| `/show-compact-summary` | 允许 | 控制压缩结束气泡 `K_end` 保留的摘要行数；窗口级 |
 | `/show-subagent-result` | 允许 | 控制子 agent 结论通知；窗口级 |
 | `/set-window-here` | 允许 | backend 命令，不进 core；固定/切换输出窗口，模态期间同样有效 |
 | 未注册 `/xxx` | 先找核心命令/skill；都未命中按普通消息 | 不报“未知命令” |
@@ -100,7 +100,7 @@
 /show-tools <正则> <行数> — 工具调用过滤/命令行行数
 /show-tools-result <正则> <行数> — 工具结果过滤/行数
 /show-thinking [on/off] [行数] — 思考显示/行数
-/show-compact [on/off] — 压缩摘要块显示
+/show-compact-summary <行数> — 压缩摘要行数
 /show-subagent-result [on/off] — 子 agent 结论显示
 ```
 
@@ -252,7 +252,7 @@ ctx: 13k/64k (20%)
 
 ### `/output-interval <秒>`
 
-- 参数必须是非负数字且不超过 86400 秒（24H）；否则回 `用法：/output-interval <秒>`。
+- 参数是非负数，可以带小数（如 `0.5`），不超过 86400 秒（24H）；其它写法回 `用法：/output-interval <秒>`。
 - 成功回 `输出间隔：<秒>s`。
 - `0` 立即发送；`>0` 按间隔合并。
 - 即使秒数与当前值相同，也按本次设置重新处理 FIFO；FIFO 非空且生效 >0 时重新计时。
@@ -279,18 +279,18 @@ ctx: 13k/64k (20%)
   没有整数或正则非法时回对应命令的用法（如 `用法：/show-tools <正则> <行数>`），
   保持旧设置。
 - 只影响之后渲染的内容，不重写已发送气泡；设置持久化到 `~/.dsh-imi/window.json`，启动时恢复。
-- 问卷提示和 `ask_user_question` 的调用/结果不使用 `/show-tools`/`/show-tools-result`；问卷走专用格式和指导气泡，见 [工具与渲染](tools-and-rendering.md) §11。
+- 问卷提示和 `ask_user_question` 的调用/结果不使用 `/show-tools`/`/show-tools-result`；问卷走专用格式和指导气泡，见 [工具与渲染](tools-and-rendering.md) §12。
 - 详见 [工具与渲染](tools-and-rendering.md)。
 
-### `/show-compact [on/off]`
+### `/show-compact-summary <行数>`
 
-- 控制是否显示压缩摘要块 K_summary；默认 `off`；压缩开始块 K_start 总是显示。
-- 无参数：回当前值，例如 `压缩摘要：off`。
-- `on`/`off` 成功回 `压缩摘要：on` / `压缩摘要：off`。
-- `on`：之后每次压缩渲染 K_summary；`off`：不渲染。K_start 不受影响。
-- 压缩块的 FIFO/footer/临时零间隔见 [完整块与输出顺序](output-flow.md) 3.2.2.5。
-- 参数不是 `on`/`off` 时回 `用法：/show-compact <on|off>`，保持旧设置。
-- 不改变 `/compact` 本身的 `上下文已压缩。` 回执。
+- 控制压缩结束气泡 `K_end` 保留的摘要行数；默认 `3`。`K_start`、`K_abort` 不受影响。
+- 无参数：回当前值，例如 `压缩摘要：最多 3 行。`。
+- 成功回 `压缩摘要：最多 <行数> 行。`。
+- 行数必须是整数且 `>= -1`：`-1` 不限制；`0` 只显示头部（`[压缩] 压缩已结束，当前ctx …`，不带“摘要：”）；`n` 保留前 `n` 行，超出时追加一行 `...`。不应用宽度截断。
+- 压缩块是实时输出（不进入 FIFO、不带 footer）；触发时机与临时零间隔见 [完整块与输出顺序](output-flow.md) 2.6/3.2.2.5。
+- 参数不是合法行数时回 `用法：/show-compact-summary <行数>`，保持旧设置。
+- 不改变 `/compact` 本身的回执。
 - 只影响当前窗口；设置持久化到 `~/.dsh-imi/window.json`，启动时恢复。
 
 ### `/show-subagent-result [on/off]`
@@ -378,7 +378,7 @@ dsh plugin --profile <profile-name> add <dsh-imi源码目录>
 - 未知键忽略；不打印警告。旧键 `toolArgMaxChars` 已删除，不再保留 alias；它作为未知键被忽略，宽度回退到 `argsLineWidth` 默认值。
 - 数值越界/类型错误时插件加载失败，错误信息带键名。
 - 三个宽度只限制单行长度，不改变行数；行数仍由 `/show-tools` 的 `maxArgLines`、`/show-tools-result` 的 `maxResultLines` 控制。
-- `textResultsLineWidth` 只覆盖 A/E 的思考与正文；N 异步通知、K 压缩摘要不截断。
+- `textResultsLineWidth` 只覆盖 A/E 的思考与正文；N 异步通知不截断；K 压缩摘要只按 `/show-compact-summary` 的行数截断，不应用宽度。
 - backend 只读自己关心的键；core 忽略不认识的键。
 - `/output-interval`、`/show-*` 属于窗口属性：修改后立即写入 `~/.dsh-imi/window.json`，启动时恢复；`/new`、`/resume` 不重新读取。
 - 共享偏好持久化 model/effort/permission/preset；窗口属性持久化 output-interval/show-*；cwd 不持久化。
@@ -391,7 +391,7 @@ dsh plugin --profile <profile-name> add <dsh-imi源码目录>
 ~/.dsh-imi/permission.json   { permissionPreset }
 ~/.dsh-imi/agent-preset.json { preset }
 ~/.dsh-imi/window.json       { outputIntervalSec, showTools, showToolsResult,
-                               showThinking, showCompact, showSubagentResult }
+                               showThinking, showCompactSummary: { maxLines }, showSubagentResult }
 ```
 
 - model/effort/permission/preset 用户级共享，只共享“下一次新会话的默认值”，不覆盖另一个进程的活动会话。

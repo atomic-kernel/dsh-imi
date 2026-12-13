@@ -16,7 +16,6 @@ import {
   type SessionResult,
 } from './results.js'
 import { precheckResumable, type PersistenceLike } from './precheck.js'
-import type { CoreEvent } from '../events/queue.js'
 import type { Agent, AgentHandle, HostContext, Logger, ModelSelection } from '../host.js'
 import type { Core } from '../output/machine.js'
 import type { RenderPrefs } from '../output/render.js'
@@ -100,7 +99,7 @@ export interface SessionController {
   setShowTools(pattern: RegExp, maxArgLines: number): Promise<void>
   setShowToolsResult(pattern: RegExp, maxResultLines: number): Promise<void>
   setShowThinking(enabled: boolean, maxLines: number): Promise<void>
-  setShowCompact(on: unknown): Promise<void>
+  setShowCompactSummary(maxLines: number): Promise<void>
   setShowSubagentResult(on: unknown): Promise<void>
   release(): Promise<void>
 }
@@ -110,8 +109,6 @@ export interface SessionController {
  *   agentDefaultModel/workingDirectory/logger 的宿主 ctx。
  * @param [deps.config] - 核心配置（provider/model/... 展示与默认路由）
  * @param deps.output - 冻结 output machine 接口 {resetOutputState,attachMainAgent}
- *   （丢弃括号走 pushEvent marker，M4）
- * @param deps.pushEvent - 事件队列入队（marker 生产者，M4）
  * @param [deps.presets] - preset controller（optional；无名册时省略）
  * @param [deps.dirs] - 测试注入（prefsDir/mruFile/startCwd/home）
  * @param [deps.now] - MRU 时间注入（测试）
@@ -121,7 +118,6 @@ export function createSessionController(
     ctx,
     config = {},
     output,
-    pushEvent,
     presets = null,
     dirs = {},
     now,
@@ -140,7 +136,6 @@ export function createSessionController(
       markdown?: boolean
     }
     output: Pick<Core, 'resetOutputState' | 'attachMainAgent' | 'setOutputInterval'>
-    pushEvent: (event: CoreEvent) => void
     presets?: PresetControllerLike | null
     dirs?: SessionControllerDirs
     now?: () => number
@@ -148,7 +143,6 @@ export function createSessionController(
 ): SessionController {
   if (!ctx || typeof ctx !== 'object') throw new Error('createSessionController: missing ctx')
   if (!output || typeof output !== 'object') throw new Error('createSessionController: missing output')
-  if (typeof pushEvent !== 'function') throw new Error('createSessionController: missing pushEvent')
 
   const logger: Partial<Logger> = ctx.logger ?? {}
   const warn = (message: string) => safe(() => logger.warn?.(message), undefined)
@@ -385,17 +379,14 @@ export function createSessionController(
   }
 
   function switchSyncSegment(agent: Agent): void {
-    // lead reset-first：reset → Begin marker → 同步 cancel → End marker；本函数内不得出现 await。
-    // 丢弃括号走 marker 事件（flow §7）：宿主同步 emit 的 discarded 按入队序
-    // 落在括号内，消费端合并为一条 DISCARD_TEXT。
+    // lead reset-first：reset → 同步 cancel；本函数内不得出现 await。
+    // reset 已清空台账并为每条未结算消息发出丢失提示，并解除 main agent；
+    // cancel 同步 emit 的 discarded 因 agent 已不匹配而被忽略。
     output.resetOutputState()
-    pushEvent({ type: 'marker', marker: 'BeginLoss' })
     try {
       agent.cancel({ kind: 'user' })
     } catch (error_) {
       warn(`dsh-imi: cancel old session failed: ${reasonOf(error_)}`)
-    } finally {
-      pushEvent({ type: 'marker', marker: 'EndLoss' })
     }
   }
 
@@ -641,15 +632,10 @@ export function createSessionController(
     if (state.active === null) return
     const active = state.active
     state.active = null
-    // 丢弃括号走 marker 事件；queue 已 close 时 marker 为 no-op（与旧「output
-    // 可能已 close」的容错语义等价）。
-    pushEvent({ type: 'marker', marker: 'BeginLoss' })
     try {
       active.agent.cancel({ kind: 'user' })
     } catch (error_) {
       warn(`dsh-imi: cancel on release failed: ${reasonOf(error_)}`)
-    } finally {
-      pushEvent({ type: 'marker', marker: 'EndLoss' })
     }
     try {
       await active.handle.dispose()
@@ -691,8 +677,8 @@ export function createSessionController(
       display.setShowThinking(enabled, maxLines)
       await persistWindow()
     },
-    async setShowCompact(on: unknown) {
-      display.setShowCompact(on)
+    async setShowCompactSummary(maxLines: number) {
+      display.setShowCompactSummary(maxLines)
       await persistWindow()
     },
     async setShowSubagentResult(on: unknown) {

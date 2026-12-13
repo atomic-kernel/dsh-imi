@@ -6,18 +6,28 @@
 // the affected requirement instead of at a local expectation buried in a test.
 
 export const FAIL_TEXT = '[发送失败] 消息未送达。'
-export const DISCARD_TEXT = '[消息] 已丢弃。'
-export const LOST_TEXT = '[消息] 未送达。'
-export const BLOCKED_TEXT = '[消息] 可能未送达。'
-export const ERROR_TEXT = '[错误] 当前回合失败。'
+export const DISCARD_TEXT = '[INFO] 消息已丢弃。'
+export const WARN_TEXT = '[WARNING] 消息可能未送达。'
+export const UNEXPECTED_CALL_TAG = '[WARNING：非预期工具调用]'
+export const UNEXPECTED_RESULT_TAG = '[WARNING：非预期工具结果]'
+export const UNFINISHED_CALL_TAG = '[WARNING：非预期未结束工具调用]'
+/** 只由 core 事件处理的未捕获异常产生（UB）；回合错误不产生它。 */
+export const ERROR_TEXT = '[ERROR] dsh-imi内部异常'
+// 回合结束提示（output-flow §3.3）：完整块，带 footer。
+export const TURN_ABORTED_TEXT = '[INFO: 回合已中断]'
+export const TURN_MAX_TOKENS_TEXT = '[WARNING: maxTokens超限，回合已中断]'
+export const TURN_UNKNOWN_TEXT = '[WARNING: 未知错误，回合已中断]'
+export const ATTEMPT_HEADER = '[WARNING: 非完整块] assistant/attempt'
 export const IDLE_TEXT = '[状态变更] idle'
 export const AUTO_WAKE_TEXT = '[状态变更] 模型自动唤醒'
 export const STEER_OK_TEXT = '[插话] 已进入当前回合'
 export const COMMAND_ERROR_TEXT = '[错误] 命令执行失败。'
-export const ESC_INTERRUPTED_TEXT = '[已中断] 当前回合已停止。'
 export const ESC_COMPACT_CANCELLED_TEXT = '[已取消] 压缩已停止。'
 export const COMPACT_DONE_TEXT = '上下文已压缩。'
-export const COMPACT_START_TEXT = '[压缩] 已开始压缩。'
+// K bubbles carry the live ctx value, so tests match them by prefix.
+export const COMPACT_START_PREFIX = '[压缩] 已开始压缩，当前ctx '
+export const COMPACT_END_PREFIX = '[压缩] 压缩已结束，当前ctx '
+export const COMPACT_ABORT_TEXT = '[压缩] 压缩已中止。'
 export const SECTION_SEPARATOR = '〰︎〰︎ .｡oO ( 🐳 ) 〰︎〰︎'
 
 export function steerFail(reason) {
@@ -70,7 +80,7 @@ export function helpText() {
     '/show-tools <正则> <行数> — 工具调用过滤/命令行行数',
     '/show-tools-result <正则> <行数> — 工具结果过滤/行数',
     '/show-thinking [on/off] [行数] — 思考显示/行数',
-    '/show-compact [on/off] — 压缩摘要块显示',
+    '/show-compact-summary <行数> — 压缩摘要行数',
     '/show-subagent-result [on/off] — 子 agent 结论显示',
   ].join('\n')
 }

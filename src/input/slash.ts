@@ -46,6 +46,16 @@ export function parseShowThinking(args: string): { enabled: boolean; maxLines: n
 }
 
 /**
+ * /show-compact-summary：<行数> 必填，整数且 >= -1（-1 不限制，0 只显示头部）。
+ */
+export function parseLineLimit(args: string): number | null {
+  if (!/^(-?\d+)$/.test(args)) return null
+  const maxLines = Number(args)
+  if (!Number.isInteger(maxLines) || maxLines < -1) return null
+  return maxLines
+}
+
+/**
  * /output-interval：普通十进制，0..86400 含端点。
  */
 export function parseOutputInterval(args: string): number | null {

@@ -1,6 +1,6 @@
-// A/B/C/E/N/K 统一构造、join、attemptTexts、finalize。构造/join 是纯函数；
+// A/B/C/E/N/回合结束提示 完整块与 K（压缩）实时块的构造、join、attemptTexts、finalize。构造/join 是纯函数；
 // finalize 只读取注入的 render/prefsSnapshot，不读 machine、不 emit。
-// id/metrics/thinkingMs 由 machine 传入。
+// id/metrics/thinkingMs 由 machine 传入（K 是实时输出，不带 id/指标）。
 //
 // 本文件同时是「宿主事件载荷视图」的家：machine 消费的 session/event、
 // tool/call、user/message、tool/result payload 形状在此声明（成员可选，
@@ -62,9 +62,12 @@ export interface AssistantBlock {
 export interface ToolBlock {
   id: number
   kind: 'tool'
+   callId: string
   name: string
   argsRaw: string
   result: ToolResult | undefined
+  /** step/end 时仍未收到结果而被关闭（output-flow §2.2 异常）：render 为固定提示行。 */
+  unfinished?: boolean
   metrics: BlockMetrics
   deadline: number
   timer: unknown
@@ -74,6 +77,8 @@ export interface ToolBlock {
 export interface ResultBlock {
   id: number
   kind: 'result'
+   /** 对应调用的 callId；结果头据此标注，和分开的调用卡对上。 */
+   callId?: string
   name: string
   result: ToolResult
   metrics: BlockMetrics
@@ -95,21 +100,51 @@ export interface AsyncBlock {
   metrics: BlockMetrics
 }
 
-export interface CompactBlock {
+/** 回合结束提示（output-flow §3.3）：turn/end 不是 completed 时的普通完整块；文本已定，render 原样输出。 */
+export interface TurnEndBlock {
   id: number
-  kind: 'compact'
-  phase: 'start' | 'summary'
-  summaryText?: string
+  kind: 'turn-end'
+  text: string
   metrics: BlockMetrics
 }
 
-export type Block =
+/**
+ * 压缩开始/结束/中止（output-flow §2.6）：实时输出，不入 FIFO、无 footer。
+ * ctx 是事件时刻的上下文占用（machine 给出，口径同 footer）；start、abort 总是可见，
+ * end 的摘要按 `/show-compact-summary` 的行数截断。
+ */
+export interface CompactBlock {
+  kind: 'compact'
+  phase: 'start' | 'end' | 'abort'
+  ctx?: { used?: number; window?: number }
+  summaryText?: string
+}
+
+/**
+ * 非预期工具事件（output-flow §2.3）：所属 step/turn 结束后才到达的调用/结果，
+ * 或没有对应调用的结果。不入 FIFO、无 footer，render 后立即实时输出。
+ */
+export interface UnexpectedBlock {
+  kind: 'unexpected'
+  variant: 'call' | 'result'
+   callId?: string
+  /** call：工具名；result：工具名，查不到调用记录时为 `callId <id>`。 */
+  name: string
+  argsRaw?: string
+  result?: ToolResult
+}
+
+/** 完整块：进入 FIFO 的六种（都带 id 与指标快照）。 */
+export type CompleteBlock =
   | AssistantBlock
   | ToolBlock
   | ResultBlock
   | AttemptBlock
   | AsyncBlock
-  | CompactBlock
+  | TurnEndBlock
+
+/** render 的输入：完整块，或实时输出（压缩块 K、非预期工具事件；不入 FIFO、无 footer）。 */
+export type Block = CompleteBlock | CompactBlock | UnexpectedBlock
 
 /** FIFO 条目（finalize 产物）。 */
 export interface FifoItem {
@@ -160,6 +195,8 @@ export interface UserMessageData {
 
 /** tool/result 事件载荷视图。 */
 export interface ToolResultData {
+  turn?: number
+  step?: number
   message: { content: ContentPart[]; isError?: boolean; source?: { callId?: string } }
   error?: ToolResultError | null
   meta?: unknown
@@ -197,6 +234,7 @@ export function makeTool(id: number, call: ToolCallData, metrics: BlockMetrics):
   return {
     id,
     kind: 'tool',
+    callId: call.callId,
     name: call.name,
     argsRaw: call.arguments,
     result: undefined,
@@ -212,8 +250,9 @@ export function makeResult(
   record: { name: string; ownerId: number },
   result: ToolResult,
   metrics: BlockMetrics,
+  callId?: string,
 ): ResultBlock {
-  return { id, kind: 'result', name: record.name, result, metrics: { ...metrics } }
+  return { id, kind: 'result', name: record.name, result, metrics: { ...metrics }, ...callId === undefined ? {} : { callId } }
 }
 
 export function makeAttempt(id: number, records: readonly ExpandedRecord[], metrics: BlockMetrics): AttemptBlock {
@@ -225,18 +264,20 @@ export function makeAsync(id: number, message: UserMessageData, source: string, 
   return { id, kind: 'async', source, text: joinContent(message.content, 'text'), metrics: { ...metrics } }
 }
 
-export function makeCompactStart(id: number, metrics: BlockMetrics): CompactBlock {
-  return { id, kind: 'compact', phase: 'start', metrics: { ...metrics } }
+export function makeTurnEnd(id: number, text: string, metrics: BlockMetrics): TurnEndBlock {
+  return { id, kind: 'turn-end', text, metrics: { ...metrics } }
 }
 
-export function makeCompactSummary(id: number, blocks: readonly ContentPart[], metrics: BlockMetrics): CompactBlock {
-  return {
-    id,
-    kind: 'compact',
-    phase: 'summary',
-    summaryText: joinContent(blocks, 'text'),
-    metrics: { ...metrics },
-  }
+export function makeCompactStart(ctx: CompactBlock['ctx']): CompactBlock {
+  return { kind: 'compact', phase: 'start', ctx }
+}
+
+export function makeCompactEnd(summary: readonly ContentPart[] | undefined, ctx: CompactBlock['ctx']): CompactBlock {
+  return { kind: 'compact', phase: 'end', ctx, summaryText: joinContent(summary ?? [], 'text') }
+}
+
+export function makeCompactAbort(): CompactBlock {
+  return { kind: 'compact', phase: 'abort' }
 }
 
 /**
@@ -285,7 +326,7 @@ export interface FinalizeDeps {
 }
 
 /** 唯一 FIFO 入口；render 为空 = 隐藏块。 */
-export function finalize(block: Block, deps: FinalizeDeps): FifoItem | null {
+export function finalize(block: CompleteBlock, deps: FinalizeDeps): FifoItem | null {
   const text = deps.render(block, deps.prefsSnapshot())
   if (text === undefined || text === null) return null
   if (String(text).trim() === '') return null

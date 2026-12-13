@@ -27,8 +27,6 @@ function makeMachineStub(log) {
     },
     handleTick() { return undefined },
     onSent() { return undefined },
-    beginInputLossBatch() { log.push('BeginLoss'); return undefined },
-    endInputLossBatch() { log.push('EndLoss'); return undefined },
   }
 }
 

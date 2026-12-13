@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { createSessionController } from '../dist/session/index.js'
 import { createDisplayPrefs } from '../dist/window/display-prefs.js'
 import { PrefsStore } from '../dist/window/prefs.js'
-import { makeAgent, makeCtx, makeHandle, makeOutput, markerPump, tempDir } from './session-helpers.mjs'
+import { makeAgent, makeCtx, makeHandle, makeOutput, tempDir } from './session-helpers.mjs'
 
 async function makeEnv(t, options = {}) {
   const dir = tempDir(t)
@@ -25,7 +25,6 @@ async function makeEnv(t, options = {}) {
     ctx,
     config: options.config ?? {},
     output,
-    pushEvent: markerPump(output),
     dirs: { prefsDir: join(dir, 'prefs'), startCwd },
     now: () => 1000,
   })
@@ -46,7 +45,7 @@ test('display-prefs defaults, config widths, setter updates and frozen snapshot'
   assert.equal(first.showTools.maxArgLines, 1)
   assert.equal(first.showToolsResult.maxResultLines, 3)
   assert.deepEqual({ ...first.showThinking }, { enabled: true, maxLines: 3 })
-  assert.equal(first.showCompact, false)
+  assert.deepEqual({ ...first.showCompactSummary }, { maxLines: 3 })
   assert.equal(first.showSubagentResult, true)
   assert.equal(first.argsLineWidth, 77)
   assert.equal(first.toolResultsLineWidth, 88)
@@ -58,7 +57,7 @@ test('display-prefs defaults, config widths, setter updates and frozen snapshot'
   display.setShowTools(/bash/, 3)
   display.setShowToolsResult(/error/, 5)
   display.setShowThinking(false, -1)
-  display.setShowCompact(true)
+  display.setShowCompactSummary(-1)
   display.setShowSubagentResult(false)
   const next = display.snapshot()
   assert.equal(next.showTools.pattern.source, 'bash')
@@ -66,7 +65,7 @@ test('display-prefs defaults, config widths, setter updates and frozen snapshot'
   assert.equal(next.showToolsResult.pattern.source, 'error')
   assert.equal(next.showToolsResult.maxResultLines, 5)
   assert.deepEqual({ ...next.showThinking }, { enabled: false, maxLines: -1 })
-  assert.equal(next.showCompact, true)
+  assert.deepEqual({ ...next.showCompactSummary }, { maxLines: -1 })
   assert.equal(next.showSubagentResult, false)
   assert.equal(next.argsLineWidth, 77)
   assert.equal(next.markdown, true)

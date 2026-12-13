@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { createWindowHost } from '../helpers/acceptance-host.mjs'
 import {
   APPROVAL_INVALID_TEXT,
-  LOST_TEXT,
+  DISCARD_TEXT,
   approvalPrompt,
   steerFail,
 } from '../helpers/golden-texts.mjs'
@@ -24,24 +24,24 @@ async function readyHost() {
   return h
 }
 
-test('session creation failure reports [消息] 未送达 and creates no session', async () => {
+test('session creation failure reports DISCARD_TEXT and creates no session', async () => {
   const h = await createWindowHost()
   try {
     h.services.state.createError = new Error('create boom')
     await h.inputText('hello')
-    assert.deepEqual(h.texts, [LOST_TEXT])
+    assert.deepEqual(h.texts, [DISCARD_TEXT])
     assert.equal(h.agent, null)
   } finally {
     await h.close()
   }
 })
 
-test('followup throw reports [消息] 未送达', async () => {
+test('followup throw reports DISCARD_TEXT', async () => {
   const h = await readyHost()
   try {
     h.agent.followup = () => { throw new Error('followup boom') }
     await h.inputText('again')
-    assert.deepEqual(h.texts.slice(-1), [LOST_TEXT])
+    assert.deepEqual(h.texts.slice(-1), [DISCARD_TEXT])
     assert.equal(h.agent.inbox.nextTurn.length, 0)
   } finally {
     await h.close()
@@ -151,7 +151,7 @@ test('closed output rejects new input without creating a session', async () => {
   }
 })
 
-test('L2 blocked turn with a pending steer emits one possible-lost notice before idle', async () => {
+test('L2 going idle withdraws the unclaimed steer: DISCARD before idle, nothing left in the inbox', async () => {
   const h = await createWindowHost()
   try {
     await h.inputText('hello')
@@ -159,14 +159,17 @@ test('L2 blocked turn with a pending steer emits one possible-lost notice before
     const [anchor] = h.claimNext(agent)
     h.step(agent, { turn: agent.turnSeq, step: 1 })
     h.showMessage(agent, anchor)
-    await h.inputText('queued') // pending delivery for the blocked turn
+    await h.inputText('queued') // 插话：当前 step 已领取过，还没被领取
 
     const start = h.texts.length
-    h.finishTurn(agent, 'blocked') // appends turn/end blocked, then goes idle
+    h.finishTurn(agent, 'error') // appends turn/end error, then goes idle
     await h.settle()
     const fresh = h.texts.slice(start)
-    assert.ok(fresh.includes('[消息] 可能未送达。'))
+    assert.ok(fresh[0].startsWith('[WARNING: 未知错误，回合已中断]'))
+    assert.equal(fresh[1], '[INFO] 消息已丢弃。')
+    assert.equal(fresh.length, 3)
     assert.equal(fresh.at(-1), '[状态变更] idle')
+    assert.equal(agent.inbox.nextStep.length, 0)
   } finally {
     await h.close()
   }

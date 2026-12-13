@@ -15,7 +15,7 @@
   host 监听（session/event、agent/*）     → HostEvent(ev)
   timer 到点（flush 窗口 / 工具窗口）      → Tick(kind, id)
   send actor 完成回调                     → Sent(seq, ok)
-  内部标记（批量丢弃括号等）               → Marker(...)
+  内部标记（交互提升）                     → Marker(...)
                  │
                  ▼
          单一 FIFO 事件队列（无上限、无优先级、无背压）
@@ -51,11 +51,12 @@
 ## 2. 事件源（五类）
 
 1. **HostEvent**：宿主监听收到的事件——`session/event`、`agent/status`、
-   `agent/inbox/*`、`agent/error`、`agent/disposed` 等。
+   `agent/inbox/*`、`agent/disposed` 等。回合错误只从 `session/event` 的 `turn/end` 取
+   （回合结束提示），不监听 `agent/error`。
 2. **Inbound**：backend `input` 回调带来的一条用户气泡文本。
 3. **Tick**：timer 到点——flush interval、A/B 工具窗口 deadline。timer 回调只入队。
 4. **Sent(seq, ok)**：send actor 完成一次逻辑消息发送。
-5. **Marker**：内部标记事件，当前只有批量丢弃括号 `BeginLoss` / `EndLoss`。
+5. **Marker**：内部标记事件，当前只有交互提升 `PromoteInteraction`（§6）。
 
 事件内容从简。需要「发生时刻现场」的信息（如唤醒归因，见 §7）在入队时快照进事件，
 消费时不回查可能已过期的槽位。
@@ -116,14 +117,21 @@
 - 交互结束后的推进（settle → 提升下一队列条目）发生在 loop 消费 inbound/Sent
   事件的 handler 内，同步推进即可，不另入队。
 
-## 7. 批量丢弃与唤醒归因
+## 7. 丢失提示与唤醒归因
 
-**批量丢弃**：`/esc` 丢弃排队、`/resume` 中断旧 turn、切换会话（`/new`、`/resume`、
-主 agent 替换/reset）前 dispose 旧 agent 的同步 cancel 等会触发宿主同步 emit 多条
-`agent/inbox/discarded`。handler 在调用这类宿主 API 前后
-入队 `BeginLoss` / `EndLoss` 标记；落在两个标记之间的 discarded 只置丢失标记，
-`EndLoss` 处理时合并发一条 `[消息] 已丢弃。`。括号内有没有 await、宿主内部第一个
-await 在哪，都不再重要——顺序由队列保证。
+**丢失提示逐条发**：`/esc` 丢弃排队、`/resume` 中断旧 turn 等会触发宿主同步 emit 多条
+`agent/inbox/discarded`。每条 discarded 作为独立的 host 事件入队，消费时各发一条
+丢失提示（该条是唤醒锚点为 `[WARNING] 消息可能未送达。`，否则 `[INFO] 消息已丢弃。`）。
+切换会话（`/new`、`/resume`、主 agent 替换/reset）时 reset 先清空台账并解除 main agent：
+提示由 reset 的 `failAll()` 每条条目一条 `[INFO]`，随后同步 cancel emit 的 discarded
+因 agent 已不匹配而被忽略。不需要括号或合并，顺序由队列保证。
+
+**idle 时撤回未领取的消息**：`agent/status idle` 的 handler 在清 `runAnchor` 之前，对台账里
+未 claimed 的条目逐条调用注入的 `withdraw(id)`（宿主 `inbox.remove`）。删除成功时 handler
+当场结算并发丢失提示（先于 idle 标记入队）；宿主同步 emit 的 `agent/inbox/discarded`
+作为独立 host 事件入队，排在 idle 之后，消费时条目已删、no-op。`remove` 返回 false（消息
+已被重新唤醒的新回合领走）则不动，留给排队的 `claimed` 事件；`remove` 抛错同样按未撤回
+处理（warn 后继续，条目保留），idle 收尾不中断。handler 内只做同步宿主调用，不 await。
 
 **唤醒归因**：`directWake` 槽由 handler 在调用可能唤醒空闲 agent 的宿主调用
 （followup/steer）前同步写入；`idle → running` 翻转事件**入队时快照槽值**进事件
@@ -138,7 +146,7 @@ await 在哪，都不再重要——顺序由队列保证。
 | # | 假设 | 依赖方 |
 |---|---|---|
 | 1 | `agent/status` 翻转（idle→running）在触发它的 followup/steer 调用栈内同步 emit | 唤醒归因快照（§7） |
-| 2 | `agent/inbox/discarded` 在 cancel/drop 调用栈内同步 emit | 批量丢弃括号（§7） |
+| 2 | `agent/inbox/discarded` 在 cancel/drop/`inbox.remove` 调用栈内同步 emit | 丢失提示顺序与 idle 撤回（§7） |
 | 3 | `compaction/start` 在压缩启动调用的首个 await 前同步 append | 压缩零间隔时序 |
 | 4 | 宿主监听器按注册序同步触发；dsh-imi 的 `agent/status` 监听 prepend 注册在最前 | 入队序保证（§3） |
 
@@ -148,10 +156,10 @@ await 在哪，都不再重要——顺序由队列保证。
 
 **保留**（语义不变，以 requirements 为准，机制改写为事件驱动）：
 
-- 块模型：A/B/C/E/N/K 完整块 → FIFO → flush 聚合、一条逻辑消息一个 footer；
+- 块模型：A/B/C/E/N/回合结束提示完整块 → FIFO → flush 聚合、一条逻辑消息一个 footer；压缩块 K 与非预期工具事件提示走实时旁路（无 footer）；
 - 临时零间隔原因集合（user/turn/interaction/compaction）与目标 A；
 - 投递台账、`runAnchor`、广义成功、idle 标记、自动唤醒标记；
-- 错误去重、N 白名单、实时旁路集合、`/show-*` 只影响渲染；
+- N 白名单、实时旁路集合、`/show-*` 只影响渲染；
 - `agent/status` prepend、上表宿主假设、`assistant/message` 非流式消费。
 
 **删除**（被队列/loop 取代）：
@@ -160,6 +168,8 @@ await 在哪，都不再重要——顺序由队列保证。
 - startup gate（pending 数组 + ready 标志 + drain）；
 - 「handler 内不得先 await 再改状态」硬约束与全部配套同步纪律；
 - 交互「await 提示 → isInteractionActive 重查」模式（改 §6 事件化）；
+- 批量丢弃括号 `BeginLoss`/`EndLoss` marker（2026-12-12 起改为逐条丢失提示）；
+- `agent/error` 监听与 turn 高水位错误去重（改为 `turn/end` 回合结束提示，每回合至多一条）；
 - backend 合同的并发安全 / 内部 FIFO / 跨调用保序要求（改串行合同）。
 
 ## 10. 验证

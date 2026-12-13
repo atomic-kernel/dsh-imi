@@ -2,20 +2,20 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHost } from './input-helpers.mjs'
 
-test('layer 3: confirmation → loss batch → cancel → end, all before any await', async () => {
+test('layer 3: cancel only, no separate confirmation', async () => {
   const host = createHost()
   host.setRunning(true)
   await host.controller.handleInput('/esc')
-  assert.deepEqual(host.types(), ['sendRealtime', 'beginInputLossBatch', 'cancel', 'endInputLossBatch'])
-  assert.equal(host.sends()[0], '[已中断] 当前回合已停止。')
+  assert.deepEqual(host.types(), ['cancel'])
+  assert.deepEqual(host.sends(), [])
   assert.deepEqual(host.calls.find(call => call.type === 'cancel').cause, { kind: 'user' })
 })
 
-test('layer 3 still ends the batch when cancel throws', async () => {
+test('layer 3 swallows a cancel error', async () => {
   const host = createHost({ state: { cancelThrows: true } })
   host.setRunning(true)
   await host.controller.handleInput('/esc')
-  assert.deepEqual(host.types(), ['sendRealtime', 'beginInputLossBatch', 'cancel', 'endInputLossBatch'])
+  assert.deepEqual(host.types(), ['cancel'])
   assert.ok(host.warnings.length >= 1)
 })
 
@@ -34,7 +34,6 @@ test('layer 4: abort the compact signal, clear gate, confirm, do not cancel the 
   assert.equal(signal.aborted, true)
   assert.equal(host.sends().at(-1), '[已取消] 压缩已停止。')
   assert.equal(host.calls.filter(call => call.type === 'cancel').length, 0)
-  assert.equal(host.calls.filter(call => call.type === 'beginInputLossBatch').length, 0)
 
   // gate 已清：/new 不再被压缩 gate 拦截（走 running=idle 的 prepareNew）
   await host.controller.handleInput('/new')
@@ -56,7 +55,7 @@ test('layer 3 wins over layer 4 when a run is already running during compaction'
   await host.controller.handleInput('/compact')
   host.setRunning(true)
   await host.controller.handleInput('/esc')
-  assert.deepEqual(host.types().slice(-4), ['sendRealtime', 'beginInputLossBatch', 'cancel', 'endInputLossBatch'])
+  assert.deepEqual(host.types().slice(-1), ['cancel'])
   assert.equal(host.sends().some(text => text === '[已取消] 压缩已停止。'), false)
 })
 

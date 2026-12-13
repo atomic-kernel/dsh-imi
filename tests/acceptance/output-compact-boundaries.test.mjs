@@ -21,9 +21,13 @@ import {
   assertFooter,
   assertSendTexts,
 } from '../helpers/acceptance-asserts.mjs'
-import { COMPACT_START_TEXT, IDLE_TEXT, SECTION_SEPARATOR } from '../helpers/golden-texts.mjs'
+import { COMPACT_ABORT_TEXT, COMPACT_END_PREFIX, COMPACT_START_PREFIX, IDLE_TEXT, SECTION_SEPARATOR } from '../helpers/golden-texts.mjs'
 
-test('compaction/start flushes old FIFO first, then K_start as its own bubble', async () => {
+// The machine harness has no ctx source, so K bubbles show the placeholder.
+const K_START = `${COMPACT_START_PREFIX}--/-- (--%)`
+const K_END = `${COMPACT_END_PREFIX}--/-- (--%)`
+
+test('compaction/start flushes old FIFO first, then K_start as a realtime bubble without footer', async () => {
   const h = createMachineHarness({
     agentStatus: 'running',
     toolSettleDelayMs: 0,
@@ -38,27 +42,67 @@ test('compaction/start flushes old FIFO first, then K_start as its own bubble', 
 
   assert.equal(h.texts().length, 2)
   assertBodyContains(h.texts()[0], ['old'])
-  assert.equal(h.texts()[1].split('\n')[0], COMPACT_START_TEXT)
+  assertFooter(h.texts()[0], { status: 'running' })
+  assert.equal(h.texts()[1], K_START)
 })
 
-test('K_summary is shown only when showCompact is on and the summary is non-empty', async () => {
-  const prefs = defaultPrefs()
-  prefs.showCompact = true
-  const h = createMachineHarness({ agentStatus: 'running', prefs })
-  h.emit(compactionStart({ turn: 1, time: 1000 }))
-  h.emit(compactionSummary({ summary: [], time: 1000 }))
-  h.emit(compactionEnd({ turn: 1, time: 1000 }))
+test('K is realtime output: sent at once under a long interval, no footer, never enters the FIFO', async () => {
+  const h = createMachineHarness({ agentStatus: 'idle', outputIntervalSec: 5 })
+  h.emit(compactionStart({ turn: null, time: 1000 }))
   await h.settle()
-  assertSendTexts(h.texts().map(text => text.split('\n')[0]), [COMPACT_START_TEXT])
+  assert.deepEqual(h.texts(), [K_START])
 
-  const off = defaultPrefs()
-  off.showCompact = false
-  const h2 = createMachineHarness({ agentStatus: 'running', prefs: off })
-  h2.emit(compactionStart({ turn: 1, time: 1000 }))
-  h2.emit(compactionSummary({ text: 'summary', time: 1000 }))
-  h2.emit(compactionEnd({ turn: 1, time: 1000 }))
-  await h2.settle()
-  assertSendTexts(h2.texts().map(text => text.split('\n')[0]), [COMPACT_START_TEXT])
+  // The summary ends the compaction period but emits nothing yet; K_end waits for compaction/end.
+  h.emit(compactionSummary({ text: 'summary', time: 1000 }))
+  await h.settle()
+  assert.deepEqual(h.texts(), [K_START])
+  assert.equal(h.inspect().zero.compaction, false)
+  h.emit(compactionEnd({ turn: null, time: 1000 }))
+  await h.settle()
+  assert.deepEqual(h.texts(), [K_START, `${K_END}，摘要：\nsummary`])
+  assert.deepEqual(h.inspect().fifo, [])
+  assert.ok(!h.texts().includes(IDLE_TEXT))
+})
+
+test('K_end keeps 3 summary lines by default; the line limit is -1 / n / 0', async () => {
+  const run = async (maxLines, summaryEvent) => {
+    const prefs = defaultPrefs()
+    prefs.showCompactSummary = { maxLines }
+    const h = createMachineHarness({ agentStatus: 'running', prefs })
+    h.emit(compactionStart({ turn: 1, time: 1000 }))
+    h.emit(summaryEvent)
+    h.emit(compactionEnd({ turn: 1, time: 1000 }))
+    await h.settle()
+    return h.texts()
+  }
+  const five = compactionSummary({ text: 'l1\nl2\nl3\nl4\nl5', time: 1000 })
+
+  assert.deepEqual(await run(3, five), [K_START, `${K_END}，摘要：\nl1\nl2\nl3\n...`])
+  assert.deepEqual(await run(-1, five), [K_START, `${K_END}，摘要：\nl1\nl2\nl3\nl4\nl5`])
+  assert.deepEqual(await run(0, five), [K_START, K_END]) // header only
+  assert.deepEqual(await run(-1, compactionSummary({ summary: [], time: 1000 })), [K_START, K_END])
+})
+
+test('a pending K_end is dropped at the next boundary when compaction/end never comes (abnormal)', async () => {
+  const h = createMachineHarness({ agentStatus: 'running', outputIntervalSec: 5 })
+  h.emit(compactionStart({ turn: 1, time: 1000 }))
+  h.emit(compactionSummary({ text: 'orphan', time: 1000 }))
+  await h.settle()
+  assert.deepEqual(h.texts(), [K_START]) // K_end waits for compaction/end
+
+  h.emit(turnStart(2, 2000)) // missing compaction/end: the fallback drops the pending K_end
+  h.emit(compactionEnd({ turn: 1, time: 2500 })) // late end: nothing pending, compaction closed -> ignored
+  await h.settle()
+  assert.deepEqual(h.texts(), [K_START])
+})
+
+test('compaction/end without a summary outputs K_abort and clears the cause', async () => {
+  const h = createMachineHarness({ agentStatus: 'running' })
+  h.emit(compactionStart({ turn: 1, time: 1000 }))
+  h.emit(compactionEnd({ turn: 1, error: 'cancelled', time: 1000 }))
+  await h.settle()
+  assert.deepEqual(h.texts(), [K_START, COMPACT_ABORT_TEXT])
+  assert.equal(h.inspect().zero.compaction, false)
 })
 
 test('missing compaction/end is cleared by the next turn/start (no 0 leak)', async () => {
@@ -107,7 +151,7 @@ test('step/start closes multiple open B blocks into one bubble/one footer', asyn
   await h.settle()
 
   assert.equal(h.texts().length, 1)
-  assertBodyContains(h.texts()[0], ['[bash] (a)', SECTION_SEPARATOR, '[bash] (b)'])
+  assertBodyContains(h.texts()[0], ['[bash(callId: c1)] (a)', SECTION_SEPARATOR, '[bash(callId: c2)] (b)'])
   assertFooter(h.texts()[0], { status: 'running' })
   assert.ok(h.warnings.some(line => line.includes('tool block still open')))
 })
@@ -198,18 +242,17 @@ test('N and K blocks do not clear a pending user target or consume A', async () 
   await h.settle()
 
   // N/K are visible but the user cause remains 0.
-  assert.equal(h.texts().length, 2) // N + K_start
+  assert.equal(h.texts().length, 3) // N + K_start + K_abort
   h.emit(assistantMessage({ text: 'target', time: 1500 }))
   await h.advance(500)
-  assert.equal(h.texts().length, 3)
-  assertBodyContains(h.texts()[2], ['target'])
+  assert.equal(h.texts().length, 4)
+  assertBodyContains(h.texts()[3], ['target'])
 })
 
-test('idle marker after manual compaction K bubble remains absent', async () => {
+test('idle marker after manual compaction remains absent (K bubbles are stateless)', async () => {
   const h = createMachineHarness({ agentStatus: 'idle' })
   h.emit(compactionStart({ turn: null, time: 1000 }))
   h.emit(compactionEnd({ turn: null, time: 1000 }))
   await h.settle()
-  assertSendTexts(h.texts().map(text => text.split('\n')[0]), [COMPACT_START_TEXT])
-  assert.ok(!h.texts().includes(IDLE_TEXT))
+  assert.deepEqual(h.texts(), [K_START, COMPACT_ABORT_TEXT]) // no footer, no D
 })

@@ -118,5 +118,5 @@ profile 可以用一行 declarative 配置替换 preset 内某个 row 的 `confi
 - 没有交互式 picker；IM 里用列表 + `/preset <id>`。
 - 已经开始的会话不能原地切换 preset；只能保存为下一次新会话默认。
 - preset-patch 只作用于 dsh-imi 注册的官方声明；profile 自己声明的同名 preset 不会被改写。
-- 名册/组成由 DSH 版本决定；升级 DSH 后需重新生成 `src/presets/definitions.mjs`
+- 名册/组成由 DSH 版本决定；升级 DSH 后需重新生成 `src/presets/definitions.ts`
   （发布物已包含生成结果，普通使用不需要运行脚本）。

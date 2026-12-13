@@ -20,7 +20,6 @@ test('resetOutputState drops open blocks/FIFO/timers/ledger and sends one DISCAR
   assert.equal(state.configuredSec, 5)
   assert.equal(state.closed, false)
   assert.equal(h.clock.pending(), 0)
-  assert.equal(state.lastErrorTurn, -1)
 })
 
 test('after reset old agent events are filtered and do not send', async () => {
@@ -35,18 +34,16 @@ test('after reset old agent events are filtered and do not send', async () => {
   assert.equal(h.sent.length, before)
 })
 
-test('reset-first switch batch: reset DISCARD only, cancel discards are no-ops', async () => {
+test('reset-first switch: reset sends one DISCARD per message; later discards are no-ops', async () => {
   const h = createHarness({ agentStatus: 'running' })
   h.machine.inputBegin('m1', {})
   h.machine.inputBegin('m2', {})
-  // core 同步段：reset -> begin batch -> cancel(discarded) -> end batch
+  // core 同步段：reset -> cancel(discarded)
   h.machine.resetOutputState()
-  h.machine.beginInputLossBatch()
   h.discarded('m1')
   h.discarded('m2')
-  h.machine.endInputLossBatch()
   await h.settle()
-  assert.equal(h.sent.filter(text => text === DISCARD_TEXT).length, 1)
+  assert.deepEqual(h.sent, [DISCARD_TEXT, DISCARD_TEXT])
 })
 
 test('attach same agent is a no-op; a different agent resets and reports DISCARD', async () => {
@@ -102,7 +99,6 @@ test('wire filters other agents and sessions while main is attached', async () =
     type: 'assistant/message', time: h.clock.now(),
     data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'other' }] }, stream: [] },
   })
-  h.ctx.dispatch('agent/error', { agent: other, turn: 1 })
   h.ctx.dispatch('agent/inbox/discarded', { agent: other, message: { id: 'm1' } })
   await h.settle()
   assert.equal(h.sent.length, 0)

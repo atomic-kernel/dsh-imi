@@ -1,7 +1,8 @@
 /**
  * Pure block renderer.
  *
- * Input is one of the A/B/C/E/N/K block shapes from design §4.2 plus a complete
+ * Input is one of the A/B/C/E/N/K block shapes (K is realtime output) from
+ * design §4.2 plus a complete
  * Prefs snapshot.  Output is the block's final text; `''` means the block is
  * hidden and must be dropped by `finalize`.  No footer, no inter-block blank
  * lines, no host imports, no state.
@@ -11,7 +12,8 @@
  */
 
 import {
-  ATTEMPT_WARNING,
+  ATTEMPT_HEADER,
+  DEFAULT_COMPACT_SUMMARY_LINES,
   DEFAULT_THINKING_LINES,
   DEFAULT_TOOL_ARG_LINES,
   DEFAULT_TOOL_RESULT_LINES,
@@ -19,6 +21,9 @@ import {
   NO_OUTPUT,
   TOOL_ERROR_MARKER,
   TOOL_ERROR_MARKER_MARKDOWN,
+  UNEXPECTED_CALL_TAG,
+  UNEXPECTED_RESULT_TAG,
+  UNFINISHED_CALL_TAG,
   UNKNOWN_ERROR,
   argsLineWidth,
   fenced,
@@ -36,7 +41,8 @@ import {
   truncateText,
   truncateTextLines,
 } from './truncate.js';
-import type { Block, ToolResult, ToolResultError } from './blocks.js';
+import { formatCtx } from './footer.js';
+import type { Block, CompactBlock, UnexpectedBlock, ToolResult, ToolResultError } from './blocks.js';
 
 const BASH = 'bash';
 const FILE_TOOLS = new Set(['read', 'write', 'edit']);
@@ -68,7 +74,7 @@ export interface RenderPrefs extends FormatPrefs {
   showTools?: { pattern?: RegExp; maxArgLines?: number }
   showToolsResult?: { pattern?: RegExp; maxResultLines?: number }
   showThinking?: { enabled?: boolean; maxLines?: number }
-  showCompact?: boolean
+  showCompactSummary?: { maxLines?: number }
   showSubagentResult?: boolean
 }
 
@@ -137,6 +143,24 @@ function resultVisible(name: string, prefs: RenderPrefs | undefined): boolean {
 }
 
 // ---------------------------------------------------------------- call
+
+/** 工具名带 callId 的显示（tools-and-rendering §1）：`bash(callId: c1)`；没有 callId 时原样。 */
+function callLabel(name: string, callId: string | undefined): string {
+  return nonEmpty(callId) ? `${name}(callId: ${callId})` : name;
+}
+
+/**
+ * Give a rendered call header its callId: the leading `[name]` / `**name**`
+ * becomes `[name(callId: …)]` / `**name(callId: …)**`. Used only when the
+ * call is shown without its result.
+ */
+function headerWithCallId(header: string, name: string, callId: string | undefined): string {
+  if (!nonEmpty(callId)) return header;
+  const label = callLabel(name, callId);
+  return header
+    .replace(`[${name}]`, () => `[${label}]`)
+    .replace(`**${name}**`, () => `**${label}**`);
+}
 
 /** Collapse/normalize raw JSON args for display; explicit `""` means no args. */
 function argsText(argsRaw: unknown): string {
@@ -703,11 +727,18 @@ function resultSection(
   return genericSection(result, prefs, standalone);
 }
 
-function renderToolUnit(name: string, argsRaw: string, result: ToolResult | undefined, prefs: RenderPrefs | undefined): string {
+function renderToolUnit(
+  name: string,
+  argsRaw: string,
+  result: ToolResult | undefined,
+  prefs: RenderPrefs | undefined,
+  callId?: string,
+): string {
   if (name === 'ask_user_question') return '';
   if (!callVisible(name, prefs)) return '';
 
-  const header = toolCall(name, argsRaw, result, prefs);
+  // 旁边没有结果时标注 callId（tools-and-rendering §1）；结果只是被过滤时不标。
+  const header = headerWithCallId(toolCall(name, argsRaw, result, prefs), name, result === undefined ? callId : undefined);
   if (!result || !resultVisible(name, prefs)) return header;
   return joinCallResult(header, resultSection(name, result, prefs, false, argsRaw), prefs);
 }
@@ -738,13 +769,12 @@ function textSection(text: unknown, prefs: RenderPrefs | undefined): string {
 }
 
 /**
- * Shared A/E rendering. E (`warning: true`) appends the fixed interruption
- * warning and is never empty; A with no visible content stays empty.
+ * Shared A/E rendering: thinking, text, then absorbed tool segments. A with
+ * no visible content stays empty.
  */
 function renderAssistant(
   block: { reasoningText?: string; text?: string; thinkingMs?: number; segments?: unknown } | undefined,
   prefs: RenderPrefs | undefined,
-  warning: boolean,
 ): string {
   const sections: string[] = [];
   const reasoning = String(block?.reasoningText ?? '');
@@ -768,17 +798,22 @@ function renderAssistant(
   for (const segment of Array.isArray(block?.segments) ? block.segments : []) {
     if (!segment) continue;
     // 宿主数据信任边界：segment 形状由 machine 构造（AssistantSegment），这里一次收窄。
-    const view = segment as { name: string; argsRaw: string; result?: ToolResult };
-    const unit = renderToolUnit(view.name, view.argsRaw, view.result, prefs);
+    const view = segment as { callId?: string; name: string; argsRaw: string; result?: ToolResult };
+    const unit = renderToolUnit(view.name, view.argsRaw, view.result, prefs, view.callId);
     if (unit !== '') sections.push(unit);
   }
 
-  let text = joinSections(sections, prefs);
-  if (warning === true) {
-    if (text === '') return ATTEMPT_WARNING;
-    text = isMarkdown(prefs) ? `${text}\n\n${ATTEMPT_WARNING}` : `${text}\n${ATTEMPT_WARNING}`;
-  }
-  return text;
+  return joinSections(sections, prefs);
+}
+
+/**
+ * E (output-flow §2.4): the fixed non-complete header, then the A-style
+ * thinking/text of the attempt. Never empty.
+ */
+function renderAttempt(block: { reasoningText?: string; text?: string; thinkingMs?: number }, prefs: RenderPrefs | undefined): string {
+  const body = renderAssistant(block, prefs);
+  if (body === '') return ATTEMPT_HEADER;
+  return isMarkdown(prefs) ? `${ATTEMPT_HEADER}\n\n${body}` : `${ATTEMPT_HEADER}\n${body}`;
 }
 
 // ---------------------------------------------------------------- N/K/C
@@ -796,21 +831,29 @@ function renderN(block: { source?: string; text?: string }, prefs: RenderPrefs |
     : `[${label}]\n${limited}`;
 }
 
-function renderK(block: { phase?: string; summaryText?: string }, prefs: RenderPrefs | undefined): string {
+// K：开始/结束/中止三种实时输出（output-flow §2.6）。ctx 取 machine 在事件时刻给出的
+// 上下文占用，口径同 footer；结束气泡的摘要行数由 `/show-compact-summary` 控制
+// （-1 不限制，0 只显示头部；不应用宽度截断）。
+function renderK(block: CompactBlock, prefs: RenderPrefs | undefined): string {
+  const markdown = isMarkdown(prefs);
+  const suffix = `，当前ctx ${formatCtx(block.ctx?.used, block.ctx?.window)}`;
   if (block.phase === 'start') {
-    return isMarkdown(prefs) ? '**[压缩]** 已开始压缩。' : '[压缩] 已开始压缩。';
+    return markdown ? `**[压缩]** 已开始压缩${suffix}` : `[压缩] 已开始压缩${suffix}`;
   }
-  if (block.phase !== 'summary') return '';
-  if (!prefs?.showCompact) return '';
-
+  if (block.phase === 'abort') {
+    return markdown ? '**[压缩]** 压缩已中止。' : '[压缩] 压缩已中止。';
+  }
+  if (block.phase !== 'end') return '';
+  const head = markdown ? `**[压缩]** 压缩已结束${suffix}` : `[压缩] 压缩已结束${suffix}`;
   const summary = String(block.summaryText ?? '');
-  if (summary.trim() === '') return '';
-  return isMarkdown(prefs)
-    ? `**[压缩摘要]**\n\n${summary}`
-    : `[压缩摘要]\n${summary}`;
+  const body = summary.trim() === ''
+    ? ''
+    : truncateLines(summary, prefs?.showCompactSummary?.maxLines ?? DEFAULT_COMPACT_SUMMARY_LINES);
+  if (body === '') return head;
+  return markdown ? `${head}，摘要：\n\n${body}` : `${head}，摘要：\n${body}`;
 }
 
-function renderC(block: { name?: string; result?: ToolResult }, prefs: RenderPrefs | undefined): string {
+function renderC(block: { name?: string; callId?: string; result?: ToolResult }, prefs: RenderPrefs | undefined): string {
   if (block.name === 'ask_user_question') return '';
 
   const result = block.result;
@@ -818,7 +861,7 @@ function renderC(block: { name?: string; result?: ToolResult }, prefs: RenderPre
   // Visibility and envelope classification use the original name; the header
   // fallback `工具` is only for an absent name.
   if (!callVisible(block.name ?? '', prefs) || !resultVisible(block.name ?? '', prefs)) return '';
-  const displayName = nonEmpty(block.name) ? block.name : '工具';
+  const displayName = callLabel(nonEmpty(block.name) ? String(block.name) : '工具', block.callId);
 
   const header = isMarkdown(prefs)
     ? `**[工具结果]** ${displayName}`
@@ -829,10 +872,33 @@ function renderC(block: { name?: string; result?: ToolResult }, prefs: RenderPre
 }
 
 /**
+ * Unexpected tool event (output-flow §2.3): a call/result arriving after its
+ * step or turn ended, or a result with no matching call. Diagnostic text: it
+ * ignores `/show-*` filters and has the same shape in plain and markdown mode.
+ * It never enters the FIFO and carries no footer.
+ */
+function renderUnexpected(block: UnexpectedBlock, prefs: RenderPrefs | undefined): string {
+  if (block.variant === 'call') {
+    // Reuse the plain call header, dropping its leading `[tool]` tag.
+    const plain = toolCall(block.name, block.argsRaw ?? '', undefined, { ...prefs, markdown: false });
+    const detail = plain.replace(/^\[[^\]]*\]\s?/u, '');
+    const label = callLabel(block.name, block.callId);
+    return detail === '' ? `${UNEXPECTED_CALL_TAG} ${label}` : `${UNEXPECTED_CALL_TAG} ${label} ${detail}`;
+  }
+  // 查不到调用记录时 name 已经是 `callId <id>`，不重复标注。
+  const label = block.name.startsWith('callId ') ? block.name : callLabel(block.name, block.callId);
+  const header = `${UNEXPECTED_RESULT_TAG} ${label}`;
+  if (!block.result) return header;
+  const body = resultSection(block.name, block.result, prefs, true);
+  if (body === '') return header;
+  return isMarkdown(prefs) ? `${header}\n\n${body}` : `${header}\n${body}`;
+}
+
+/**
  * Render one block. `''` means hidden/empty; `finalize` still trims as a
  * defensive empty check.
  *
- * @param block A/B/C/E/N/K block
+ * @param block A/B/C/E/N/回合结束提示/K block, or the realtime unexpected-tool shape
  * @param prefs complete display preference snapshot
  */
 export function render(block: Block, prefs: RenderPrefs): string {
@@ -841,22 +907,31 @@ export function render(block: Block, prefs: RenderPrefs): string {
   let out: string;
   switch (block.kind) {
     case 'assistant':
-      out = renderAssistant(block, prefs, false);
+      out = renderAssistant(block, prefs);
       break;
     case 'tool':
-      out = renderToolUnit(block.name, block.argsRaw, block.result, prefs);
+      // 未结束工具调用（output-flow §2.2 异常）：固定提示行，诊断文本不受 /show-* 影响。
+      out = block.unfinished === true
+        ? `${UNFINISHED_CALL_TAG} ${callLabel(block.name, block.callId)}`
+        : renderToolUnit(block.name, block.argsRaw, block.result, prefs, block.callId);
       break;
     case 'result':
       out = renderC(block, prefs);
       break;
     case 'attempt':
-      out = renderAssistant(block, prefs, true);
+      out = renderAttempt(block, prefs);
       break;
     case 'async':
       out = renderN(block, prefs);
       break;
+    case 'turn-end':
+      out = block.text;
+      break;
     case 'compact':
       out = renderK(block, prefs);
+      break;
+    case 'unexpected':
+      out = renderUnexpected(block, prefs);
       break;
     default:
       out = '';

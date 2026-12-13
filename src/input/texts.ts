@@ -13,7 +13,6 @@ export const HELP = [
 ].join('\n')
 
 export const ERROR_COMMAND = '[错误] 命令执行失败。'
-export const ESC_INTERRUPTED = '[已中断] 当前回合已停止。'
 export const ESC_COMPACT_CANCELLED = '[已取消] 压缩已停止。'
 
 export const NEW_RUNNING = '当前回合运行中，先 /esc 中断后再 /new。'
@@ -63,7 +62,7 @@ export const SKILLS_HEADER = '可用 skills：'
 export const SHOW_TOOLS_USAGE = '用法：/show-tools <正则> <行数>'
 export const SHOW_TOOLS_RESULT_USAGE = '用法：/show-tools-result <正则> <行数>'
 export const SHOW_THINKING_USAGE = '用法：/show-thinking <on|off> [行数]'
-export const SHOW_COMPACT_USAGE = '用法：/show-compact <on|off>'
+export const SHOW_COMPACT_SUMMARY_USAGE = '用法：/show-compact-summary <行数>'
 export const SHOW_SUBAGENT_USAGE = '用法：/show-subagent-result <on|off>'
 
 export const newOk = (cwd: string): string => `已准备新会话，下一条会创建会话的输入将在 ${cwd} 新建。`
@@ -86,5 +85,5 @@ export const statusCtx = (text: string): string => `ctx: ${text}`
 export const showToolsValue = (source: string, n: number): string => `工具调用过滤：/${source}/，命令行最多 ${n} 行。`
 export const showToolsResultValue = (source: string, n: number): string => `工具结果过滤：/${source}/，最多 ${n} 行。`
 export const showThinkingValue = (enabled: boolean, n: number): string => `思考：${enabled ? 'on' : 'off'}，最多 ${n} 行。`
-export const showCompactValue = (on: boolean): string => `压缩摘要：${on ? 'on' : 'off'}`
+export const showCompactSummaryValue = (maxLines: number): string => `压缩摘要：最多 ${maxLines} 行。`
 export const showSubagentValue = (on: boolean): string => `子 agent 结论：${on ? 'on' : 'off'}`

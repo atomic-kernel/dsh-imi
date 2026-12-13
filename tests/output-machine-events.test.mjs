@@ -79,7 +79,6 @@ test('wire listeners only enqueue: host events carry name + args verbatim', () =
   ctx.dispatch('agent/status', { agent, status: 'running' })
   ctx.dispatch('agent/inbox/claimed', { agent, message: { id: 'm1' }, turn: 1 })
   ctx.dispatch('agent/inbox/discarded', { agent, message: { id: 'm1' } })
-  ctx.dispatch('agent/error', { agent, turn: 1, step: 1, error: new Error('x') })
   ctx.dispatch('agent/disposed', { agent })
 
   assert.deepEqual(events.map(event => `${event.type}:${event.name}`), [
@@ -87,7 +86,6 @@ test('wire listeners only enqueue: host events carry name + args verbatim', () =
     'host:agent/status',
     'host:agent/inbox/claimed',
     'host:agent/inbox/discarded',
-    'host:agent/error',
     'host:agent/disposed',
   ])
   assert.deepEqual(events[0].args, [agent.session, { type: 'turn/start', time: 1, data: { turn: 1 } }])

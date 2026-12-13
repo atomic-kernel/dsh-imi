@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { createSessionController } from '../dist/session/index.js'
 import { PrefsStore } from '../dist/window/prefs.js'
 import { MruStore } from '../dist/window/mru.js'
-import { makeAgent, makeCtx, makeHandle, makeOutput, markerPump, tempDir } from './session-helpers.mjs'
+import { makeAgent, makeCtx, makeHandle, makeOutput, tempDir } from './session-helpers.mjs'
 
 async function makeEnv(t, options = {}) {
   const dir = tempDir(t)
@@ -46,7 +46,6 @@ async function makeEnv(t, options = {}) {
     ctx,
     config: options.config ?? {},
     output,
-    pushEvent: markerPump(output),
     presets: options.presets ?? null,
     dirs: {
       prefsDir,
@@ -167,7 +166,7 @@ test('prepareNew active session uses reset-first order, disposes, updates cwd an
 
   const result = await env.controller.prepareNew(target)
   assert.deepEqual(result, { code: 'ok', cwd: target })
-  assert.deepEqual(env.output.calls, ['reset', 'begin', 'end'])
+  assert.deepEqual(env.output.calls, ['reset'])
   assert.deepEqual(env.agent.ops.cancels, [{ kind: 'user' }])
   assert.equal(env.handle.disposed, 1)
   assert.equal(env.controller.statusFields().hasSession, false)
@@ -259,7 +258,7 @@ test('resume success runs buildAgentOptions before reset, replaces session, keep
   const result = await env.controller.resume('resumed')
   assert.equal(result.code, 'ok')
   assert.equal(result.id, 'resumed')
-  assert.deepEqual(env.output.calls, ['llm', 'reset', 'begin', 'end', 'attach'])
+  assert.deepEqual(env.output.calls, ['llm', 'reset', 'attach'])
   assert.equal(env.handle.disposed, 1)
   assert.equal(env.controller.statusFields().hasSession, true)
   assert.equal(env.controller.statusFields().sessionId, 'resumed')
@@ -500,7 +499,7 @@ test('release never calls resetOutputState', async (t) => {
   await env.controller.ensureSession()
   env.output.calls.length = 0
   await env.controller.release()
-  assert.deepEqual(env.output.calls, ['begin', 'end'])
+  assert.deepEqual(env.output.calls, [])
   assert.equal(env.handle.disposed, 1)
 })
 

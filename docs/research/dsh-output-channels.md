@@ -1,6 +1,9 @@
 # DSH assistant 输出通道研究
 
 > 研究记录，基于 DSH 0.2.2-rc.5 / dsh-tui 0.20.2。路径缩写见 [README](README.md)。
+> **版本适用**：以下内容对 DSH 0.3.0-rc.1 / dsh-tui 0.21.2 也适用（2026-12-13 复核，行为结论全部成立）。文中行号对应原基线；
+> 新版里文件搬家的引用只列在文末 [§8 版本差异](#8-版本差异030-rc1--0212)，未列出的原样成立。
+> dsh-tui 0.21.x 的 `lib/types/*.js` 已打包为 `lib/bundle/chunks/chunk-*.js`，本文 TUI 路径对应哪个 chunk 见 §8.2。
 > 本文只描述 DSH/dsh-tui 的行为，不是 dsh-imi 的设计；最终设计见 [design](../design/README.md)。
 > 核心文法、turn/step/tool 配对见 [事件序列](dsh-agent-event-sequence.md)；本文重点讲 durable 与 live 两条通道及信息差。
 
@@ -193,3 +196,38 @@ dsh-tui 的主显示是流式，不是 `assistant/message`；`assistant/message`
 - 如果模型/provider 保证每个 step 只有一轮思考，`assistant/message` 的延迟可能可接受；但数据模型不保证这一点，实时显示必须用 live stream。
 
 证据：`DSH/node_modules/@deepseek-ai/dsh-llm/lib/types/message.d.ts:124-133`、`DSH/node_modules/@deepseek-ai/dsh-llm/lib/index.js:1067-1073,1113-1122`、`TUI/lib/types/channel/projection.js:503-545,598-611`。
+
+---
+
+## 8. 版本差异（0.3.0-rc.1 / 0.21.2）
+
+> 只列文件搬家的条目；第 1-7 节的结论全部成立（durable 事件 data 形状、compact stream 记录类型、
+> live 帧类型、空 content 归一化、`interrupted: true` 前缀、`deriveEventMessage` 对空 content 返回 `null`、
+> `"Error: tool call aborted before dispatch"` 文案、dsh-tui 的 reasoning `join('')` 均不变），正文不重写。
+
+### 8.1 DSH：源码按模块拆分，引用改指 `src/`
+
+| 原引用 | 0.3.0-rc.1 | 变化 |
+|---|---|---|
+| `dsh-session/lib/types/types.d.ts:338-355`（`assistant/message` / `assistant/attempt`） | `dsh-session/src/types.ts:341-355` | 字段不变：`{ turn, step, message, stream: AssistantStreamRecord[], usage?, interrupted?: true }` / `{ turn, step, stream }`；类型注释仍写明 “A turn cancelled mid-stream finalizes its delivered text/reasoning prefix as this event with `interrupted: true`; undispatched tool calls are absent” |
+| `dsh-agent-loop/lib/index.js:886 / 903-975`（stream 发射点、attempt/message append） | `dsh-agent-loop/src/agent.ts:468 / 481-565` | `dispatch.emit('agent/assistant-stream', { frame })` 在 `:468`；中断分支 `:481-522`、`finish.kind === 'error' \| 'aborted'` 分支 `:525-546`、成功 message `:548-565`，行号与 [事件序列 §8.2](dsh-agent-event-sequence.md) 一致 |
+| `dsh-session/lib/index.js:225-226`（`deriveEventMessage` 空 content → `null`） | `dsh-session/src/surface.ts:120,141` | `if (event.data.message.content.length === 0) return null`；`Session.deriveEventMessage` 只是转发（`dsh-session-store/src/index.ts:596`） |
+| `dsh-session/lib/index.js:1380-1388`（事件时间 = append 时刻） | `dsh-session-store/src/index.ts:200,448` | 仍是 `time: Date.now()` |
+| `dsh-llm-deepseek/lib/index.js:2073`（`EMPTY_RESPONSE`） | `dsh-llm-deepseek/src/translate.ts:180` | `if (blocks.size === 0 && reason.kind === 'stop') throw new LlmError(…, 'EMPTY_RESPONSE')` 一字不差 |
+| `dsh-llm-pi-ai/lib/index.js:1510-1516` | `dsh-llm-pi-ai/src/stream.ts:195-199` | 终态 `pending` / 空 response 映射为 `EMPTY_RESPONSE_CODE` |
+| `dsh-tools/lib/pipeline.js:185-210,375-410`（`tool/call` �入时机、aborted-before-dispatch） | `dsh-tools/src/pipeline.ts:905-908` 等 | `lib/pipeline.js` 现为 357 字节 re-export 壳；`'Error: tool call aborted before dispatch'` 原句在 `:905` |
+| `dsh-agent/lib/types/runtime-types.d.ts:132-163,394-406`（live 帧类型） | `dsh-agent/src/runtime-types.ts:155-180,400` | `start { attemptId, revision, turn, step }` / `chunk { …, index, time, chunk }` / `end { …, index, outcome }` 不变 |
+| `DSH/docs/agent-lifecycle.md:54-68,85` | `:54-65,84` | `:84` 仍写明 `assistant/message` 记录每次成功调用（含 content-less 与 `max-tokens`），空 content 不进派生历史 |
+
+`dsh-llm/lib/types/assistant-stream.d.ts` 的 `:16-28`（三种 packed run 类型）、`:70`（`expandAssistantStream`）、`:77`（`isTokenDelta`）、`:101,115`（首 token 时间）位置几乎未动；`dsh-llm/lib/index.js` 里对应实现在 `:1306`（`expandAssistantStream`）、`:1411`（`runFirstTokenTime`）、`:1430-1432`（`assistantStreamFirstTokenTime`）。`'assistant/chunk'` 仍只出现在 `dsh-session-format-v0-to-v1/src/*` 迁移代码里。
+
+**新增事实**：`dsh-agent-loop/README.zh.md:101` 明确 live 帧的终态 outcome——最终组装或 message append 失败时 `aborted`，`committed` 出现在 durable `assistant/message` 之后；与 §6 第 3 行“`end` frame 在 `assistant/message` commit 之后”一致。
+
+### 8.2 dsh-tui 0.21.2：`lib/types/*.js` → `lib/bundle/chunks/*.js`
+
+| 原 TUI 引用 | 0.21.2 | 行为 |
+|---|---|---|
+| `lib/types/dsh-adapter/backend/session.js:254-272`（订阅两条） | `lib/bundle/chunks/chunk-BROQAF2F.js:3650`（`session/event`）、`:3802`（`agent/assistant-stream`） | 不变；`:3806` 另有一条 `llm/stream` 订阅，与本文无关 |
+| `lib/types/dsh-adapter/backend/translate.js:145-157`（`deltaOf`） | `chunk-BROQAF2F.js:3541,3584` | 仍只保留 `kind/text` |
+| `…/translate.js:400-419`（`applyAssistantMessage`） | `chunk-BROQAF2F.js:6109-6175` | `:6115` `reasoningText = blocks.filter(reasoning).join('')` 覆盖同一行；`:6167` backstop 封口 |
+| `lib/types/channel/projection.js:503-545,598-611`（live reasoning 追加 / 结算覆盖） | `chunk-BROQAF2F.js:6025-6065`、`:6167-6171` | `reasoning-delta` → `ensureReasoning` 追加；`text-delta` → `settleLiveReasoning("first text token")` |

@@ -28,6 +28,25 @@ test('target A waits until every input is visible or removed', async () => {
   assert.equal(h.inspect().zero.user, undefined)
 })
 
+test('an A created while an input is still waiting stays non-target even if that input is removed before the A is sent', async () => {
+  const h = createHarness({ agentStatus: 'running', outputIntervalSec: 10, toolSettleDelayMs: 500,
+    render: block => block.text ?? String(block.kind) })
+  h.machine.inputBegin('m1', {})
+  h.machine.inputBegin('m2', {})
+  h.userMessage({ id: 'm1' })
+  h.assistantMessage({ text: 'a' }) // 创建时 m2 仍在等待：不是用户目标
+  h.discarded('m2') // A 还在工具窗口里，m2 被移除：不改变 A 是否为目标
+  assert.equal(h.inspect().zero.user?.targetAId ?? null, null)
+  h.clock.advance(500) // A 进入发送链，仍不结束用户原因
+  await h.settle()
+  assert.ok(h.sent.includes('a\nfooter:running'))
+  assert.notEqual(h.inspect().zero.user, undefined)
+  h.assistantMessage({ text: 'b' }) // 创建时已无等待输入：下一条 A 才是目标
+  h.clock.advance(500)
+  await h.settle()
+  assert.equal(h.inspect().zero.user, undefined)
+})
+
 test('new input invalidates an unsent target A without clearing the reason', async () => {
   const h = createHarness({ agentStatus: 'running', toolSettleDelayMs: 10_000 })
   h.machine.inputBegin('m1', {})
@@ -69,20 +88,37 @@ test('interaction reason flushes FIFO on start and restores configured interval 
   assert.equal(h.machine.onInteractionEnd(token), false) // 幂等
 })
 
-test('compaction start enters 0, summary does not end it, end restores', async () => {
+test('compaction start enters 0; the first of summary/end clears it and K_end waits for compaction/end', async () => {
   const h = createHarness({ agentStatus: 'running', outputIntervalSec: 10 })
   h.compactionStart()
   await h.settle()
   assert.equal(h.inspect().zero.compaction, true)
-  assert.ok(h.sent[0].startsWith('[压缩] 已开始压缩。'))
-  const before = h.sent.length
+  assert.equal(h.sent[0], '[压缩] 已开始压缩。') // realtime, no footer
   h.compactionSummary([{ type: 'text', text: 'S' }])
   await h.settle()
-  assert.ok(h.sent.slice(before).some(text => text.startsWith('S\nfooter:')))
-  assert.equal(h.inspect().zero.compaction, true)
+  assert.equal(h.inspect().zero.compaction, false) // the summary ends the compaction period
+  assert.deepEqual(h.sent.slice(1), []) // K_end is not sent yet: ctx only reflects the compaction after end
+  assert.equal(h.inspect().compactSummary, true)
   h.compactionEnd()
+  await h.settle()
+  assert.deepEqual(h.sent.slice(1), ['S']) // K_end, realtime, no footer
+  assert.equal(h.inspect().compactSummary, false)
+
+  // end without a summary (failure/cancel) -> abort bubble
+  h.compactionStart()
+  h.compactionEnd()
+  await h.settle()
   assert.equal(h.inspect().zero.compaction, false)
-  h.compactionEnd() // 无 active：忽略
+  assert.deepEqual(h.sent.slice(2), ['[压缩] 已开始压缩。', '[压缩] 压缩已中止。'])
+
+  // summary without end (abnormal): the pending K_end is dropped at the next boundary
+  h.compactionStart()
+  h.compactionSummary([{ type: 'text', text: 'T' }])
+  h.turnStart(2)
+  h.compactionEnd()
+  await h.settle()
+  assert.equal(h.inspect().compactSummary, false)
+  assert.equal(h.sent.includes('T'), false)
 })
 
 test('/output-interval same value reprocesses FIFO and cancels timer', async () => {

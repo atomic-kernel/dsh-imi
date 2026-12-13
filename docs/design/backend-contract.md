@@ -100,9 +100,9 @@ import { COMMANDS } from '@deepseek-harness-imi/dsh-imi/command-catalog'
 - 只读：数组和每个条目都 `Object.freeze`；顺序为 `/help` 顺序，仅供展示，不是语义。
 - 这是源码级静态只读数据，不是运行时接口：没有 ctx 服务、getter、IPC，也不在 `start`
   时协商。依赖方向不因此反转（数据不携带行为）。
-- **最终形态**：TS 重构（AGENTS.md TODO 4）后，命令目录保留为独立只读数据文件
-  （`.mjs` 或 dist 产物），backend 的静态 import 路径不随 core 主体 TS 化而消失；
-  具体路径在 TS 波次冻结。
+- **最终形态（已冻结）**：core 已 TS 化，命令目录是 `dist/input/command-catalog.js`
+  （源码 `src/input/command-catalog.ts`），经 package exports 子路径
+  `@deepseek-harness-imi/dsh-imi/command-catalog` 静态 import（上方示例即此路径）。
 - 目录表示「核心认识哪些命令」，不表示「当前一定可执行」；running gate、审批/问卷
   模态仍由核心判定。目录外的 `/xxx` 可能是 skill 或普通文本，backend 必须原样交给
   `input`。唯一例外：`/set-window-here` 由 backend 自有处理（见 §15），不上交

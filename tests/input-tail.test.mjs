@@ -76,7 +76,7 @@ test('异常隔离上移：单条 dispatch 抛错 → loop catch + 一条 ERROR_
     await flush()
     assert.ok(runner.warnings.some(line => line.includes('event loop dispatch failed')))
     assert.equal(runner.errors.length, 1) // 一条通用错误提示（notifyError → send actor）
-    assert.match(runner.errors[0], /^\[错误\]/)
+    assert.equal(runner.errors[0], '[ERROR] dsh-imi内部异常')
     // 后续事件照常处理。
     assert.match(host.sends().at(-1), /^session: s-1/)
     assert.equal(host.calls.filter(call => call.type === 'followup').length, 0)

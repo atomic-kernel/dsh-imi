@@ -15,7 +15,7 @@
 
 - [架构与设计原则](architecture.md)：定位、原则、进程/窗口边界、职责、安全与限制。
 - [backend 合同](backend-contract.md)：backend 导出的三个函数、注入的 input 回调、核心命令目录、过滤、引用、输出点、串行发送语义、窗口固定与 backend 自有命令（§15）。
-- [事件队列与处理循环](output-flow.md)：单一事件队列、单串行处理循环、send actor、交互事件化、批量丢弃括号、唤醒归因、宿主行为假设；状态显示/idle 标记的需求见 [status-flow](../requirements/status-flow.md)。
+- [事件队列与处理循环](output-flow.md)：单一事件队列、单串行处理循环、send actor、交互事件化、逐条丢失提示、唤醒归因、宿主行为假设；状态显示/idle 标记的需求见 [status-flow](../requirements/status-flow.md)。
 
 ## 原则
 

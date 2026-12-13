@@ -9,7 +9,7 @@ const DEFAULT_PREFS = {
   showTools: { pattern: /.*/, maxArgLines: 1 },
   showToolsResult: { pattern: /.*/, maxResultLines: 20 },
   showThinking: { enabled: true, maxLines: 20 },
-  showCompact: false,
+  showCompactSummary: { maxLines: 3 },
   showSubagentResult: true,
   argsLineWidth: 150,
   toolResultsLineWidth: 500,
@@ -1025,5 +1025,74 @@ test('C12 C markdown error/read/write use fences without a thematic break', () =
   assert.equal(
     render(write, p),
     '**[工具结果]** write\n\nUpdated file\n\n````diff\n- old\n+ new\n````',
+  );
+});
+
+// callId 标注（tools-and-rendering §1）：调用旁边没有结果时标调用头；
+// 没有调用在旁边的结果（C、非预期工具结果）标结果头。
+
+test('ID1 B without a result labels the call header with its callId', () => {
+  const block = { kind: 'tool', callId: 'c-42', name: 'bash', argsRaw: '{"command":"echo hi"}' };
+  assert.equal(render(block, prefs()), '[bash(callId: c-42)] (echo hi)');
+  assert.equal(render(block, prefs({ markdown: true })), '**bash(callId: c-42)**(`echo hi`)');
+  assert.equal(render({ ...block, argsRaw: '{"command":""}' }, prefs()), '[bash(callId: c-42)] ()');
+  assert.equal(render({ ...block, name: 'job_list', argsRaw: '{}' }, prefs()), '[job_list(callId: c-42)]');
+});
+
+test('ID2 B with its result does not label the call header', () => {
+  const block = { kind: 'tool', callId: 'c-42', name: 'bash', argsRaw: '{"command":"echo hi"}', result: { text: 'hi', isError: false } };
+  assert.equal(render(block, prefs()), '[bash] (echo hi)\nhi');
+});
+
+test('ID3 a result hidden by /show-tools-result keeps the plain call header', () => {
+  const block = { kind: 'tool', callId: 'c-42', name: 'bash', argsRaw: '{"command":"echo hi"}', result: { text: 'hi', isError: false } };
+  assert.equal(render(block, prefs({ showToolsResult: { pattern: /^never$/ } })), '[bash] (echo hi)');
+});
+
+test('ID4 A labels only the tool segments that have no result', () => {
+  const block = {
+    kind: 'assistant',
+    reasoningText: '',
+    text: 't',
+    segments: [
+      { callId: 'c-1', name: 'read', argsRaw: '{"file_path":"/a"}', result: { text: 'x', isError: false } },
+      { callId: 'c-2', name: 'bash', argsRaw: '{"command":"sleep 9"}' },
+    ],
+  };
+  const out = render(block, prefs());
+  assert.equal(out.includes('[read] /a'), true);
+  assert.equal(out.includes('[read(callId: c-1)]'), false);
+  assert.equal(out.includes('[bash(callId: c-2)] (sleep 9)'), true);
+});
+
+test('ID5 C labels the result header with its callId', () => {
+  const block = { kind: 'result', callId: 'c-42', name: 'bash', result: { text: 'hi', isError: false } };
+  assert.equal(render(block, prefs()), '[工具结果] bash(callId: c-42)\nhi');
+  assert.equal(
+    render(block, prefs({ markdown: true })).startsWith('**[工具结果]** bash(callId: c-42)\n\n'),
+    true,
+  );
+  assert.equal(render({ ...block, name: '' }, prefs()), '[工具结果] 工具(callId: c-42)\nhi');
+  // 没有 callId 的块形状：不标注，和以前一样。
+  assert.equal(render(resultBlock('read', { text: 'out', isError: false }), prefs()), '[工具结果] read\nout');
+});
+
+test('ID6 unfinished and unexpected tool events label their callId', () => {
+  assert.equal(
+    render({ kind: 'tool', callId: 'c-1', name: 'bash', argsRaw: '{}', unfinished: true }, prefs()),
+    '[WARNING：非预期未结束工具调用] bash(callId: c-1)',
+  );
+  assert.equal(
+    render({ kind: 'unexpected', variant: 'call', callId: 'c-1', name: 'bash', argsRaw: '{"command":"echo hi"}' }, prefs()),
+    '[WARNING：非预期工具调用] bash(callId: c-1) (echo hi)',
+  );
+  assert.equal(
+    render({ kind: 'unexpected', variant: 'result', callId: 'c-1', name: 'bash', result: { text: 'late', isError: false } }, prefs()),
+    '[WARNING：非预期工具结果] bash(callId: c-1)\nlate',
+  );
+  // 查不到调用记录时 name 已经是 `callId <id>`，不重复标注。
+  assert.equal(
+    render({ kind: 'unexpected', variant: 'result', callId: 'c-9', name: 'callId c-9', result: { text: 'late', isError: false } }, prefs()),
+    '[WARNING：非预期工具结果] callId c-9\nlate',
   );
 });

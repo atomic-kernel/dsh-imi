@@ -44,7 +44,7 @@ export function createFakeCtx({ projection, tokenMeter, logger } = {}) {
     hasListener: (name) => list(name).length > 0,
     errors,
     sessionProjections: {
-      snapshot(session, keys) {
+      getProjections(session, keys) {
         if (typeof projection === 'function') return projection(session, keys)
         if (projection && typeof projection === 'object') return projection
         return { values: {} }

@@ -1,12 +1,8 @@
 // /esc 层 3/4/5（design §8）。层 1/2 由 interactions 在分流前消费。
 //
-// M4 事件化：丢弃括号不再直调 machine.begin/endInputLossBatch，改为入队
-// BeginLoss/EndLoss marker 事件（flow §7）——括号内宿主同步 emit 的 discarded
-// 事件按入队序落在两 marker 之间，消费端合并为一条 DISCARD_TEXT。括号内
-// 有没有 await 都不再重要，顺序由事件队列保证。
+// cancel 时宿主同步 emit 的 agent/inbox/discarded 按入队序进入事件队列，消费端为
+// 每条被丢弃的消息各发一条丢失提示；这里不需要括号或合并。
 
-import { ESC_INTERRUPTED } from './texts.js'
-import type { CoreEvent } from '../events/queue.js'
 import type { Agent, Logger } from '../host.js'
 
 export interface EscDeps {
@@ -19,11 +15,9 @@ export interface EscDeps {
     cancel(): void
   }
   logger: Logger
-  pushEvent: (event: CoreEvent) => void
-  reply: (text: string, options?: { raw?: boolean }) => void
 }
 
-export function runEsc({ session, compact, logger, pushEvent, reply }: EscDeps): void {
+export function runEsc({ session, compact, logger }: EscDeps): void {
   let agent: Agent | null = null
   let status: string | null = null
   try {
@@ -34,15 +28,12 @@ export function runEsc({ session, compact, logger, pushEvent, reply }: EscDeps):
   }
 
   if (agent !== null && status === 'running') {
-    reply(ESC_INTERRUPTED)
-    // ---- 同一同步段：确认投递 → Begin marker → cancel → End marker，禁止 await ----
-    pushEvent({ type: 'marker', marker: 'BeginLoss' })
+    // 不单独回执（input-turn-control §4.2）：被丢弃的消息各有丢失提示，
+    // 回合结束时输出回合结束提示（output-flow §3.3）。
     try {
       agent.cancel({ kind: 'user' })
     } catch (error) {
       logger.warn('[dsh-imi:input] cancel failed: %o', error)
-    } finally {
-      pushEvent({ type: 'marker', marker: 'EndLoss' })
     }
     return
   }

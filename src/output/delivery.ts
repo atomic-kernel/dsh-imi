@@ -6,17 +6,12 @@ export interface LedgerEntry {
   steer: boolean
 }
 
-export interface LossBatch {
-  lost: boolean
-}
-
 export interface Ledger {
   entries: Map<string, LedgerEntry>
-  lossBatch: LossBatch | null
 }
 
 export function createLedger(): Ledger {
-  return { entries: new Map(), lossBatch: null }
+  return { entries: new Map() }
 }
 
 /** 登记；已存在返回 false（machine warn 并保持旧条目）。 */
@@ -42,7 +37,7 @@ export function discard(ledger: Ledger, id: string): boolean {
   return ledger.entries.delete(id)
 }
 
-/** 删除全部 claimed 未可见；返回是否有删除（machine 发至多一条 LOST_TEXT）。 */
+/** 删除全部 claimed 未可见；返回是否有删除（machine 发至多一条 WARN_TEXT）。 */
 export function failClaimed(ledger: Ledger): boolean {
   let dropped = false
   for (const [id, entry] of ledger.entries) {
@@ -54,14 +49,14 @@ export function failClaimed(ledger: Ledger): boolean {
   return dropped
 }
 
-/** 删除 pending+claimed；返回是否有删除（machine 发至多一条 DISCARD_TEXT）。 */
-export function failAll(ledger: Ledger): boolean {
-  const dropped = ledger.entries.size > 0
+/** 删除全部条目；返回删除条数（machine 每条发一条 DISCARD_TEXT）。 */
+export function failAll(ledger: Ledger): number {
+  const dropped = ledger.entries.size
   ledger.entries.clear()
   return dropped
 }
 
-/** 是否存在未 claimed 的条目（blocked 提示只认这个）。 */
+/** 是否存在未 claimed 的条目（inspect 用）。 */
 export function hasPending(ledger: Ledger): boolean {
   for (const entry of ledger.entries.values()) if (!entry.claimed) return true
   return false
@@ -75,23 +70,6 @@ export function size(ledger: Ledger): number {
 export function firstPendingId(ledger: Ledger): string | null {
   for (const [id, entry] of ledger.entries) if (!entry.claimed) return id
   return null
-}
-
-export function beginBatch(ledger: Ledger): void {
-  ledger.lossBatch = { lost: false }
-}
-
-/** @returns 本批是否丢失；无 batch 返回 undefined（no-op）。 */
-export function endBatch(ledger: Ledger): boolean | undefined {
-  if (ledger.lossBatch === null) return undefined
-  const lost = ledger.lossBatch.lost
-  ledger.lossBatch = null
-  return lost
-}
-
-/** 批量内一条丢弃：只置 lost，不单独发提示。 */
-export function noteBatchLoss(ledger: Ledger): void {
-  if (ledger.lossBatch !== null) ledger.lossBatch.lost = true
 }
 
 export function clearSteer(ledger: Ledger): void {

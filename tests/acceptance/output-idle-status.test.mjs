@@ -23,11 +23,15 @@ import {
 } from '../helpers/acceptance-asserts.mjs'
 import {
   AUTO_WAKE_TEXT,
-  BLOCKED_TEXT,
-  ERROR_TEXT,
+  COMPACT_ABORT_TEXT,
+  COMPACT_START_PREFIX,
+  DISCARD_TEXT,
   IDLE_TEXT,
-  LOST_TEXT,
   STEER_OK_TEXT,
+  TURN_ABORTED_TEXT,
+  TURN_MAX_TOKENS_TEXT,
+  TURN_UNKNOWN_TEXT,
+  WARN_TEXT,
 } from '../helpers/golden-texts.mjs'
 
 test('idle flush folds FIFO into an idle footer and does not emit D', async () => {
@@ -62,7 +66,7 @@ test('idle with an open B uses running footer and then D', async () => {
   await h.settle()
 
   assert.equal(h.texts().length, 2)
-  assertBodyContains(h.texts()[0], ['[bash] (sleep 1)'])
+  assertBodyContains(h.texts()[0], ['[bash(callId: c1)] (sleep 1)'])
   assertFooter(h.texts()[0], { status: 'running' })
   assert.equal(h.texts()[1], IDLE_TEXT)
 })
@@ -78,17 +82,13 @@ test('idle with an open but fully filtered B emits only D', async () => {
   assertSendTexts(h.texts(), [IDLE_TEXT])
 })
 
-test('manual compaction K blocks use idle footer but are not idle markers (no D)', async () => {
-  const prefs = defaultPrefs()
-  prefs.showCompact = true
-  const h = createMachineHarness({ agentStatus: 'idle', prefs })
+test('manual compaction K is realtime output without footer and is not an idle marker (no D)', async () => {
+  const h = createMachineHarness({ agentStatus: 'idle' })
   h.emit(compactionStart({ turn: null, time: 1000 }))
   h.emit(compactionEnd({ turn: null, time: 1000 }))
   await h.settle()
 
-  assert.equal(h.texts().length, 1)
-  assertFooter(h.texts()[0], { status: 'idle' })
-  assert.notEqual(h.texts()[0], IDLE_TEXT)
+  assert.deepEqual(h.texts(), [`${COMPACT_START_PREFIX}--/-- (--%)`, COMPACT_ABORT_TEXT]) // no footer, no D
 })
 
 test('auto wake emits an immediate marker for a non-user run', async () => {
@@ -126,15 +126,25 @@ test('non-anchor claim emits success before the idle marker', async () => {
   assertSendTexts(h.texts(), [STEER_OK_TEXT, IDLE_TEXT])
 })
 
-test('pending message across idle becomes the next run anchor without success', async () => {
+test('a wake anchor still unclaimed at idle is withdrawn as WARN; its cell is left to the idle marker', async () => {
   const h = createMachineHarness({ agentStatus: 'idle' })
   h.machine.inputBegin('m1', { steer: false })
   h.machine.noteDirectWake('m1')
-  h.status('running') // m1 is the first run anchor; leave it pending
-  h.status('idle') // pending survives idle
+  h.status('running') // run 已翻转，但没有任何 step 领取锚点（空 run、turn/start 写入失败）
+  h.status('idle')
   await h.settle()
-  assertSendTexts(h.texts(), [IDLE_TEXT])
 
+  assert.deepEqual(h.withdrawn, ['m1'])
+  assertSendTexts(h.texts(), [WARN_TEXT, IDLE_TEXT])
+  assert.equal(h.inspect().delivery.size, 0)
+})
+
+test('a message latched behind an idle wait still becomes the next run anchor without success', async () => {
+  // idle 期间到达的消息（如手动压缩期间被 latch）不经过 running → idle，不受撤回影响。
+  const h = createMachineHarness({ agentStatus: 'idle' })
+  h.machine.inputBegin('m1', { steer: false })
+  await h.settle()
+  assert.deepEqual(h.withdrawn, [])
   h.status('running') // latched run: m1 is the anchor, no auto marker
   h.claimed('m1') // anchor claim is silent
   h.emit(userMessage({ id: 'm1', text: 'hello', time: 1000 }))
@@ -142,7 +152,7 @@ test('pending message across idle becomes the next run anchor without success', 
   h.status('idle')
   await h.settle()
 
-  assertSendTexts(h.texts(), [IDLE_TEXT, IDLE_TEXT])
+  assertSendTexts(h.texts(), [IDLE_TEXT])
   assert.ok(!h.texts().includes(STEER_OK_TEXT))
 })
 
@@ -171,46 +181,64 @@ test('N generated before idle stays before the idle marker; N after idle is a ne
   assertFooter(texts[2], { status: 'idle' })
 })
 
-test('one fixed error per turn: agent/error then turn/end error; aborted is silent', async () => {
+test('turn/end notices: agent/error is ignored; error/aborted/max-tokens/blocked each emit one notice block', async () => {
   const h = createMachineHarness({ agentStatus: 'running' })
   h.agentError(1)
-  h.emit(turnEnd(1, { kind: 'error' }, 1000))
-  h.agentError(1)
   await h.settle()
-  assertSendTexts(h.texts(), [ERROR_TEXT])
+  assertSendTexts(h.texts(), [])
 
-  h.emit(turnEnd(2, { kind: 'aborted' }, 2000))
+  h.emit(turnEnd(1, { kind: 'error' }, 1000))
+  h.agentError(1) // 晚到的 agent/error 不再产生输出
+  await h.settle()
+  assert.equal(h.texts().length, 1)
+  assertBodyContains(h.texts()[0], [`${TURN_UNKNOWN_TEXT} {"kind":"error"}`])
+  assertFooter(h.texts()[0], { status: 'running' })
+
+  h.emit(turnEnd(2, { kind: 'aborted', reason: { kind: 'user' } }, 2000))
   h.emit(turnEnd(3, { kind: 'max-tokens' }, 3000))
   h.emit(turnEnd(4, { kind: 'blocked' }, 4000))
   await h.settle()
-  assertSendTexts(h.texts(), [ERROR_TEXT])
+  const added = h.texts().slice(1)
+  assert.equal(added.length, 3)
+  assertBodyContains(added[0], [TURN_ABORTED_TEXT])
+  assertBodyContains(added[1], [TURN_MAX_TOKENS_TEXT])
+  assertBodyContains(added[2], [`${TURN_UNKNOWN_TEXT} {"kind":"blocked"}`])
 })
 
-test('blocked turn with a pending delivery emits one possible-lost notice, no pending cleanup', async () => {
+test('idle withdraws the pending delivery; DISCARD precedes the idle marker and the ledger is empty', async () => {
   const h = createMachineHarness({ agentStatus: 'running' })
   h.machine.inputBegin('m1', { steer: false })
   h.emit(turnEnd(1, { kind: 'blocked' }, 1000))
   await h.settle()
 
-  assertSendTexts(h.texts(), [BLOCKED_TEXT])
+  // turn/end 本身不撤回，也不再有“blocked 且有 pending”的额外提示：只有回合结束提示。
+  assert.deepEqual(h.withdrawn, [])
+  assert.equal(h.texts().length, 1)
+  assertBodyContains(h.texts()[0], [`${TURN_UNKNOWN_TEXT} {"kind":"blocked"}`])
+  assertFooter(h.texts()[0], { status: 'running' })
 
-  // Pending delivery is not cleared: a later claim still succeeds as a non-anchor.
-  h.claimed('m1')
+  h.status('idle')
   await h.settle()
-  assertSendTexts(h.texts(), [BLOCKED_TEXT, STEER_OK_TEXT])
+  assert.deepEqual(h.withdrawn, ['m1'])
+  assertSendTexts(h.texts().slice(1), [DISCARD_TEXT, IDLE_TEXT])
+  assert.equal(h.inspect().delivery.size, 0)
 })
 
-test('blocked pending survives idle; state inference is the documented exception', async () => {
+test('withdrawn deliveries do not survive idle: every cell is settled before the idle marker', async () => {
   const h = createMachineHarness({ agentStatus: 'running' })
   h.machine.inputBegin('m1', { steer: false })
-  h.emit(turnEnd(1, { kind: 'blocked' }, 1000))
+  h.machine.inputBegin('m2', { steer: false })
+  h.emit(turnEnd(1, { kind: 'error' }, 1000))
   await h.settle()
+  assert.deepEqual(h.withdrawn, [])
 
   h.status('idle')
   await h.settle()
 
-  assertSendTexts(h.texts(), [BLOCKED_TEXT, IDLE_TEXT])
-  assert.equal(h.inspect().delivery.pending, true)
+  assert.deepEqual(h.withdrawn, ['m1', 'm2'])
+  assertSendTexts(h.texts().slice(1), [DISCARD_TEXT, DISCARD_TEXT, IDLE_TEXT])
+  assert.equal(h.inspect().delivery.size, 0)
+  assert.equal(h.inspect().delivery.pending, false)
 })
 
 test('steer success is a running state bubble and closes only its own cell', async () => {
@@ -301,7 +329,7 @@ test('auto marker and steer success coexist; neither cancels the other', async (
   assertSendTexts(h.texts(), [AUTO_WAKE_TEXT, STEER_OK_TEXT, IDLE_TEXT])
 })
 
-test('anchor claim followed by turn/end without visibility emits one LOST', async () => {
+test('anchor claim followed by turn/end without visibility emits one WARN', async () => {
   const h = createMachineHarness({ agentStatus: 'idle' })
   h.machine.inputBegin('m1', { steer: false })
   h.machine.noteDirectWake('m1')
@@ -310,7 +338,7 @@ test('anchor claim followed by turn/end without visibility emits one LOST', asyn
   h.emit(turnEnd(1, { kind: 'completed' }, 1000))
   await h.settle()
 
-  assertSendTexts(h.texts(), [LOST_TEXT])
+  assertSendTexts(h.texts(), [WARN_TEXT])
 })
 
 test('disposed agent resets output and emits one DISCARD for outstanding input', async () => {
@@ -319,5 +347,5 @@ test('disposed agent resets output and emits one DISCARD for outstanding input',
   h.disposed()
   await h.settle()
 
-  assertSendTexts(h.texts(), ['[消息] 已丢弃。'])
+  assertSendTexts(h.texts(), [DISCARD_TEXT])
 })

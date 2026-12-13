@@ -12,15 +12,23 @@ import {
   compactionStart,
   compactionSummary,
   reasoningStream,
+  stepEnd,
   stepStart,
   textStream,
   toolCall,
   toolResult,
+  turnEnd,
   turnStart,
   userMessage,
 } from '../helpers/acceptance-events.mjs'
-import { assertBodyContains, assertFooter, assertSendTexts } from '../helpers/acceptance-asserts.mjs'
-import { COMPACT_START_TEXT, SECTION_SEPARATOR } from '../helpers/golden-texts.mjs'
+import { assertBodyContains, assertFooter, assertNoFooter, assertSendTexts } from '../helpers/acceptance-asserts.mjs'
+import {
+  ATTEMPT_HEADER,
+  SECTION_SEPARATOR,
+  UNEXPECTED_CALL_TAG,
+  UNEXPECTED_RESULT_TAG,
+  UNFINISHED_CALL_TAG,
+} from '../helpers/golden-texts.mjs'
 
 function prepareTurn(h, { turn = 1, step = 1, time = 1000 } = {}) {
   h.emit(turnStart(turn, time))
@@ -101,9 +109,13 @@ test('toolSettleDelayMs=0 closes A and B immediately, later result becomes C', a
   h.emit(toolResult({ callId: 'call-bash', text: 'hi', time: 1000 }))
   await h.settle()
 
-  assertSendTexts(h.texts().map(text => text.split('\n')[0]), ['hello', '[bash] (echo hi)', '[工具结果] bash'])
+  // 调用和结果分开：调用头、结果头都标注 callId。
+  assertSendTexts(
+    h.texts().map(text => text.split('\n')[0]),
+    ['hello', '[bash(callId: call-bash)] (echo hi)', '[工具结果] bash(callId: call-bash)'],
+  )
   assert.equal(h.texts().length, 3)
-  assert.match(h.texts()[2], /^\[工具结果\] bash\nhi\nctx /u)
+  assert.match(h.texts()[2], /^\[工具结果\] bash\(callId: call-bash\)\nhi\nctx /u)
 })
 
 test('multiple B blocks keep tool-call order for ordered results', async () => {
@@ -137,13 +149,61 @@ test('late result after A window closes becomes an independent C block', async (
   assertBodyContains(h.texts()[1], ['[工具结果] bash', 'late'])
 })
 
-test('orphan tool/result only warns and never produces C', async () => {
+test('a tool result with no matching call is an unexpected event: realtime WARNING, never C', async () => {
   const h = createMachineHarness({ agentStatus: 'running' })
   h.emit(toolResult({ callId: 'missing', text: 'orphan', time: 1000 }))
   await h.settle()
 
-  assert.equal(h.texts().length, 0)
-  assert.ok(h.warnings.some(line => line.includes('orphan tool/result')))
+  assertSendTexts(h.texts(), [`${UNEXPECTED_RESULT_TAG} callId missing\norphan`])
+  assert.equal(h.inspect().fifo.length, 0)
+  assert.ok(h.warnings.some(line => line.includes('unexpected tool/result')))
+})
+
+test('a tool call or result arriving after its step ended is unexpected: realtime, no footer, not hidden by /show-*', async () => {
+  const prefs = defaultPrefs()
+  prefs.showTools = { pattern: /^never$/u, maxArgLines: 1 } // diagnostics ignore /show-*
+  const h = createMachineHarness({ agentStatus: 'running', toolSettleDelayMs: 500, prefs })
+  prepareTurn(h, { time: 1000 })
+  h.emit(stepEnd(1, 1, 1000))
+  await h.settle()
+
+  h.emit(toolCall({ callId: 'late-call', name: 'bash', args: '{"command":"echo hi"}', time: 1100 }))
+  h.emit(toolResult({ callId: 'late-call', text: 'late body', time: 1200 }))
+  await h.settle()
+
+  assertSendTexts(h.texts(), [
+    `${UNEXPECTED_CALL_TAG} bash(callId: late-call) (echo hi)`,
+    `${UNEXPECTED_RESULT_TAG} bash(callId: late-call)\nlate body`,
+  ])
+  for (const text of h.texts()) assertNoFooter(text)
+  assert.equal(h.inspect().openBlocks.length, 0)
+})
+
+test('a B still open at step/end is closed as an unfinished-tool block: one WARNING line, in the FIFO with a footer', async () => {
+  const prefs = defaultPrefs()
+  prefs.showTools = { pattern: /^never$/u, maxArgLines: 1 } // 诊断文本不受 /show-* 影响
+  const h = createMachineHarness({ agentStatus: 'running', toolSettleDelayMs: 5000, prefs })
+  prepareTurn(h, { time: 1000 })
+  h.emit(toolCall({ callId: 'c1', name: 'bash', args: '{"command":"sleep 9"}', time: 1000 }))
+  h.emit(stepEnd(1, 1, 1500))
+  await h.settle()
+
+  assertSendTexts(h.texts(), [`${UNFINISHED_CALL_TAG} bash(callId: c1)\nctx --/-- (--%) · running · -- tps · ttft --`])
+  assertFooter(h.texts()[0], { status: 'running' })
+  assert.equal(h.inspect().openBlocks.length, 0)
+  assert.ok(h.warnings.some(line => line.includes('step/end')))
+})
+
+test('a result after turn/end keeps its tool name; the still-open B does not absorb it', async () => {
+  const h = createMachineHarness({ agentStatus: 'running', toolSettleDelayMs: 5000 })
+  prepareTurn(h, { time: 1000 })
+  h.emit(toolCall({ callId: 'c1', name: 'bash', args: '{"command":"sleep 9"}', time: 1100 }))
+  h.emit(turnEnd(1, { kind: 'completed' }, 1200))
+  h.emit(toolResult({ callId: 'c1', text: 'too late', time: 1300 }))
+  await h.settle()
+
+  assertSendTexts(h.texts(), [`${UNEXPECTED_RESULT_TAG} bash(callId: c1)\ntoo late`])
+  assert.equal(h.inspect().openBlocks[0].hasResult, false)
 })
 
 test('attempt block renders thinking/body and the warning, then idle closes with D', async () => {
@@ -162,8 +222,8 @@ test('attempt block renders thinking/body and the warning, then idle closes with
   await h.settle()
 
   assert.equal(h.texts().length, 2)
-  assert.equal(h.texts()[0].split('\n')[0], '[思考]')
-  assertBodyContains(h.texts()[0], ['hmm', SECTION_SEPARATOR, 'partial', '[WARNING：回合中断]'])
+  assert.equal(h.texts()[0].split('\n')[0], ATTEMPT_HEADER)
+  assertBodyContains(h.texts()[0], [ATTEMPT_HEADER, '[思考]', 'hmm', SECTION_SEPARATOR, 'partial'])
   assertFooter(h.texts()[0], {})
   assert.equal(h.texts()[1], '[状态变更] idle')
 })
@@ -192,27 +252,24 @@ test('subagent N is hidden when showSubagentResult is off', async () => {
   assertSendTexts(h.texts(), ['[状态变更] idle'])
 })
 
-test('K_start always shows; K_summary honors showCompact', async () => {
-  const prefs = defaultPrefs()
-  const h = createMachineHarness({ agentStatus: 'running', prefs })
-  h.emit(compactionStart({ turn: 1, time: 1000 }))
-  h.emit(compactionSummary({ text: 'SUMMARY', time: 1000 }))
-  h.emit(compactionEnd({ turn: 1, time: 1000 }))
-  await h.settle()
+test('K_start and K_end always show; the summary body follows the line limit', async () => {
+  // The harness has no ctx source, so both K bubbles show the placeholder.
+  const kStart = '[压缩] 已开始压缩，当前ctx --/-- (--%)'
+  const kEnd = '[压缩] 压缩已结束，当前ctx --/-- (--%)'
+  const run = async (maxLines) => {
+    const prefs = defaultPrefs()
+    prefs.showCompactSummary = { maxLines }
+    const h = createMachineHarness({ agentStatus: 'running', prefs })
+    h.emit(compactionStart({ turn: 1, time: 1000 }))
+    h.emit(compactionSummary({ text: 'SUMMARY', time: 1000 }))
+    h.emit(compactionEnd({ turn: 1, time: 1000 }))
+    await h.settle()
+    for (const text of h.texts()) assertNoFooter(text)
+    return h.texts()
+  }
 
-  assert.equal(h.texts().length, 1)
-  assert.equal(h.texts()[0].split('\n')[0], COMPACT_START_TEXT)
-
-  const prefsOn = defaultPrefs()
-  prefsOn.showCompact = true
-  const h2 = createMachineHarness({ agentStatus: 'running', prefs: prefsOn })
-  h2.emit(compactionStart({ turn: 1, time: 1000 }))
-  h2.emit(compactionSummary({ text: 'SUMMARY', time: 1000 }))
-  await h2.settle()
-
-  assert.equal(h2.texts().length, 2)
-  assert.equal(h2.texts()[1].split('\n')[0], '[压缩摘要]')
-  assert.match(h2.texts()[1], /SUMMARY\nctx /u)
+  assert.deepEqual(await run(3), [kStart, `${kEnd}，摘要：\nSUMMARY`])
+  assert.deepEqual(await run(0), [kStart, kEnd]) // header only
 })
 
 test('questionnaire sentinel never creates tool cards or C', async () => {
