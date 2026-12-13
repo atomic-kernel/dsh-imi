@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 
 import {
   BOT,
+  callableLogger,
   createFakeApi,
   createFakeGateway,
   dmMessage,
@@ -114,4 +115,13 @@ test('runtime lifecycle: concurrent starts are guarded', async () => {
   releaseStart()
   await first
   await fixture.runtime.stop()
+})
+
+test('runtime lifecycle: accepts the callable DSH ctx.logger (typeof function)', async () => {
+  const logger = callableLogger()
+  const fixture = makeRuntime({ api: createFakeApi(), gateway: createFakeGateway(), logger })
+  await fixture.runtime.start()
+  await fixture.runtime.stop()
+  assert.equal(typeof logger, 'function')
+  assert.ok(logger.entries.some((entry) => entry.level === 'info'))
 })

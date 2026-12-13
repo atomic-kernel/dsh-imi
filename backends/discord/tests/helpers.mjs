@@ -26,6 +26,26 @@ export function silentLogger() {
   }
 }
 
+/**
+ * The real DSH/Cordis `ctx.logger` shape: a callable function object with the
+ * level methods attached (`typeof ctx.logger === 'function'`), not a plain
+ * object. Calling it returns a named child logger with the same shape.
+ */
+export function callableLogger(name = 'dsh-imi') {
+  const entries = []
+  const make = (label) => {
+    const push = (level) => (...args) => entries.push({ level, label, args })
+    const logger = () => make(`${label}.child`)
+    return Object.assign(logger, {
+      info: push('info'),
+      warn: push('warn'),
+      error: push('error'),
+      debug: push('debug'),
+    })
+  }
+  return Object.assign(make(name), { entries })
+}
+
 export function baseConfig(overrides = {}) {
   return {
     token: 'TESTTOKEN.abcdefghijklmnopqrstuvwxyz.0123456789',

@@ -76,7 +76,9 @@ export function createRuntime({
   clearTimeout: clearTimeoutImpl = clearTimeout,
 } = {}) {
   if (!config || typeof config !== 'object') throw new TypeError('createRuntime: config is required')
-  if (!logger || typeof logger !== 'object') throw new TypeError('createRuntime: logger is required')
+  // Host `ctx.logger` is a callable function object (see gateway.mjs); judge by
+  // the method, not by `typeof === 'object'`.
+  if (typeof logger?.warn !== 'function') throw new TypeError('createRuntime: logger is required')
   if (typeof sendInput !== 'function') {
     throw new TypeError('createRuntime: sendInput must be a function')
   }

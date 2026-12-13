@@ -82,7 +82,10 @@ export function createGateway({
   if (token.length > 512 || /[\s\u0000-\u001f\u007f]/.test(token)) {
     throw new TypeError('createGateway: token contains invalid characters')
   }
-  if (!logger || typeof logger !== 'object') {
+  // The host injects the Cordis `ctx.logger`, a callable function object with
+  // the level methods attached (typeof === 'function'); tests pass plain
+  // objects. Judge by the method, like the core does.
+  if (typeof logger?.warn !== 'function') {
     throw new TypeError('createGateway: logger is required')
   }
   if (typeof createWebSocket !== 'function') {

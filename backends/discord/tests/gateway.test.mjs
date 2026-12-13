@@ -10,6 +10,7 @@ import {
 import {
   BOT,
   FakeWebSocket,
+  callableLogger,
   createFakeScheduler,
   silentLogger,
 } from './helpers.mjs'
@@ -279,4 +280,20 @@ test('gateway: socket creation failures are retried, not thrown from start', asy
   scheduler.runNext()
   assert.equal(calls, 2)
   gateway.stop()
+})
+
+test('gateway: accepts the callable DSH ctx.logger (typeof function with level methods)', async () => {
+  const scheduler = createFakeScheduler()
+  const logger = callableLogger()
+  const gateway = createGateway({
+    token: TOKEN,
+    logger,
+    gatewayUrl: GATEWAY_URL,
+    createWebSocket: () => new FakeWebSocket(GATEWAY_URL),
+    setTimeout: scheduler.setTimeout,
+    clearTimeout: scheduler.clearTimeout,
+  })
+  gateway.stop()
+  assert.equal(typeof logger, 'function')
+  assert.equal(typeof logger.warn, 'function')
 })
