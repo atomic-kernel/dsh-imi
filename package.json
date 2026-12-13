@@ -1,6 +1,6 @@
 {
   "name": "@deepseek-harness-imi/dsh-imi",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "description": "Instant Messaging Interface for DeepSeek Harness",
   "license": "MIT",
@@ -53,6 +53,7 @@
     "backends/*/login",
     "cordis.patch.yml",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "scripts": {
@@ -63,13 +64,13 @@
     "setup-profile": "node scripts/setup-profile.mjs"
   },
   "dependencies": {
-    "@larksuiteoapi/node-sdk": "1.73.0",
     "@tencent-connect/qqbot-nodejs": "1.1.0",
     "@wecom/aibot-node-sdk": "1.0.7",
     "dingtalk-stream": "2.1.4",
     "qrcode-terminal": "0.12.0"
   },
   "devDependencies": {
+    "@larksuiteoapi/node-sdk": "1.73.0",
     "@types/node": "~22.0.0",
     "typescript": "~5.9.0"
   }

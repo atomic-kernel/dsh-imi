@@ -31,11 +31,14 @@ test('root manifest is a bundle + plugin with declared backend dependencies', ()
   assert.equal(manifest.engines.node, '>=22')
   assert.equal(typeof manifest.dependencies['@tencent-connect/qqbot-nodejs'], 'string')
   assert.equal(typeof manifest.dependencies['qrcode-terminal'], 'string')
+  // The Feishu SDK's transitive protobufjs postinstall makes DSH's pnpm refuse
+  // `dsh plugin add` (ERR_PNPM_IGNORED_BUILDS); it must stay out of dependencies.
+  assert.equal(manifest.dependencies['@larksuiteoapi/node-sdk'], undefined)
   assert.equal(manifest.peerDependencies, undefined)
-  assert.deepEqual(Object.keys(manifest.devDependencies ?? {}), ['@types/node', 'typescript'])
+  assert.deepEqual(Object.keys(manifest.devDependencies ?? {}), ['@larksuiteoapi/node-sdk', '@types/node', 'typescript'])
   assert.equal(manifest.scripts.test, 'npm run build && node --test tests/*.test.mjs tests/acceptance/*.test.mjs backends/*/tests/*.test.mjs tools/*/tests/*.test.mjs')
   assert.equal(manifest.scripts['setup-profile'], 'node scripts/setup-profile.mjs')
-  for (const entry of ['dist', 'backends/*/src', 'backends/*/login', 'cordis.patch.yml', 'README.md']) {
+  for (const entry of ['dist', 'backends/*/src', 'backends/*/login', 'cordis.patch.yml', 'README.md', 'CHANGELOG.md']) {
     assert.equal(manifest.files.includes(entry), true, `files missing ${entry}`)
   }
 })

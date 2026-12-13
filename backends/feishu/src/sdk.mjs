@@ -3,6 +3,10 @@
 // fake loader instead of importing the real package.
 
 const PACKAGE = '@larksuiteoapi/node-sdk'
+// Not a runtime dependency (its transitive protobufjs postinstall makes DSH's
+// pnpm refuse the profile install); see backends/feishu/docs/README.md. Keep the
+// version in sync with devDependencies.
+const INSTALL_HINT = 'npm install --include=dev --no-save --no-package-lock @larksuiteoapi/node-sdk@1.73.0'
 
 /**
  * Load the official SDK on demand. Kept as a function so tests can replace it
@@ -16,7 +20,7 @@ export async function loadSdk(importModule = (specifier) => import(specifier)) {
     return await importModule(PACKAGE)
   } catch (error) {
     throw new Error(
-      `dsh-imi feishu: missing dependency ${PACKAGE}; run "npm install" in the dsh-imi source directory`,
+      `dsh-imi feishu: missing dependency ${PACKAGE}; run "${INSTALL_HINT}" in the dsh-imi package directory`,
       { cause: error },
     )
   }

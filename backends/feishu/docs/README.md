@@ -13,7 +13,7 @@
 - 从同一份 dsh-imi 源码创建 profile：
 
 ```sh
-# 源码方式先安装依赖（feishu backend 使用 @larksuiteoapi/node-sdk）
+# 源码方式先安装依赖（仓库根 npm install 会连 devDependencies 里的飞书 SDK 一起装）
 cd <dsh-imi源码目录> && npm install
 dsh plugin --profile dsh-imi-feishu add <dsh-imi源码目录>
 dsh --profile dsh-imi-feishu
@@ -21,6 +21,26 @@ dsh --profile dsh-imi-feishu
 
 创建出来的 profile 是完整的；在它的 `cordis.patch.yml` 里写 `backend: feishu`
 和下面的配置。一个进程只登录一个飞书应用/机器人；不同应用用不同 profile。
+
+## 安装 SDK（npm 安装时必须手动）
+
+`@larksuiteoapi/node-sdk` **不是** dsh-imi 的运行时依赖，只列在 `devDependencies`：
+它的传递依赖 `protobufjs` 带 install script，会让 DSH 的 pnpm 以
+`ERR_PNPM_IGNORED_BUILDS` 拒绝 `dsh plugin add`。源码安装时仓库根 `npm install`
+已带上 SDK；通过 npm 安装 dsh-imi 后，在已安装包的根目录执行：
+
+```sh
+cd ~/.dsh/profiles/<profile>/node_modules/@deepseek-harness-imi/dsh-imi
+npm install --include=dev --no-save --no-package-lock @larksuiteoapi/node-sdk@1.73.0
+```
+
+- 设置了 `DSH_HOME` 时路径为 `$DSH_HOME/profiles/<profile>/node_modules/...`。
+- `--include=dev`：SDK 列在 `devDependencies`，环境设置 `NODE_ENV=production` 时 npm 会
+  把它当作已满足而跳过；`--no-save` 不改包的 `package.json`；精确版本 `1.73.0`，
+  升级 SDK 前先跑回归。
+- 未安装时 `imi_backend_start` 失败并提示：
+  `dsh-imi feishu: missing dependency @larksuiteoapi/node-sdk; run "npm install --include=dev --no-save --no-package-lock @larksuiteoapi/node-sdk@1.73.0" in the dsh-imi package directory`
+- 升级或重装 dsh-imi 后需要重新执行。
 
 ## 应用与凭据
 

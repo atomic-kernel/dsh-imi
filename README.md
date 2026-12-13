@@ -197,7 +197,7 @@ bot [bash] (npm test)
 ### 环境
 
 - Node.js >= 22
-- 已安装 DeepSeek Harness，`dsh` 在 `PATH` 中
+- 已安装 DeepSeek Harness，`dsh` 在 `PATH` 中（当前按 0.3.0-rc.1 验证）
 - 一个可用的 IM backend：QQ / 微信 / Telegram / 飞书 / 企业微信 / 钉钉 / Discord / Slack / WhatsApp 凭据，或本地 fake-tui
 
 ### 安装
@@ -209,7 +209,8 @@ dsh plugin --profile imi add @deepseek-harness-imi/dsh-imi
 ```
 
 npm 方式不需要 clone、`npm install` 或 `setup-profile`；装完后直接看下面的
-[选择 backend 并启动](#选择-backend-并启动)。
+[选择 backend 并启动](#选择-backend-并启动)。DSH Web 也可以在 **Plugins → Add plugin**
+里填入包名安装，效果相同。
 
 从源码安装：
 
@@ -234,8 +235,10 @@ node scripts/setup-profile.mjs imi --dry-run
 `~/.dsh/profiles/imi/cordis.patch.yml`；设置了 `DSH_HOME` 时使用
 `$DSH_HOME/profiles/imi/`。
 
-WhatsApp backend 的 Baileys 依赖不随 npm/源码安装默认拉取；使用前按
-[WhatsApp 文档](backends/whatsapp/docs/README.md) 手动安装并确认 GPL/native 风险。
+WhatsApp 的 Baileys 与飞书的 `@larksuiteoapi/node-sdk` 都不随 npm 包依赖发布（源码安装时
+飞书 SDK 由仓库根 `npm install` 带上）；通过 npm 安装后，使用这两个 backend 前按
+[WhatsApp 文档](backends/whatsapp/docs/README.md) / [飞书文档](backends/feishu/docs/README.md)
+手动安装到包目录，WhatsApp 还需确认 GPL/native 风险。
 
 ### 选择 backend 并启动
 
@@ -284,7 +287,7 @@ fake-tui 用于本地联调，需要先启动 fake chat server，并设置 `user
 | `qq` | QQ 开放平台 Bot | 群聊 / 私聊，文本 | 已实现；真机联调进行中 |
 | `wechat` | 微信个人号 iLink | 私聊，文本 | 已实现；真机联调进行中 |
 | `telegram` | Telegram Bot API 长轮询 | 私聊 / 群聊，文本 + 引用 + forum topic | 已实现；真机联调进行中 |
-| `feishu` | 飞书企业自建应用长连接 | 私聊 / 群聊，文本 + 引用 + 话题 | 已实现；真机联调进行中 |
+| `feishu` | 飞书企业自建应用长连接 | 私聊 / 群聊，文本 + 引用 + 话题 | 已实现；SDK 需手动安装；真机联调进行中 |
 | `wecom` | 企业微信智能机器人官方 WebSocket | 私聊 / 群聊 @，文本 + 引用 | 已实现；真机联调进行中 |
 | `dingtalk` | 钉钉 Stream Mode 长连接 | 私聊 / 群聊 @，文本 + 引用 | 已实现；真机联调进行中 |
 | `discord` | Discord Gateway v10 + REST v10 | 私聊 / 服务器频道 @，文本 + 引用 | 已实现；真机联调进行中 |
@@ -295,6 +298,8 @@ fake-tui 用于本地联调，需要先启动 fake chat server，并设置 `user
 - Telegram forum topic 与飞书话题只作为**输出点路由**，不拆会话、不提供线程面板。
 - 企业微信 / 钉钉 / Discord / Slack / WhatsApp 首版不实现卡片、按钮、流式编辑、
   Thread 创建、媒体、已读/typing；仅企业微信和钉钉分别依赖官方 SDK。
+- 飞书 SDK `@larksuiteoapi/node-sdk` 不随 npm 包依赖发布：它的传递依赖 `protobufjs` 带
+  install script，会让 DSH 的 pnpm 拒绝安装；npm 安装后按飞书文档手动装到包目录。
 - QQ / 微信 / Telegram / 飞书 / 企业微信 / 钉钉 / Discord / Slack / WhatsApp 都有平台额度或频率限制，多工具回合建议先用
   `/show-tools` 降低气泡数，或用 `/output-interval` 聚合输出。
 - 新增平台只需要实现一个 backend：连接、过滤、引用、输出点与窗口固定、分段和发送。
@@ -420,11 +425,10 @@ model/effort/permission/preset 用户级共享，只保存“下一次新会话�
 
 dsh-imi 处于 **early preview**：核心行为、配置和文档都可能调整。
 
-- npm：[`@deepseek-harness-imi/dsh-imi@0.1.0`](https://www.npmjs.com/package/@deepseek-harness-imi/dsh-imi) 已发布。
-- 本仓库新增的企业微信、钉钉、Discord、Slack、WhatsApp backend 尚未随 npm 版本发布；当前从源码安装使用。
+- npm：[`@deepseek-harness-imi/dsh-imi`](https://www.npmjs.com/package/@deepseek-harness-imi/dsh-imi) 已发布，全部 backend 随包发布；变更见 [CHANGELOG.md](CHANGELOG.md)。
 - 核心模块（窗口 / 会话、输入、交互、输出流控、agent preset）已完成。
 - 测试分层：核心单测、需求验收（L1/L2）、backend 单测、fake-gateway；L3 真实链路已通过（默认 opt-in，不阻塞普通测试）。
-- QQ / 微信 / Telegram / 飞书 / 企业微信 / 钉钉 / Discord / Slack / WhatsApp backend 已实现；真实账号联调（扫码 / token / 应用权限 / 长连接、被动回复、平台额度、`context_token`）仍在进行。WhatsApp 的 Baileys 依赖需按文档手动安装。
+- QQ / 微信 / Telegram / 飞书 / 企业微信 / 钉钉 / Discord / Slack / WhatsApp backend 已实现；真实账号联调（扫码 / token / 应用权限 / 长连接、被动回复、平台额度、`context_token`）仍在进行。WhatsApp 的 Baileys 与飞书的 SDK 依赖需按文档手动安装。
 - 生产环境使用前请设置 `allowedUsers` 白名单，并先小范围验证。
 
 ## 限制
@@ -445,6 +449,7 @@ dsh-imi 处于 **early preview**：核心行为、配置和文档都可能调整
 ## 文档
 
 - [文档索引](docs/README.md)
+- [CHANGELOG.md](CHANGELOG.md)：版本与变更记录。
 - [需求](docs/requirements/README.md)：窗口 / 会话、输入 / 插话 / `/esc`、审批 / 问卷、输出流控、状态、footer、工具渲染、命令、preset。
 - [设计](docs/design/README.md)：设计原则 / 边界、backend 合同、FIFO / 流控 / 发送链。
 - [研究](docs/research/README.md)：DSH / dsh-tui 的事件序列、异步、压缩、输入、输出通道、思考、工具、指标。
