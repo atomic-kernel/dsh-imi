@@ -3,6 +3,21 @@
 记录 dsh-imi 的用户可见变更；格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循语义化版本。
 
+## [0.2.1] - 2026-12-14
+
+### 变更
+
+- 兼容 DSH 0.2.2-rc.5 与 0.3.0-rc.1 两个版本：`sessionProjections` 消费改为按方法
+  feature-detect（`getProjections` 优先，0.2.2-rc.5 回落 `snapshot`）。
+- agent preset 官方声明改为启动时从宿主 DSH 安装运行时读取
+  （`@deepseek-ai/dsh-web-app/presets/<id>.patch.yml`），不再携带离线生成的静态声明
+  数据——升级或切换 DSH 版本无需重新发布 dsh-imi；`yaml` 成为运行时依赖。
+
+### 修复
+
+- 静态 preset 声明与 DSH 版本错配导致默认配置建不了会话（首条消息只回
+  `[INFO] 消息已丢弃。`）的问题从根上消除。
+
 ## [0.2.0] - 2026-12-14
 
 ### 新增

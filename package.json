@@ -1,6 +1,6 @@
 {
   "name": "@deepseek-harness-imi/dsh-imi",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "type": "module",
   "description": "Instant Messaging Interface for DeepSeek Harness",
   "license": "MIT",
