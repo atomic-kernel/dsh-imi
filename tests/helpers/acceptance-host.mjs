@@ -573,7 +573,7 @@ function createHostServices({ clock, config, dirs, skills, projection, tokenMete
       },
     },
     sessionProjections: projection === undefined ? ctxProjectionStub() : {
-      getProjections: () => projection,
+      snapshot: () => projection,
     },
     tokenMeter: tokenMeter === undefined ? ctxTokenMeterStub() : {
       contextPressure: () => tokenMeter,
@@ -581,7 +581,7 @@ function createHostServices({ clock, config, dirs, skills, projection, tokenMete
   }
 
   function ctxProjectionStub() {
-    return { getProjections: () => ({ values: {} }) }
+    return { snapshot: () => ({ values: {} }) }
   }
   function ctxTokenMeterStub() {
     return { contextPressure: () => undefined }

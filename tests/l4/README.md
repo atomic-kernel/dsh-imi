@@ -40,6 +40,9 @@ tests/l4/
     output-blocks / output-async-compact / output-accumulation
     output-render-tools / output-format-footer
     interactions / interactions-questionnaire / window-session
+    preset-anchors（无 DSH_INSTALL_DIR 的真实启动：宿主 preset 声明解析）
+    preset-patch-parity（自装 dsh-imi/dsh-tui@latest 两侧 profile + --dump-config
+      的 preset-patch 行一致性；缺 dsh/pnpm/registry 时 skip）
 ```
 
 ## 1. 五分钟上手

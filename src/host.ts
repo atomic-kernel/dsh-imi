@@ -137,9 +137,12 @@ export interface PressureView {
   values?: { contextPressure?: PressureView }
 }
 
-/** ctx.sessionProjections 使用面。getProjections 自 DSH 0.3.0-rc.1 起取代已 @deprecated 的 snapshot()，调用形状相同。 */
+/** ctx.sessionProjections 使用面。getProjections 自 DSH 0.3.0-rc.1 起取代已 @deprecated 的
+ * snapshot()，调用形状相同；0.2.2-rc.5 仅有 snapshot()。两者声明为可选，消费点
+ * （machine currentCtx）按方法调用形式 feature-detect 以保 this。 */
 export interface SessionProjectionsService {
-  getProjections(session: SessionRef, fields: string[]): PressureView | undefined
+  getProjections?(session: SessionRef, fields: string[]): PressureView | undefined
+  snapshot?(session: SessionRef, fields: string[]): PressureView | undefined
 }
 
 export interface TokenMeterService {

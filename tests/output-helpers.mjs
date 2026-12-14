@@ -51,10 +51,16 @@ export function createCtx(options = {}) {
       for (const fn of [...(handlers.get(name) ?? [])]) fn(...args)
     },
     handlers,
+    // 0.2.2-rc.5 只有 snapshot()；`projectionsApi: 'getProjections'` 覆盖 0.3.0-rc.1 分支。
+    // 方法形式 + this 标记：machine 若改成裸函数引用（丢 this）会在此抛错。
     sessionProjections: {
-      getProjections: (session, keys) => options.projection
-        ? options.projection(session, keys)
-        : { values: {} },
+      marker: 'bound',
+      [options.projectionsApi === 'getProjections' ? 'getProjections' : 'snapshot'](session, keys) {
+        if (this.marker !== 'bound') throw new Error('sessionProjections this lost')
+        return options.projection
+          ? options.projection(session, keys)
+          : { values: {} }
+      },
     },
     tokenMeter: {
       contextPressure: (session) => options.tokenMeter

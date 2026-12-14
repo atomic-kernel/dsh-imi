@@ -1,23 +1,27 @@
 // Agent presets: official roster registration, preset-patch rows and the
 // `/preset` choice. Zero DSH imports: the registry/loader/persistence services
-// arrive through ctx, and the official declarations are static data generated
-// by scripts/sync-presets.mjs.
+// arrive through ctx. Official declarations are read at runtime from the
+// installed DSH (`@deepseek-ai/dsh-web-app/presets/<id>.patch.yml`, the
+// dsh-tui approach): `!!js` scalars stay unevaluated, and the registering ctx
+// is extended with the yml path as baseUrl so loader expressions and row
+// package resolution anchor to the host install. No generated data to keep
+// in sync across DSH upgrades.
 
 import { createRequire } from 'node:module'
-import { dirname, join } from 'node:path'
-import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 
-import { DEFINITIONS } from './definitions.js'
-import { PRESET_PATCH_MODULE } from './meta.js'
+import { parse } from 'yaml'
+
+import { PRESET_IDS, PRESET_PATCH_MODULE } from './meta.js'
 import { PrefsStore } from '../window/prefs.js'
 import type { Logger, HostContext, Agent, LoaderEntry } from '../host.js'
 
-export { PRESET_PATCH_MODULE }
+export { PRESET_IDS, PRESET_PATCH_MODULE }
 
-/** preset 定义（官方 roster 静态数据；形状取自 definitions 的元素类型）。 */
-/** preset 定义（官方 roster 静态数据；行树处理走宽化 PresetRow 视图）。 */
+/** preset 定义（上游 yml 的 config 形状；行树处理走宽化 PresetRow 视图）。 */
 export interface PresetDefinition {
   id: string
   plugins: readonly unknown[]
@@ -67,10 +71,6 @@ function safe<T>(read: () => T, fallback: T): T {
   } catch {
     return fallback
   }
-}
-
-function clone<T>(value: T): T {
-  return structuredClone(value)
 }
 
 function warnWith(logger: Logger | undefined): (message: string) => void {
@@ -153,55 +153,74 @@ export function applyRowPatches(
   return { ...definition, plugins }
 }
 
-function resolveBaseUrl(ctx: HostContext, override: string | undefined): string {
-  if (typeof override === 'string' && override !== '') return override
-  const install = process.env.DSH_INSTALL_DIR
-  if (typeof install === 'string' && install !== '') {
-    return pathToFileURL(join(install, 'node_modules', '@deepseek-ai', 'dsh-base', '')).href
-  }
-  // Any dsh-base row's patch directory is a DSH-install-relative anchor, so
-  // `createRequire(baseUrl)` can still resolve the preset's own packages.
-  for (const entry of safe<LoaderEntry[]>(() => [...ctx.loader.entries()], [])) {
-    const base = entry?.parent?.tree?.ctx?.baseUrl
-    if (typeof base === 'string' && base.includes('/node_modules/')) return base
-  }
-  return ctx.baseUrl
-}
+// ---------------------------------------------------------------- upstream declarations
 
-function resolveSkillsDir(override: string | undefined): string | undefined {
-  if (typeof override === 'string' && override !== '') return override
-  const install = process.env.DSH_INSTALL_DIR
-  if (typeof install === 'string' && install !== '') {
-    const candidate = join(install, 'node_modules', '@deepseek-ai', 'dsh-agent-preset', 'skills')
-    if (existsSync(candidate)) return candidate
+/**
+ * Read one upstream preset declaration（dsh-tui `readPresetPatch` 的移植）：
+ * parse the yml with the `!!js` custom tag preserved as `{ __jsExpr }` —
+ * unevaluated, only the owning plugin loader may evaluate it — then shape
+ * check. Throws on an invalid declaration.
+ */
+export function readPresetPatch(path: string): PresetDefinition {
+  const patches: unknown = parse(readFileSync(path, 'utf8'), {
+    customTags: [{ tag: 'tag:yaml.org,2002:js', resolve: (value: string) => ({ __jsExpr: value }) }],
+  })
+  if (Array.isArray(patches) && patches.length === 1) {
+    const row = (patches[0] as { insert?: Array<{ name?: unknown; config?: unknown }> | undefined })?.insert?.[0]
+    const config = row?.config as { id?: unknown; plugins?: unknown } | undefined
+    if (row?.name === '@deepseek-ai/dsh-agent-preset'
+      && typeof config?.id === 'string' && Array.isArray(config?.plugins)) {
+      return config as PresetDefinition
+    }
   }
-  try {
-    const require = createRequire(process.argv[1] ?? import.meta.url)
-    return join(dirname(require.resolve('@deepseek-ai/dsh-agent-preset/package.json')), 'skills')
-  } catch {
-    return undefined
-  }
+  throw new Error(`dsh-imi: invalid upstream preset declaration: ${path}`)
 }
 
 /**
- * The official standard/cordis presets derive the bundled dsh-doc skill
- * directory from the loader's `baseUrl`. dsh-imi registers the declaration
- * from its own module, so pin the same directory as a literal when it can be
- * resolved; otherwise leave the loader expression untouched.
+ * 宿主安装锚点（定位装在哪的 DSH），按命中概率排序：
+ * profileContext.installAnchor → DSH_INSTALL_DIR → 插件 baseUrl → loader 行。
+ * 插件经 `dsh plugin add` 装进 profile 树，profile pnpm 里没有 dsh-web-app，
+ * 也不经 peerDependencies 拿到宿主树——所以第一锚点必须是宿主自己提供的
+ * `profileContext`（profile boot 在 hostCtx 上 provide；`installAnchor` =
+ * `<安装>/package.json`，dsh-shell-env 派生 DSH_INSTALL_DIR 用同一事实源）。
  */
-function pinSkillsDir(definition: PresetDefinition, skillsDir: string | undefined): PresetDefinition {
-  if (skillsDir === undefined) return definition
-  const walk = (rows: PresetRow[]): PresetRow[] => rows.map((row) => {
-    if (row?.id === 'skill-filesystem' && isRecord(row.config)
-      && Array.isArray((row.config as { customSkillDirs?: unknown }).customSkillDirs)) {
-      return { ...row, config: { ...row.config, customSkillDirs: [skillsDir] } }
+function installAnchors(ctx: HostContext): string[] {
+  const anchors: string[] = []
+  const profileContext = safe(
+    () => (ctx as { get?: (name: string) => unknown }).get?.('profileContext'),
+    undefined,
+  ) as { installAnchor?: unknown } | undefined
+  if (typeof profileContext?.installAnchor === 'string' && profileContext.installAnchor !== '') {
+    anchors.push(profileContext.installAnchor)
+  }
+  const install = process.env.DSH_INSTALL_DIR
+  if (typeof install === 'string' && install.trim() !== '') {
+    anchors.push(join(install.trim(), 'package.json'))
+  }
+  if (typeof ctx.baseUrl === 'string' && ctx.baseUrl !== '') anchors.push(ctx.baseUrl)
+  // 任意 dsh-base 行的安装相对锚（含 /node_modules/ 的 baseUrl）。
+  for (const entry of safe<LoaderEntry[]>(() => [...ctx.loader.entries()], [])) {
+    const base = entry?.parent?.tree?.ctx?.baseUrl
+    if (typeof base === 'string' && base.includes('/node_modules/') && !anchors.includes(base)) anchors.push(base)
+  }
+  return anchors
+}
+
+/**
+ * Resolve one upstream preset yml from the installed DSH: try every install
+ * anchor in order. Returns undefined when none resolves the spec (a host
+ * without `@deepseek-ai/dsh-web-app`, or an unexpected install layout).
+ */
+export function resolvePresetYml(ctx: HostContext, id: string): string | undefined {
+  const spec = `@deepseek-ai/dsh-web-app/presets/${id}.patch.yml`
+  for (const anchor of installAnchors(ctx)) {
+    try {
+      return createRequire(anchor).resolve(spec)
+    } catch {
+      // next anchor
     }
-    if (row?.group === true && Array.isArray(row.config)) {
-      return { ...row, config: walk(row.config as PresetRow[]) }
-    }
-    return row
-  })
-  return { ...definition, plugins: walk(asRows(definition.plugins)) }
+  }
+  return undefined
 }
 
 /** 持久化 handle 视图（readRecordedPreset 消费面）。 */
@@ -284,34 +303,47 @@ export interface PresetController {
   available(): boolean
 }
 
+/** 上游声明读取结果：definition + 注册锚（yml 路径；测试注入可省略 path）。 */
+export interface UpstreamDeclaration {
+  path?: string
+  definition: PresetDefinition
+}
+
 /**
  * Preset registration + `/preset` state. All methods are no-ops when the host
  * has no agent-preset registry (unit fakes and rosterless compositions).
+ * Upstream declarations are read from the installed DSH at init time.
  *
  * @param deps.ctx 宿主 ctx（agentPresets/loader/extend/effect）
  * @param [deps.config] 核心配置（默认 preset 名）
- * @param [deps.definitions] 官方 roster（默认 DEFINITIONS）
+ * @param [deps.readDeclaration] 声明读取接缝（默认从宿主安装 yml 解析；测试注入）
  * @param [deps.prefsDir] 偏好目录（测试注入）
- * @param [deps.baseUrl] loader baseUrl 覆盖（测试注入）
- * @param [deps.skillsDir] skills 目录覆盖（测试注入）
  */
 export function createPresetController(
   {
-    ctx, logger, config = {}, definitions = DEFINITIONS, prefsDir, baseUrl, skillsDir,
+    ctx, logger, config = {}, readDeclaration, prefsDir,
   }: {
     ctx: HostContext
     logger: Logger
     config?: { preset?: string }
-    definitions?: readonly PresetDefinition[]
+    readDeclaration?: (id: string) => UpstreamDeclaration | undefined
     prefsDir?: string
-    baseUrl?: string
-    skillsDir?: string
   } = {} as never,
 ): PresetController {
   if (ctx === null || typeof ctx !== 'object') throw new Error('createPresetController: missing ctx')
   const warn = warnWith(logger)
   const store = new PrefsStore(prefsDir ?? join(homedir(), '.dsh-imi'), { logger })
   let preferred: string | null = null
+
+  const readUpstream = (id: string): UpstreamDeclaration | undefined => {
+    const path = resolvePresetYml(ctx, id)
+    if (path === undefined) {
+      warn(`dsh-imi: cannot locate preset declaration "${id}.patch.yml" in the DSH install`)
+      return undefined
+    }
+    return { path, definition: readPresetPatch(path) }
+  }
+  const readOne = readDeclaration ?? readUpstream
 
   const registry = (): RegistryView => ctx.agentPresets as unknown as RegistryView
   const available = (): boolean => registry() !== undefined
@@ -401,23 +433,31 @@ export function createPresetController(
     }
 
     const patches = readPresetPatches(ctx.loader as unknown as PatchLoader, warn)
-    const base = resolveBaseUrl(ctx, baseUrl)
-    const skills = resolveSkillsDir(skillsDir)
-    for (const definition of definitions) {
-      if (declared.has(definition.id)) continue
-      const patched = applyRowPatches(clone(definition), patches.get(definition.id), warn)
-      const next = pinSkillsDir(patched, skills)
+    let resolved = 0
+    for (const id of PRESET_IDS) {
+      if (declared.has(id)) continue
       try {
-        const owner = typeof ctx.extend === 'function' ? ctx.extend({ baseUrl: base }) : ctx
+        const upstream = readOne(id)
+        if (upstream === undefined || upstream === null) continue // 读取方已 warn
+        resolved += 1
+        const next = applyRowPatches(upstream.definition, patches.get(id), warn)
+        // 注册锚 = yml 自身路径（dsh-tui 同款）：行内 __jsExpr 与行插件名解析
+        // 都落在宿主安装树内。无 path（测试注入）时不 extend，直接用 ctx。
+        const owner = typeof upstream.path === 'string' && typeof ctx.extend === 'function'
+          ? ctx.extend({ baseUrl: pathToFileURL(upstream.path).href })
+          : ctx
         const service = typeof (owner as { get?: unknown }).get === 'function'
           ? ((owner as unknown as { get(name: string): unknown }).get('agentPresets') ?? registry())
           : registry()
         const dispose = await (service as RegistryView).register(next)
         if (typeof ctx.effect === 'function') ctx.effect(() => dispose)
-        declared.add(definition.id)
+        declared.add(id)
       } catch (error) {
-        warn(`dsh-imi: register preset "${definition.id}" failed: ${reasonOf(error)}`)
+        warn(`dsh-imi: register preset "${id}" failed: ${reasonOf(error)}`)
       }
+    }
+    if (resolved === 0 && declared.size === 0) {
+      warn('dsh-imi: no preset declarations available; preset roster is empty')
     }
     for (const preset of patches.keys()) {
       if (!declared.has(preset)) warn(`dsh-imi: preset-patch names an unknown preset "${preset}"`)

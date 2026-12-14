@@ -110,10 +110,12 @@ IM 客户端 ── IM 协议 ── IM 服务器/网关
 
 核心不负责：判断是否 `@`/私聊/引用、记录 sender/message id、维护输出点、平台分段、重放 `send`。
 
-Agent preset 的实现边界：dsh-imi 注册官方 preset 声明（static 数据由 DSH 安装生成），读取 profile
-的 `@deepseek-harness-imi/dsh-imi/preset-patch` 行，按 row id 替换声明内 `config`；DSH
-`agentPresets` 负责编译、激活、挂载和会话记录。dsh-imi 不实现工具/提示词，也不在会话切换时
-重放历史 preset 组成。
+Agent preset 的实现边界：dsh-imi 在启动时从宿主安装读取官方 preset 声明
+（`@deepseek-ai/dsh-web-app/presets/<id>.patch.yml`；`!!js` 表达式不求值原样透传，注册锚
+为 yml 自身路径，行解析落在宿主安装树内——升级/切换 DSH 版本无需重新生成数据），读取
+profile 的 `@deepseek-harness-imi/dsh-imi/preset-patch` 行，按 row id 替换声明内 `config`；
+DSH `agentPresets` 负责编译、激活、挂载和会话记录。dsh-imi 不实现工具/提示词，也不在会话
+切换时重放历史 preset 组成。
 
 backend 不负责：创建/恢复会话、解析命令、审批/问答业务语义、窗口状态、偏好文件。
 

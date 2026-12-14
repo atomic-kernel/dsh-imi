@@ -980,7 +980,19 @@ function currentCtx(machine: MachineState): FooterCtx {
   const read = <T>(fn: () => T): T | undefined => {
     try { return fn() } catch { return undefined }
   }
-  const view = read(() => ctx.sessionProjections.getProjections(mainAgent.session, ['contextPressure'])?.values?.contextPressure)
+  // getProjections 自 0.3.0-rc.1 起取代 snapshot（0.2.2-rc.5 仅有 snapshot）。
+  // 必须以方法调用形式 feature-detect（snapshot 是类方法，裸函数引用丢 this）；
+  // 两者皆缺 → undefined，走 tokenMeter fallback。
+  const view = read(() => {
+    const projections = ctx.sessionProjections
+    if (typeof projections.getProjections === 'function') {
+      return projections.getProjections(mainAgent.session, ['contextPressure'])
+    }
+    if (typeof projections.snapshot === 'function') {
+      return projections.snapshot(mainAgent.session, ['contextPressure'])
+    }
+    return undefined
+  })?.values?.contextPressure
   const fallback = read(() => ctx.tokenMeter.contextPressure(mainAgent.session))
   const lastUsage = machine.metrics.lastUsage
   let used = view?.projectedTokens ?? view?.pressureTokens ?? fallback?.pressureTokens

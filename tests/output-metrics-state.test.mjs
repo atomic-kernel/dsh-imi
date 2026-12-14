@@ -78,6 +78,18 @@ test('currentCtx prefers projection, then tokenMeter, then lastUsage, with safeR
   withProjection.machine.attachMainAgent(withProjection.agent)
   assert.deepEqual(withProjection.machine.currentCtx(), { used: 100, window: 1000 })
 
+  // 0.3.0-rc.1 分支：宿主提供 getProjections（snapshot 已 @deprecated）。
+  const withGetProjections = createHarness({
+    attach: false,
+    ctx: {
+      projectionsApi: 'getProjections',
+      projection: () => ({ values: { contextPressure: { projectedTokens: 70, contextWindow: 700 } } }),
+      tokenMeter: () => ({ pressureTokens: 50, contextWindow: 2000 }),
+    },
+  })
+  withGetProjections.machine.attachMainAgent(withGetProjections.agent)
+  assert.deepEqual(withGetProjections.machine.currentCtx(), { used: 70, window: 700 })
+
   const withMeter = createHarness({
     attach: false,
     ctx: {
