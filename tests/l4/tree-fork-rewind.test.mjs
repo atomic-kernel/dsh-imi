@@ -1,4 +1,4 @@
-// L4 black-box (real DSH): /rewind、/fork、/tree-list、/tree against the real
+// L4 black-box (real DSH): /rewind、/fork、/trees、/tree against the real
 // host seed contract（markedSeed 子会话的真实续聊验证：被丢的消息不出现在
 // 模型请求历史里；/fork 副本可被 /resume 重新驱动）。
 // 注意：真实宿主首轮 turn/start 之前有内部上下文事件（agent-instructions
@@ -11,7 +11,7 @@ import assert from 'node:assert/strict'
 
 import { startHarness, exact, includes, startsWith, text, toolCall } from './lib/index.mjs'
 
-test('rewind lists, rewinds with receipt + edit bubble, and truncates real history', { timeout: 120_000 }, async () => {
+test('rewind lists (0-based), rewinds with receipt + edit bubble, and truncates real history', { timeout: 120_000 }, async () => {
   const h = await startHarness({ toolSettleDelayMs: 0, outputIntervalSec: 0 })
   try {
     h.model.chat(text('first reply'), text('second reply'), text('third reply'), text('after resume'))
@@ -27,9 +27,9 @@ test('rewind lists, rewinds with receipt + edit bubble, and truncates real histo
     // 真实宿主：两条用户消息都可回退（最新在前）
     await h.input('/rewind')
     const list = await h.bubbles.waitFor(startsWith('可回退的消息：'))
-    assert.equal(list, '可回退的消息：\n1. second msg\n2. first msg')
+    assert.equal(list, '可回退的消息：\n0. second msg\n1. first msg')
 
-    await h.input('/rewind 1')
+    await h.input('/rewind 0')
     const receipt = await h.bubbles.waitFor(startsWith('已回退到该消息之前。'))
     const branchSession = /^已回退到该消息之前。新会话 (.+?)；原会话保留，可用 \/resume 切回。$/u.exec(receipt)?.[1]
     assert.ok(branchSession)
@@ -53,7 +53,7 @@ test('rewind lists, rewinds with receipt + edit bubble, and truncates real histo
 
     // 源会话原样保留：出现在 /sessions，可被 /resume 切回且历史完整
     await h.input('/sessions')
-    const sessions = await h.bubbles.waitFor(startsWith('* 1. '))
+    const sessions = await h.bubbles.waitFor(startsWith('* 0. '))
     assert.ok(sessions.includes(branchSession))
     assert.ok(sessions.includes(rootSession))
 
@@ -71,7 +71,7 @@ test('rewind lists, rewinds with receipt + edit bubble, and truncates real histo
   }
 })
 
-test('tree-list renders the real family; /tree keeps the whole step of an assistant row', { timeout: 120_000 }, async () => {
+test('/trees renders the real family (0-based line numbers); /tree keeps the whole step of an assistant row', { timeout: 120_000 }, async () => {
   const h = await startHarness({ toolSettleDelayMs: 0, outputIntervalSec: 0 })
   try {
     h.model.chat(text('first reply'), text('second reply'), text('branch reply'), text('after tree'))
@@ -82,7 +82,7 @@ test('tree-list renders the real family; /tree keeps the whole step of an assist
     await h.say('second msg')
     await h.bubbles.waitFor(includes('second reply'))
 
-    await h.input('/rewind 1')
+    await h.input('/rewind 0')
     const receipt = await h.bubbles.waitFor(startsWith('已回退到该消息之前。'))
     const branchSession = /^已回退到该消息之前。新会话 (.+?)；/.exec(receipt)?.[1]
     assert.ok(branchSession)
@@ -90,20 +90,20 @@ test('tree-list renders the real family; /tree keeps the whole step of an assist
     await h.say('branch msg')
     await h.bubbles.waitFor(includes('branch reply'))
 
-    // 树：根的全部行（1-4）+ 分支的行（5-6）；主干在前；锚 = #2；当前行 ◀
-    await h.input('/tree-list abs 0 -1')
+    // 树：根的全部行（0-3）+ 分支的行（4-5）；主干在前；锚 = #1；当前行 ◀
+    await h.input('/trees abs 0 -1')
     const tree = await h.bubbles.waitFor(startsWith('会话树（2 个会话）：'))
     assert.ok(tree.includes(`    ${rootSession.slice(0, 8)} · `))
-    assert.ok(tree.includes('      1  u first msg'))
-    assert.ok(tree.includes('      2  a first reply'))
-    assert.ok(tree.includes('      3  u second msg'))
-    assert.ok(tree.includes('      4  a second reply'))
-    assert.ok(tree.includes(`      └ 分支 ${branchSession.slice(0, 8)}（从 #2 后分叉）· 当前`))
-    assert.ok(tree.includes('        5  u branch msg'))
-    assert.ok(tree.endsWith('        6  a branch reply ◀'))
+    assert.ok(tree.includes('      0  u first msg'))
+    assert.ok(tree.includes('      1  a first reply'))
+    assert.ok(tree.includes('      2  u second msg'))
+    assert.ok(tree.includes('      3  a second reply'))
+    assert.ok(tree.includes(`      └ 分支 ${branchSession.slice(0, 8)}（从 #1 后分叉）· 当前`))
+    assert.ok(tree.includes('        4  u branch msg'))
+    assert.ok(tree.endsWith('        5  a branch reply ◀'))
 
     // a 行（根的 first reply）：回退到该回复之后——历史保留该轮、丢弃其后
-    await h.input('/tree 2')
+    await h.input('/tree 1')
     const treeReceipt = await h.bubbles.waitFor(startsWith('已回退到该回复之后。'))
     const treeBranch = /^已回退到该回复之后。新会话 (.+?)；原会话保留，可用 \/resume 切回。$/u.exec(treeReceipt)?.[1]
     assert.ok(treeBranch)
@@ -174,16 +174,16 @@ test('tree mid-turn assistant row: real host accepts the seed with the synthetic
     await h.bubbles.waitFor(includes('step two reply'))
     assert.equal(h.model.chatAt(1).messages.length > 0, true)
 
-    // 行：1 = u（multi step msg）、2 = a（step one reply）、3 = a（step two reply）
-    await h.input('/tree-list abs 0 -1')
+    // 行：0 = u（multi step msg）、1 = a（step one reply）、2 = a（step two reply）
+    await h.input('/trees abs 0 -1')
     const tree = await h.bubbles.waitFor(startsWith('会话树（1 个会话）：'))
-    assert.ok(tree.includes('      1  u multi step msg'))
-    assert.ok(tree.includes('      2  a step one reply'))
-    assert.ok(tree.endsWith('      3  a step two reply ◀'))
+    assert.ok(tree.includes('      0  u multi step msg'))
+    assert.ok(tree.includes('      1  a step one reply'))
+    assert.ok(tree.endsWith('      2  a step two reply ◀'))
 
-    // /tree 2：a 行 → 切口 = step 1 的 step/end（保留工具调用与结果），
+    // /tree 1：a 行 → 切口 = step 1 的 step/end（保留工具调用与结果），
     // 其后丢弃 → seed 补合成 turn/end{kind:'forked'}——真实宿主必须接受。
-    await h.input('/tree 2')
+    await h.input('/tree 1')
     const receipt = await h.bubbles.waitFor(startsWith('已回退到该回复之后。'))
     const branchSession = /^已回退到该回复之后。新会话 (.+?)；原会话保留，可用 \/resume 切回。$/u.exec(receipt)?.[1]
     assert.ok(branchSession)

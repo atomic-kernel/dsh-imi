@@ -235,7 +235,7 @@ test('A display order is thinking, then text blocks, then absorbed tool segments
 
     const first = h.bubbles.find(hasAll('think-visible', 'text-A', 'text-B', 'tool-visible'))
     assert.ok(first, 'A should contain thinking, both text blocks, and the tool result')
-    const thinkAt = first.indexOf('[思考]')
+    const thinkAt = first.indexOf('[思考（共1行）]')
     const textAAt = first.indexOf('text-A')
     const textBAt = first.indexOf('text-B')
     const toolAt = first.indexOf('[bash] (printf tool-visible)')

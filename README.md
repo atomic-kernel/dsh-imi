@@ -202,7 +202,7 @@ preset、命令、偏好语义与 dsh-tui 同形：把 dsh-tui profile 里的 pr
 
 ```text
 你  帮我看看 README 里的命令有没有过时
-bot [思考] · 1s
+bot [思考（共1行）] · 1s
     我先对照命令目录检查一遍。
     [read] README.md
     ...
@@ -235,7 +235,7 @@ bot [bash] (npm test)
 /compact
 /rewind [序号]
 /fork
-/tree-list [from] [to]
+/trees [abs <起> <止>|<起> <止>]
 /tree <行号>
 /output-interval <秒>
 /show-tools <正则> <参数行数>
@@ -269,7 +269,7 @@ bot [bash] (npm test)
 | `separator` | `〰︎〰︎ .｡oO ( 🐳 ) 〰︎〰︎` | plain 模式的段 / 块分隔行 |
 | `toolSettleDelayMs` | `500` | 工具调用合并窗口 |
 | `outputIntervalSec` | `0` | 输出聚合间隔；0 = 立即发送；`window.json` 有有效值时优先 |
-| `argsLineWidth` / `toolResultsLineWidth` / `textResultsLineWidth` | `150` / `500` / `10000` | 单行最大字符数：`argsLineWidth` 管调用参数与调用头里的短字段，`toolResultsLineWidth` 管工具结果/错误文本及按结果规则渲染的输入内容；`textResultsLineWidth` 只管正文，思考宽度由 `/show-thinking` 的宽度参数控制（默认 60） |
+| `argsLineWidth` / `toolResultsLineWidth` / `textResultsLineWidth` | `150` / `500` / `10000` | 单行最大字符数：`argsLineWidth` 管调用参数与调用头里的短字段，`toolResultsLineWidth` 管工具结果/错误文本及按结果规则渲染的输入内容；`textResultsLineWidth` 只管正文，思考宽度由 `/show-thinking` 的宽度参数控制（默认 80） |
 
 偏好文件位于 `~/.dsh-imi/`：
 

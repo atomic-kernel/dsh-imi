@@ -17,6 +17,7 @@ export const RESULT_CODES = Object.freeze({
   CREATE_FAILED: 'create-failed',
   FIRST_MESSAGE: 'first-message',
   FAMILY_TOO_LARGE: 'family-too-large',
+  OUT_OF_RANGE: 'out-of-range',
 })
 
 export const WARN = Object.freeze({
@@ -39,6 +40,7 @@ export type SessionResult =
   | { code: 'create-failed'; reason: string }
   | { code: 'first-message' }
   | { code: 'family-too-large'; count: number }
+  | { code: 'out-of-range'; count: number }
   | { code: 'unavailable' }
   | { code: 'invalid'; [key: string]: unknown }
 
@@ -108,7 +110,12 @@ export function firstMessage(): SessionResult {
   return { code: RESULT_CODES.FIRST_MESSAGE }
 }
 
-/** /tree-list：家族超过 24 个会话，报错不显示。 */
+/** /trees：家族超过 24 个会话，报错不显示。 */
 export function familyTooLarge(count: number): SessionResult {
   return { code: RESULT_CODES.FAMILY_TOO_LARGE, count }
+}
+
+/** /sessions：范围与会话编号没有交集（完全越界），报错不显示。 */
+export function outOfRange(count: number): SessionResult {
+  return { code: RESULT_CODES.OUT_OF_RANGE, count }
 }

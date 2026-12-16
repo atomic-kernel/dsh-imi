@@ -1,4 +1,4 @@
-// session controller 的 rewind/fork/tree-list/tree 方法单测（fake ctx，仿
+// session controller 的 rewind/fork/trees/tree 方法单测（fake ctx，仿
 // session-controller.test.mjs 的 makeEnv 模式）：create options 精确形状、
 // create-first 切换序、失败路径、家族树构建与跨分支行寻址。
 
@@ -9,7 +9,7 @@ import { join } from 'node:path'
 
 import { createSessionController } from '../dist/session/index.js'
 import { MruStore } from '../dist/window/mru.js'
-import { renderTreeText, resolveTreeWindow, parseTreeWindowSpec } from '../dist/session/family.js'
+import { renderTreeText, resolveTreeWindow } from '../dist/session/family.js'
 import { makeCtx, makeOutput, tempDir } from './session-helpers.mjs'
 
 // ---------------------------------------------------------------- 事件与家族构造
@@ -272,7 +272,7 @@ test('rewind(n) creates the branch with the exact seed contract and switches', a
   const permissionSets = []
   env.ctx.permissionPresets.set = (session, name) => { permissionSets.push([session?.header?.id, name]) }
 
-  const result = await env.controller.rewind(1)
+  const result = await env.controller.rewind(0) // 候选最新在前：序号 0 = second
   assert.equal(result.code, 'ok')
   assert.equal(result.receipt, 'message')
   assert.equal(result.restoreText, 'second')
@@ -324,7 +324,7 @@ test('rewind create failure keeps the old session untouched', async (t) => {
   const before = env.controller.statusFields()
   env.output.calls.length = 0
 
-  const result = await env.controller.rewind(1)
+  const result = await env.controller.rewind(0)
   assert.deepEqual(result, { code: 'create-failed', reason: 'seed rejected' })
   assert.deepEqual(env.controller.statusFields(), before)
   assert.deepEqual(env.output.calls, [])
@@ -339,7 +339,7 @@ test('rewind attach failure disposes the branch and leaves no session', async (t
   conversation.turnEnd(2)
   env.controller.currentAgent().session.events.push(...conversation.events)
 
-  const result = await env.controller.rewind(1)
+  const result = await env.controller.rewind(0)
   assert.equal(result.code, 'create-failed')
   assert.equal(env.controller.statusFields().hasSession, false)
 })
@@ -443,7 +443,7 @@ test('fork create failure returns create-failed without touching the current ses
   assert.equal(env.controller.statusFields().hasSession, true)
 })
 
-// ---------------------------------------------------------------- tree-list / tree
+// ---------------------------------------------------------------- trees / tree
 
 async function makeTreeEnv(t, { includeCurrentInList = true } = {}) {
   const { root, branchB1, branchC9 } = exampleLogs()
@@ -477,12 +477,12 @@ async function makeTreeEnv(t, { includeCurrentInList = true } = {}) {
   return { env, root, branchB1, branchC9 }
 }
 
-test('treeList renders the requirement example through the controller (abs 0 -1)', async (t) => {
+test('treeList renders the requirement example through the controller (abs 0 -1; line numbers start at 0)', async (t) => {
   const { env } = await makeTreeEnv(t)
-  const result = await env.controller.treeList(parseTreeWindowSpec('abs 0 -1'))
+  const result = await env.controller.treeList()
   assert.equal(result.code, 'ok')
   const tree = result.tree
-  const window = resolveTreeWindow({ mode: 'abs', from: 0, to: 'end' }, tree.currentLine, tree.totalRows)
+  const window = resolveTreeWindow({ mode: 'abs', from: 0, to: Infinity }, tree.currentLine, tree.totalRows)
   const text = renderTreeText(tree, window, {
     header: count => `会话树（${count} 个会话）：`,
     noBody: '（无正文）',
@@ -492,21 +492,21 @@ test('treeList renders the requirement example through the controller (abs 0 -1)
   assert.equal(text, [
     '会话树（3 个会话）：',
     '    a3f8c2d1 · ~/code/dsh-imi',
-    '      1  u 帮我看看 README 里的命令有没有过时',
-    '      2  a 我先对照命令目录检查了一遍，/whoami 和 /stop 已删除但 README 还提到',
-    '      ├ 分支 b7e4f21c（从 #2 后分叉）',
-    '        3  u 只改 README，别动 CHANGELOG',
-    '        4  a 已删除 README 中 /whoami 和 /stop 的引用',
-    '      └ 分支 c9f2a05e（从 #2 后分叉）· 当前',
-    '        5  u 把过时的命令从文档里全删掉',
-    '        6  a 已删除 /whoami、/stop、/cancel 的所有残留引用，共 3 处',
-    '        7  u 再提交一下 ◀',
+    '      0  u 帮我看看 README 里的命令有没有过时',
+    '      1  a 我先对照命令目录检查了一遍，/whoami 和 /stop 已删除但 README 还提到',
+    '      ├ 分支 b7e4f21c（从 #1 后分叉）',
+    '        2  u 只改 README，别动 CHANGELOG',
+    '        3  a 已删除 README 中 /whoami 和 /stop 的引用',
+    '      └ 分支 c9f2a05e（从 #1 后分叉）· 当前',
+    '        4  u 把过时的命令从文档里全删掉',
+    '        5  a 已删除 /whoami、/stop、/cancel 的所有残留引用，共 3 处',
+    '        6  u 再提交一下 ◀',
   ].join('\n'))
 })
 
 test('treeList falls back to the live overlay when the current session is unlisted', async (t) => {
   const { env } = await makeTreeEnv(t, { includeCurrentInList: false })
-  const result = await env.controller.treeList(parseTreeWindowSpec(''))
+  const result = await env.controller.treeList()
   assert.equal(result.code, 'ok')
   assert.equal(result.tree.count, 3)
   assert.equal(result.tree.totalRows, 7)
@@ -530,18 +530,18 @@ test('treeList: family over 24 sessions errors with the count; read failures err
   const env = await makeEnv(t, { persisted, ensure: false })
   env.ctx.agents.create = async () => ({ agent: activeAgent.agent, async dispose() {} })
   await env.controller.ensureSession()
-  const result = await env.controller.treeList(parseTreeWindowSpec('abs 0 -1'))
+  const result = await env.controller.treeList()
   assert.deepEqual(result, { code: 'family-too-large', count: 26 })
 
   const { env: env2 } = await makeTreeEnv(t)
   env2.ctx.sessionPersistence.open = async () => { throw new Error('read boom') }
-  const result2 = await env2.controller.treeList(parseTreeWindowSpec('abs 0 -1'))
+  const result2 = await env2.controller.treeList()
   assert.deepEqual(result2, { code: 'error', reason: 'read boom' })
 })
 
-test('treeRewind: cross-branch u row forks from that branch log with restoreText', async (t) => {
+test('treeRewind: cross-branch u row (line 2) forks from that branch log with restoreText', async (t) => {
   const { env, branchB1 } = await makeTreeEnv(t)
-  const result = await env.controller.treeRewind(3)
+  const result = await env.controller.treeRewind(2)
   assert.equal(result.code, 'ok')
   assert.equal(result.receipt, 'message')
   assert.equal(result.restoreText, '只改 README，别动 CHANGELOG')
@@ -558,7 +558,7 @@ test('treeRewind: cross-branch u row forks from that branch log with restoreText
 
 test('treeRewind: assistant row keeps the whole step and closes with a forked turn/end', async (t) => {
   const { env } = await makeTreeEnv(t)
-  const result = await env.controller.treeRewind(4)
+  const result = await env.controller.treeRewind(3)
   assert.equal(result.code, 'ok')
   assert.equal(result.receipt, 'reply')
   assert.equal(result.restoreText, undefined)
@@ -575,10 +575,10 @@ test('treeRewind: assistant row keeps the whole step and closes with a forked tu
 
 test('treeRewind: the root first-turn u row is refused; out-of-range rows are not found', async (t) => {
   const { env } = await makeTreeEnv(t)
-  assert.deepEqual(await env.controller.treeRewind(1), { code: 'first-message' })
+  assert.deepEqual(await env.controller.treeRewind(0), { code: 'first-message' })
   assert.deepEqual(await env.controller.treeRewind(99), { code: 'not-found', arg: '99' })
   const env2 = await makeEnv(t, { ensure: false })
-  assert.deepEqual(await env2.controller.treeRewind(1), { code: 'no-session' })
+  assert.deepEqual(await env2.controller.treeRewind(0), { code: 'no-session' })
 })
 
 test('treeRewind: too-large family maps to not-found; running gate first', async (t) => {
@@ -598,8 +598,8 @@ test('treeRewind: too-large family maps to not-found; running gate first', async
   const env = await makeEnv(t, { persisted, ensure: false })
   env.ctx.agents.create = async () => ({ agent: activeAgent.agent, async dispose() {} })
   await env.controller.ensureSession()
-  assert.deepEqual(await env.controller.treeRewind(1), { code: 'not-found', arg: '1' })
+  assert.deepEqual(await env.controller.treeRewind(0), { code: 'not-found', arg: '0' })
 
   activeAgent.ops.status = 'running'
-  assert.deepEqual(await env.controller.treeRewind(1), { code: 'running' })
+  assert.deepEqual(await env.controller.treeRewind(0), { code: 'running' })
 })

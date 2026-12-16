@@ -1,27 +1,75 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { parseSessionsWindow, parseSlash } from '../dist/input/slash.js'
+import { parseIndexToken, parseSessionsWindow, parseSlash, parseTreeWindowSpec } from '../dist/input/slash.js'
 import { createHost } from './input-helpers.mjs'
 
-test('parseSessionsWindow maps argument grammar to a 0-based half-open slice', () => {
-  assert.deepEqual(parseSessionsWindow(''), { from: 0, to: 10 })
-  assert.deepEqual(parseSessionsWindow('   '), { from: 0, to: 10 })
-  assert.deepEqual(parseSessionsWindow('5'), { from: 0, to: 5 })
-  assert.deepEqual(parseSessionsWindow(' 12 '), { from: 0, to: 12 })
-  assert.deepEqual(parseSessionsWindow('-1'), { from: 0, to: Infinity })
-  assert.deepEqual(parseSessionsWindow('3 7'), { from: 2, to: 7 })
-  assert.deepEqual(parseSessionsWindow('1 2'), { from: 0, to: 2 })
-  assert.deepEqual(parseSessionsWindow(' 4  9 '), { from: 3, to: 9 })
+test('parseSessionsWindow maps argument grammar to a 0-based closed range', () => {
+  assert.deepEqual(parseSessionsWindow(''), { start: 0, end: 9 })
+  assert.deepEqual(parseSessionsWindow('   '), { start: 0, end: 9 })
+  assert.deepEqual(parseSessionsWindow('5'), { start: 0, end: 4 })
+  assert.deepEqual(parseSessionsWindow(' 12 '), { start: 0, end: 11 })
+  // 数量 0 是空窗口 [0, -1]；-1 = 全部
+  assert.deepEqual(parseSessionsWindow('0'), { start: 0, end: -1 })
+  assert.deepEqual(parseSessionsWindow('-1'), { start: 0, end: Infinity })
+  // 双参：/sessions 输出里的编号（闭区间）或 -1（无穷大）
+  assert.deepEqual(parseSessionsWindow('3 7'), { start: 3, end: 7 })
+  assert.deepEqual(parseSessionsWindow('1 2'), { start: 1, end: 2 })
+  assert.deepEqual(parseSessionsWindow(' 4  9 '), { start: 4, end: 9 })
+  assert.deepEqual(parseSessionsWindow('0 9'), { start: 0, end: 9 })
+  assert.deepEqual(parseSessionsWindow('4 4'), { start: 4, end: 4 })
+  assert.deepEqual(parseSessionsWindow('0 -1'), { start: 0, end: Infinity })
+  assert.deepEqual(parseSessionsWindow('-1 -1'), { start: Infinity, end: Infinity })
+  assert.deepEqual(parseSessionsWindow('5 -1'), { start: 5, end: Infinity })
+  // 00 是整数 0；+ 号可省略
+  assert.deepEqual(parseSessionsWindow('00 3'), { start: 0, end: 3 })
+  assert.deepEqual(parseSessionsWindow('+3'), { start: 0, end: 2 })
+  assert.deepEqual(parseSessionsWindow('3 +7'), { start: 3, end: 7 })
 })
 
 test('parseSessionsWindow rejects illegal forms as usage errors', () => {
-  for (const args of ['1 1', '7 3', '1 -1', '-1 5', '0', '00 3', '0 3', '-2', '1.5', 'abc', '3 x',
-    '1 2 3', '1 2 extra', '-1 -1', '999999999999999999999', '1 999999999999999999999', '5,']) {
+  for (const args of ['7 3', '-1 5', '-1 -2', '-2', '++3', '1.5', 'abc', '3 x',
+    '1 2 3', '1 2 extra', '999999999999999999999', '1 999999999999999999999', '5,']) {
     assert.equal(parseSessionsWindow(args), null, `args=${JSON.stringify(args)}`)
   }
 })
 
-test('parseSlash matches dsh-tui grammar without trimming', () => {
+test('parseTreeWindowSpec accepts none/abs/relative forms; sign is optional', () => {
+  assert.deepEqual(parseTreeWindowSpec(''), { mode: 'none' })
+  assert.deepEqual(parseTreeWindowSpec('   '), { mode: 'none' })
+  assert.deepEqual(parseTreeWindowSpec(' abs 0 -1'), { mode: 'abs', from: 0, to: Infinity })
+  assert.deepEqual(parseTreeWindowSpec('abs 3 5'), { mode: 'abs', from: 3, to: 5 })
+  assert.deepEqual(parseTreeWindowSpec('abs +3 +5'), { mode: 'abs', from: 3, to: 5 })
+  assert.deepEqual(parseTreeWindowSpec('abs 5 -1'), { mode: 'abs', from: 5, to: Infinity })
+  assert.deepEqual(parseTreeWindowSpec('abs -1 -1'), { mode: 'abs', from: Infinity, to: Infinity })
+  assert.deepEqual(parseTreeWindowSpec('abs 0 0'), { mode: 'abs', from: 0, to: 0 })
+  assert.deepEqual(parseTreeWindowSpec('-30 +40'), { mode: 'rel', from: -30, to: 40 })
+  assert.deepEqual(parseTreeWindowSpec('-30 40'), { mode: 'rel', from: -30, to: 40 })
+  assert.deepEqual(parseTreeWindowSpec('3 5'), { mode: 'rel', from: 3, to: 5 })
+  assert.deepEqual(parseTreeWindowSpec('0 10'), { mode: 'rel', from: 0, to: 10 })
+  // -0 就是 0（当前行）
+  assert.deepEqual(parseTreeWindowSpec('-0 5'), { mode: 'rel', from: 0, to: 5 })
+  assert.deepEqual(parseTreeWindowSpec('-0 +0'), { mode: 'rel', from: 0, to: 0 })
+})
+
+test('parseTreeWindowSpec rejects usage errors: token count, non-integers, abs range, reversed ends', () => {
+  for (const args of ['-10', 'abs', 'abs 0', 'abs 0 -1 5', 'abs a b', 'abs -2 5', '5', 'a b',
+    '-+1 +2', '1e5 6', '999999999999999999999 5',
+    // 止 < 起（abs 的 -1 视为无穷大），不自动互换
+    'abs -1 5', 'abs 5 -2', 'abs -1 0', 'abs 3 2', '-5 -6', '+5 -0']) {
+    assert.equal(parseTreeWindowSpec(args), null, `args=${JSON.stringify(args)}`)
+  }
+})
+
+test('parseIndexToken accepts natural numbers only (no -1)', () => {
+  assert.equal(parseIndexToken('0'), 0)
+  assert.equal(parseIndexToken('7'), 7)
+  assert.equal(parseIndexToken('+7'), 7)
+  for (const token of ['-1', '-0', '++7', '1e23', '99999999999999999999', 'abc', '']) {
+    assert.equal(parseIndexToken(token), null, `token=${JSON.stringify(token)}`)
+  }
+})
+
+test('parseSlash accepts any whitespace separator without trimming', () => {
   assert.deepEqual(parseSlash('/status'), { name: 'status', rawInput: '' })
   assert.deepEqual(parseSlash('/status extra'), { name: 'status', rawInput: ' extra' })
   assert.deepEqual(parseSlash('/show-tools a b 2'), { name: 'show-tools', rawInput: ' a b 2' })
@@ -37,12 +85,37 @@ test('parseSlash matches dsh-tui grammar without trimming', () => {
   assert.deepEqual(parseSlash('/statusx'), { name: 'statusx', rawInput: '' }) // 未知命令名也按语法解析，后续按普通文本
 })
 
+test('parseSlash: the separator after the name may be any whitespace (U+2005)', () => {
+  const S = '\u2005'
+  assert.deepEqual(parseSlash(`/status${S}`), { name: 'status', rawInput: S })
+  assert.deepEqual(parseSlash(`/show-tools${S}a${S}2`), { name: 'show-tools', rawInput: `${S}a${S}2` }) // rawInput 未 trim
+  assert.deepEqual(parseSlash(`/trees${S}abs 0 -1`), { name: 'trees', rawInput: `${S}abs 0 -1` })
+  assert.equal(parseSlash('/trees\u200b'), null) // 零宽空格不是空白
+  assert.equal(parseSlash(`${S}/trees`), null) // 前导空白仍不是命令
+})
+
 test('leading whitespace and quote-prefixed slash text are ordinary messages', async () => {
   const host = createHost()
   await host.controller.handleInput(' /status')
   await host.controller.handleInput('> 引用\nstatus')
   assert.equal(host.calls.filter(call => call.type === 'followup').length, 2)
   assert.equal(host.calls.filter(call => call.type === 'sendRealtime').length, 0)
+})
+
+test('U+2005 after a core command name is still the command, not an ordinary message', async () => {
+  const host = createHost()
+  await host.controller.handleInput('/status\u2005')
+  assert.match(host.sends()[0], /^session: s-1/)
+  await host.controller.handleInput('/esc\u2005')
+  assert.equal(host.calls.some(call => call.type === 'followup' || call.type === 'steer'), false)
+  assert.equal(host.calls.some(call => call.type === 'skillsList'), false)
+})
+
+test('U+2005 after /trees is the command (calls treeList), not an ordinary message', async () => {
+  const host = createHost()
+  await host.controller.handleInput('/trees\u2005')
+  assert.equal(host.calls.filter(call => call.type === 'treeList').length, 1)
+  assert.equal(host.calls.some(call => call.type === 'followup' || call.type === 'steer'), false)
 })
 
 test('/status with extra args is the core command; unknown slash is ordinary text', async () => {

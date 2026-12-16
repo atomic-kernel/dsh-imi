@@ -12,13 +12,13 @@ import { MruStore, recentSessions, mruPath, type RecentSession } from '../window
 import { createDisplayPrefs, type DisplayPrefs } from '../window/display-prefs.js'
 import {
   error, invalidDir, loadFailed, notFound, ok, precheckFailed,
-  running, same, usage, createFailed, firstMessage, familyTooLarge, noSession, WARN,
+  running, same, usage, createFailed, firstMessage, familyTooLarge, outOfRange, noSession, WARN,
   type SessionResult,
 } from './results.js'
 import { precheckResumable, type PersistenceLike } from './precheck.js'
 import {
-  buildSeed, buildTree, computeFamily, fullCopyTarget, recordedPresetOf, rewindCandidates, rewindTarget,
-  type FamilyEvent, type FamilyMember, type TreeModel, type TreeWindowSpec,
+  buildSeed, buildTree, clampRange, computeFamily, fullCopyTarget, recordedPresetOf, rewindCandidates, rewindTarget,
+  type FamilyEvent, type FamilyMember, type TreeModel,
 } from './family.js'
 import { digestTitle, sessionName } from './title.js'
 import type { Agent, AgentHandle, HostContext, Logger, ModelSelection, SessionReadHandle } from '../host.js'
@@ -86,13 +86,14 @@ export interface SessionControllerDirs {
 }
 
 /**
- * /sessions 窗口切片（input 层 `parseSessionsWindow` 产出、controller 消费）：
- * 0 基、左闭右开；`to = Infinity` 表示全部（`-1`）。类型在 session 层定义，
+ * /sessions 的编号窗口（input 层 `parseSessionsWindow` 产出、controller 消费）：0 起的闭区间，
+ * 端点是自然数或 Infinity（`-1` = 无穷大），已保证 end >= start（唯一例外是数量为 0 的空窗口
+ * { start: 0, end: -1 }）；有交集时由 listSessions 收拢，没有交集时回 out-of-range。类型在 session 层定义，
  * input 层 `import type` 消费（与 TreeWindowSpec 放 family.ts 同向）。
  */
 export interface SessionsWindow {
-  from: number
-  to: number
+  start: number
+  end: number
 }
 
 export interface SessionController {
@@ -121,7 +122,7 @@ export interface SessionController {
   listRewind(): Promise<SessionResult>
   rewind(index: number): Promise<SessionResult>
   forkSession(): Promise<SessionResult>
-  treeList(spec: TreeWindowSpec): Promise<SessionResult>
+  treeList(): Promise<SessionResult>
   treeRewind(lineNo: number): Promise<SessionResult>
   release(): Promise<void>
 }
@@ -452,7 +453,7 @@ export function createSessionController(
     if (target === '') return usage()
 
     let id: string
-    if (/^\d+$/.test(target)) {
+    if (/^\+?\d+$/.test(target)) {
       let full: RecentSession[]
       try {
         full = await sortedSessions()
@@ -461,10 +462,10 @@ export function createSessionController(
         return precheckFailed(safeString(reasonOf(error_)) ?? '列表读取失败')
       }
       const index = Number(target)
-      if (!Number.isSafeInteger(index) || index < 1 || index > full.length) {
+      if (!Number.isSafeInteger(index) || index >= full.length) {
         return notFound(rawTarget)
       }
-      id = full[index - 1]!.id
+      id = full[index]!.id
     } else {
       id = target // 完整 id，不支持前缀
     }
@@ -571,9 +572,10 @@ export function createSessionController(
   }
 
   /**
-   * /sessions：全量排序 → 窗口裁剪（越界自然收拢）→ 逐行名称消化。
+   * /sessions：全量排序 → 窗口裁剪（有交集时两端各自收拢到实际数量，空窗口保持为空，
+   * 完全没有交集时回 out-of-range）→ 逐行名称消化。
    * 只对窗口内显示行读日志（默认 10 → 最多 10 次；`-1` 才读全部）；
-   * `index` = 全局 1-based 序号（窗口不改行号）。
+   * `index` = 全局序号（从 0 起；窗口不改编号）。
    */
   async function listSessions(window: SessionsWindow): Promise<SessionResult> {
     let full: RecentSession[]
@@ -583,12 +585,14 @@ export function createSessionController(
       warn(`dsh-imi: list sessions failed: ${reasonOf(error_)}`)
       return error(reasonOf(error_))
     }
-    const rows = full.slice(window.from, window.to)
+    const range = clampRange(window.start, window.end, full.length)
+    if (range === null) return outOfRange(full.length)
+    const rows = full.slice(range.start, range.end + 1)
     const items: Array<{ index: number; id: string; cwd: string | null; name: string; current: boolean }> = []
     for (let i = 0; i < rows.length; i += 1) {
       const row = rows[i]!
       items.push({
-        index: window.from + i + 1,
+        index: range.start + i,
         id: row.id,
         cwd: row.cwd,
         name: await nameOfRow(row),
@@ -1017,7 +1021,7 @@ export function createSessionController(
 
   async function rewind(index: number): Promise<SessionResult> {
     if (state.active === null) return noSession()
-    if (!Number.isSafeInteger(index) || index < 1) return notFound(String(index))
+    if (!Number.isSafeInteger(index) || index < 0) return notFound(String(index))
     if (isRunning()) return running()
     const sourceId = currentSessionId()
     if (sourceId === null) return createFailed(CREATE_FAILED)
@@ -1029,7 +1033,7 @@ export function createSessionController(
       return createFailed(reasonOf(error_))
     }
     const { items } = rewindCandidates(events)
-    const candidate = items[index - 1]
+    const candidate = items[index]
     if (candidate === undefined) return notFound(String(index))
     const target = rewindTarget(events, candidate.seq)
     if (target.boundary < 0) return firstMessage()
@@ -1110,7 +1114,7 @@ export function createSessionController(
     return ok({ id: childId })
   }
 
-  async function treeList(spec: TreeWindowSpec): Promise<SessionResult> {
+  async function treeList(): Promise<SessionResult> {
     if (state.active === null) return noSession()
     let liveEvents: FamilyEvent[]
     try {
@@ -1142,7 +1146,7 @@ export function createSessionController(
 
   async function treeRewind(lineNo: number): Promise<SessionResult> {
     if (state.active === null) return noSession()
-    if (!Number.isSafeInteger(lineNo) || lineNo < 1) return notFound(String(lineNo))
+    if (!Number.isSafeInteger(lineNo) || lineNo < 0) return notFound(String(lineNo))
     if (isRunning()) return running()
     let liveEvents: FamilyEvent[]
     try {
@@ -1161,7 +1165,7 @@ export function createSessionController(
     // 家族超限：不拦截命令，但行号来源不可用 → 寻址失败。
     if (load.family.tooLarge) return notFound(String(lineNo))
     const model = buildTreeOf(load)
-    const row = model.rows[lineNo - 1]
+    const row = model.rows[lineNo]
     if (row === undefined || row.line !== lineNo) return notFound(String(lineNo))
     const sourceEvents = load.eventsById.get(row.session)
     if (sourceEvents === undefined) return createFailed(CREATE_FAILED)

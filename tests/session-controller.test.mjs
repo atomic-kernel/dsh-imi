@@ -342,17 +342,17 @@ test('listSessions returns filtered/sorted items with cwd-dir names when logs ar
     { header: { id: 'b', createdAt: 2 } },
   ]
   // open 失败（默认 fake 即抛 NotFound）→ 名称按缺失处理：回退 cwd 目录名
-  assert.deepEqual(await env.controller.listSessions({ from: 0, to: 10 }), {
+  assert.deepEqual(await env.controller.listSessions({ start: 0, end: 9 }), {
     code: 'ok',
     items: [
-      { index: 1, id: 'b', cwd: null, name: '', current: false },
-      { index: 2, id: 'a', cwd: '/a', name: 'a', current: false },
+      { index: 0, id: 'b', cwd: null, name: '', current: false },
+      { index: 1, id: 'a', cwd: '/a', name: 'a', current: false },
     ],
   })
   assert.ok(env.ctx.warnings.some(message => /read session "b" log for name failed/.test(message)))
 
   env.ctx.sessionPersistence.list = async () => { throw new Error('backend down') }
-  assert.deepEqual(await env.controller.listSessions({ from: 0, to: 10 }), { code: 'error', reason: 'backend down' })
+  assert.deepEqual(await env.controller.listSessions({ start: 0, end: 9 }), { code: 'error', reason: 'backend down' })
 })
 
 test('listSessions marks the active session current', async (t) => {
@@ -362,7 +362,7 @@ test('listSessions marks the active session current', async (t) => {
   env.ctx.sessionPersistence.list = async () => [
     { header: { id: 'active', createdAt: 1, cwd: env.startCwd } },
   ]
-  const listed = await env.controller.listSessions({ from: 0, to: 10 })
+  const listed = await env.controller.listSessions({ start: 0, end: 9 })
   assert.equal(listed.items[0].current, true)
 })
 
@@ -401,17 +401,17 @@ test('listSessions digests title, prompt and cwd fallbacks per row', async (t) =
     if (events === undefined) throw Object.assign(new Error('not found'), { name: 'SessionPersistenceNotFoundError' })
     return { read: async () => ({ events }), close: async () => {} }
   }
-  const listed = await env.controller.listSessions({ from: 0, to: 10 })
+  const listed = await env.controller.listSessions({ start: 0, end: 9 })
   assert.equal(listed.code, 'ok')
   assert.deepEqual(listed.items, [
-    { index: 1, id: 't', cwd: '/work', name: '最后标题', current: false },
-    { index: 2, id: 'p', cwd: '/work', name: '第一行', current: false },
-    { index: 3, id: 'c', cwd: '/work', name: 'work', current: false },
-    { index: 4, id: 'n', cwd: null, name: '', current: false },
+    { index: 0, id: 't', cwd: '/work', name: '最后标题', current: false },
+    { index: 1, id: 'p', cwd: '/work', name: '第一行', current: false },
+    { index: 2, id: 'c', cwd: '/work', name: 'work', current: false },
+    { index: 3, id: 'n', cwd: null, name: '', current: false },
   ])
 })
 
-test('listSessions windows rows by global index and only digests displayed rows', async (t) => {
+test('listSessions windows rows by 0-based global index and only digests displayed rows', async (t) => {
   const env = await makeEnv(t)
   await env.controller.init()
   const snapshots = []
@@ -426,32 +426,46 @@ test('listSessions windows rows by global index and only digests displayed rows'
     throw Object.assign(new Error('not found'), { name: 'SessionPersistenceNotFoundError' })
   }
 
-  // 无参默认窗口 {0, 10}：只读 10 个日志
-  const first = await env.controller.listSessions({ from: 0, to: 10 })
+  // 无参默认窗口 [0, 9]：只读 10 个日志；序号从 0 起
+  const first = await env.controller.listSessions({ start: 0, end: 9 })
   assert.equal(first.code, 'ok')
-  assert.deepEqual(first.items.map(item => item.index), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+  assert.deepEqual(first.items.map(item => item.index), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
   assert.deepEqual(first.items.map(item => item.id), ['s11', 's10', 's9', 's8', 's7', 's6', 's5', 's4', 's3', 's2'])
   assert.equal(first.items[0].name, '第 12 个')
   assert.equal(first.items[1].name, 'w10')
   assert.deepEqual(opened, ['s11', 's10', 's9', 's8', 's7', 's6', 's5', 's4', 's3', 's2'])
 
-  // /sessions 3 5 → 全局序号 3..5（窗口不改行号）
+  // /sessions 2 4 → 全局序号 2..4（窗口不改编号）
   opened.length = 0
-  const range = await env.controller.listSessions({ from: 2, to: 5 })
-  assert.deepEqual(range.items.map(item => [item.index, item.id]), [[3, 's9'], [4, 's8'], [5, 's7']])
+  const range = await env.controller.listSessions({ start: 2, end: 4 })
+  assert.deepEqual(range.items.map(item => [item.index, item.id]), [[2, 's9'], [3, 's8'], [4, 's7']])
   assert.deepEqual(opened, ['s9', 's8', 's7'])
 
-  // /sessions -1 → 全部（读全部日志）
+  // /sessions -1 → [0, Infinity]：全部（读全部日志）
   opened.length = 0
-  const all = await env.controller.listSessions({ from: 0, to: Infinity })
+  const all = await env.controller.listSessions({ start: 0, end: Infinity })
   assert.equal(all.items.length, 12)
   assert.equal(opened.length, 12)
 
-  // 窗口越界收拢 / 窗口空
+  // /sessions -1 -1 → [Infinity, Infinity]：-1 一律按无穷大处理，起点在末尾之后 → 没有交集
   opened.length = 0
-  const beyond = await env.controller.listSessions({ from: 12, to: 20 })
-  assert.deepEqual(beyond.items, [])
+  assert.deepEqual(await env.controller.listSessions({ start: Infinity, end: Infinity }), { code: 'out-of-range', count: 12 })
   assert.deepEqual(opened, [])
+
+  // 完全越界（12 个会话时 12..20，或 20..Infinity）：回参数错误用的结果码（带会话总数），零次 open
+  opened.length = 0
+  assert.deepEqual(await env.controller.listSessions({ start: 12, end: 20 }), { code: 'out-of-range', count: 12 })
+  assert.deepEqual(await env.controller.listSessions({ start: 20, end: Infinity }), { code: 'out-of-range', count: 12 })
+  assert.deepEqual(opened, [])
+
+  // 数量为 0 的空窗口保持为空（零次 open）；没有任何会话同样是空——这两种情况不报参数错误
+  opened.length = 0
+  const empty = await env.controller.listSessions({ start: 0, end: -1 })
+  assert.deepEqual(empty.items, [])
+  assert.deepEqual(opened, [])
+  env.ctx.sessionPersistence.list = async () => []
+  assert.deepEqual(await env.controller.listSessions({ start: 0, end: 9 }), { code: 'ok', items: [] })
+  assert.deepEqual(await env.controller.listSessions({ start: 20, end: 30 }), { code: 'ok', items: [] })
 })
 
 test('listSessions uses the live snapshot for the current row without persisted IO', async (t) => {
@@ -468,7 +482,7 @@ test('listSessions uses the live snapshot for the current row without persisted 
     opened.push(id)
     throw new Error('should not read the persisted log')
   }
-  const listed = await env.controller.listSessions({ from: 0, to: 10 })
+  const listed = await env.controller.listSessions({ start: 0, end: 9 })
   assert.equal(listed.code, 'ok')
   assert.equal(listed.items[0].name, 'live 标题')
   assert.equal(listed.items[0].current, true)
@@ -483,15 +497,28 @@ test('resume resolves numeric indexes against the full sorted list (beyond 10)',
   env.ctx.sessionPersistence.list = async () => snapshots
   const opened = []
   env.ctx.sessionPersistence.open = async (id) => { opened.push(id); return { close: async () => {} } }
-  // 越界在 precheck 之前短路：零 open 调用（/resume 序号路径零日志读取，设计 §8 不变量 2）
+  // 序号从 0 起：12 个会话的编号是 0..11；越界在 precheck 之前短路，零 open 调用
+  //（/resume 序号路径零日志读取）
   assert.deepEqual(await env.controller.resume('13'), { code: 'not-found', arg: '13' })
+  assert.deepEqual(await env.controller.resume('12'), { code: 'not-found', arg: '12' })
   assert.deepEqual(opened, [])
-  // createdAt desc → 第 12 个 = s0；/resume 12 从“没有找到”变为有效目标
-  const result = await env.controller.resume('12')
+  // createdAt desc → 编号 11 = s0
+  const result = await env.controller.resume('11')
   assert.equal(result.code, 'ok')
   assert.equal(env.events.find(event => event.type === 'resume').options.resumeSessionId, 's0')
   // 只有 precheck 的一次 open（write），没有名称消化的读取
   assert.deepEqual(opened, ['s0'])
+})
+
+test('resume: a leading + is part of the numeric index (/resume +0 === /resume 0)', async (t) => {
+  const env = await makeEnv(t)
+  await env.controller.init()
+  env.ctx.sessionPersistence.list = async () => [{ header: { id: 'only', createdAt: 1 } }]
+  env.ctx.sessionPersistence.open = async () => ({ close: async () => {} })
+  // 按 id 找 '+0' 必然找不到；ok 且目标是 only，说明走的是序号路径
+  const result = await env.controller.resume('+0')
+  assert.equal(result.code, 'ok')
+  assert.equal(result.id, 'only')
 })
 
 test('listSessions falls back to the persisted log when the live snapshot is unavailable', async (t) => {
@@ -508,7 +535,7 @@ test('listSessions falls back to the persisted log when the live snapshot is una
     ] }),
     close: async () => {},
   })
-  const listed = await env.controller.listSessions({ from: 0, to: 10 })
+  const listed = await env.controller.listSessions({ start: 0, end: 9 })
   assert.equal(listed.code, 'ok')
   assert.equal(listed.items[0].name, '持久化标题')
   assert.equal(listed.items[0].current, true)

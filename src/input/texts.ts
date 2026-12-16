@@ -95,7 +95,7 @@ export const showSubagentValue = (on: boolean): string => `子 agent 结论：${
 
 export const REWIND_HEADER = '可回退的消息：'
 export const REWIND_EMPTY = '还没有可回退的消息。'
-export const REWIND_MORE = '更早的消息用 /tree。'
+export const REWIND_MORE = '更早的消息用 /trees。'
 export const REWIND_USAGE = '用法：/rewind <序号>；用 /rewind 查看列表。'
 export const REWIND_RUNNING = '当前回合运行中，先 /esc 中断后再 /rewind。'
 export const FIRST_MESSAGE = '不能回退到第一条消息之前。'
@@ -108,10 +108,13 @@ export const FORK_RUNNING = '回合运行中，无法分叉会话。'
 export const forkOk = (id: string): string => `已分叉（${id}）——仍在原会话中。切换：/resume ${id}`
 export const forkFailed = (reason: string): string => `分叉失败：${reason}。`
 
-export const TREE_LIST_USAGE = '用法：/tree-list | /tree-list abs <起> <止> | /tree-list <起> <止>'
+export const TREES_USAGE = '用法：/trees | /trees abs <起> <止> | /trees <起> <止>'
 export const TREE_RUNNING = '当前回合运行中，先 /esc 中断后再 /tree。'
 export const familyTooLarge = (count: number): string => `会话家族过大（${count} 个会话），暂无法显示。`
-export const TREE_USAGE = '用法：/tree <行号>；用 /tree-list 查看树。'
+/** 范围与有效范围没有交集（完全越界）：/sessions 的 subject 是 'sessions'，/trees 是 '树行'。 */
+export const nothingToDisplay = (subject: string, count: number): string =>
+  `参数错误，无可显示内容，当前有效${subject}编号为0-${count - 1}。`
+export const TREE_USAGE = '用法：/tree <行号>；用 /trees 查看树。'
 export const treeNotFound = (n: string): string => `没有找到该行：${n}。`
 
 export const treeHeader = (count: number): string => `会话树（${count} 个会话）：`

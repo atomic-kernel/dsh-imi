@@ -71,21 +71,21 @@ test('A1 text only', () => {
 test('A2 plain thinking and body use the configured separator', () => {
   assert.equal(
     render(assistant({ reasoningText: 'think', text: 'hello', thinkingMs: 12300 }), prefs()),
-    `[思考] · 12s\nthink\n${SEP}\nhello`,
+    `[思考（共1行）] · 12s\nthink\n${SEP}\nhello`,
   );
 });
 
 test('A3 duration below 1s is omitted', () => {
   assert.equal(
     render(assistant({ reasoningText: 'think', text: 'hello', thinkingMs: 999 }), prefs()),
-    `[思考]\nthink\n${SEP}\nhello`,
+    `[思考（共1行）]\nthink\n${SEP}\nhello`,
   );
 });
 
 test('A4 undefined duration is omitted', () => {
   assert.equal(
     render(assistant({ reasoningText: 'think', text: 'hello' }), prefs()),
-    `[思考]\nthink\n${SEP}\nhello`,
+    `[思考（共1行）]\nthink\n${SEP}\nhello`,
   );
 });
 
@@ -106,13 +106,13 @@ test('A6 thinking-only assistant is empty when thinking is off', () => {
   );
 });
 
-test('A7 thinking lines are truncated with a standalone ellipsis', () => {
+test('A7 thinking lines are limited and the header reports the omission', () => {
   assert.equal(
     render(
       assistant({ reasoningText: 'a\nb', thinkingMs: 5000, text: 't' }),
       prefs({ showThinking: { maxLines: 1 } }),
     ),
-    `[思考] · 5s\na\n...\n${SEP}\nt`,
+    `[思考（共2行，仅显示前1行）] · 5s\na\n${SEP}\nt`,
   );
 });
 
@@ -122,7 +122,7 @@ test('A8 zero thinking lines keeps only the header', () => {
       assistant({ reasoningText: 'a\nb\nc', thinkingMs: 5000, text: 't' }),
       prefs({ showThinking: { maxLines: 0 } }),
     ),
-    `[思考] · 5s\n${SEP}\nt`,
+    `[思考（共3行，仅显示前0行）] · 5s\n${SEP}\nt`,
   );
 });
 
@@ -235,10 +235,10 @@ test('A19 zero thinking lines with only thinking keeps the duration header', () 
   assert.equal(
     render(
       assistant({ reasoningText: 'r', thinkingMs: 1200 }),
-      prefs({ showThinking: { maxLines: 0 } }),
-    ),
-    '[思考] · 1s',
-  );
+    prefs({ showThinking: { maxLines: 0 } }),
+  ),
+    '[思考（共1行，仅显示前0行）] · 1s',
+);
 });
 
 test('A20 assistant body is not escaped in markdown', () => {
@@ -258,14 +258,14 @@ test('A22 markdown thinking blockquote and width exclude the > prefix', () => {
   const block = assistant({ reasoningText: 'x'.repeat(12), thinkingMs: 2000, text: 'body' });
   assert.equal(
     render(block, prefs({ markdown: true, showThinking: { maxWidth: 10 } })),
-    `_思考 · 2s_\n> ${'x'.repeat(10)}...\n\n---\n\nbody`,
+    `_思考（共1行） · 2s_\n> ${'x'.repeat(10)}...\n\n---\n\nbody`,
   );
 });
 
 test('A23 markdown thinking keeps empty lines as bare >', () => {
   assert.equal(
     render(assistant({ reasoningText: 'a\n\nb' }), prefs({ markdown: true })),
-    '_思考_\n> a\n>\n> b',
+    '_思考（共3行）_\n> a\n>\n> b',
   );
 });
 
@@ -279,7 +279,7 @@ test('A24 markdown A sections use thematic breaks', () => {
   assert.equal(
     render(block, prefs({ markdown: true })),
     [
-      '_思考 · 3s_',
+      '_思考（共1行） · 3s_',
       '> think',
       '',
       '---',
@@ -297,58 +297,118 @@ test('A24 markdown A sections use thematic breaks', () => {
   );
 });
 
-test('A25b line and width truncation keep both markers as ...', () => {
+test('A25b the line limit is reported in the header while the width marker stays', () => {
   const block = assistant({ reasoningText: 'abcdef\nsecond', thinkingMs: 5000, text: 't' });
   assert.equal(
     render(block, prefs({ showThinking: { maxLines: 1, maxWidth: 1 } })),
-    `[思考] · 5s\na...\n...\n${SEP}\nt`,
+    `[思考（共2行，仅显示前1行）] · 5s\na...\n${SEP}\nt`,
   );
   assert.equal(
     render(block, prefs({ showThinking: { maxLines: 1, maxWidth: 2 } })),
-    `[思考] · 5s\nab...\n...\n${SEP}\nt`,
+    `[思考（共2行，仅显示前1行）] · 5s\nab...\n${SEP}\nt`,
   );
 });
 
-test('A27 thinking width defaults to 60 per plain line and ignores textResultsLineWidth', () => {
-  const block = assistant({ reasoningText: `${'x'.repeat(61)}\n${'y'.repeat(60)}`, text: 't' });
-  // 缺省宽度 60：超出的行截断加 ...，恰好 60 的行原样。
-  assert.equal(render(block, prefs()), `[思考]\n${'x'.repeat(60)}...\n${'y'.repeat(60)}\n${SEP}\nt`);
+test('A27 thinking width defaults to 80 per plain line and ignores textResultsLineWidth', () => {
+  const block = assistant({ reasoningText: `${'x'.repeat(81)}\n${'y'.repeat(80)}`, text: 't' });
+  // 缺省宽度 80：超出的行截断加 ...，恰好 80 的行原样。
+  assert.equal(render(block, prefs()), `[思考（共2行）]\n${'x'.repeat(80)}...\n${'y'.repeat(80)}\n${SEP}\nt`);
   // textResultsLineWidth 只管正文，不再作用于思考。
-  assert.equal(render(block, prefs({ textResultsLineWidth: 5 })), `[思考]\n${'x'.repeat(60)}...\n${'y'.repeat(60)}\n${SEP}\nt`);
+  assert.equal(render(block, prefs({ textResultsLineWidth: 5 })), `[思考（共2行）]\n${'x'.repeat(80)}...\n${'y'.repeat(80)}\n${SEP}\nt`);
 });
 
-test('A28 thinking width applies per line and never truncates the standalone line marker', () => {
+test('A28 thinking width applies per line and the header reports the line limit', () => {
   const block = assistant({ reasoningText: 'abcdefgh\nijklmnop\nqrstuvwx', text: 't' });
   assert.equal(
     render(block, prefs({ showThinking: { maxLines: 2, maxWidth: 4 } })),
-    `[思考]\nabcd...\nijkl...\n...\n${SEP}\nt`,
+    `[思考（共3行，仅显示前2行）]\nabcd...\nijkl...\n${SEP}\nt`,
   );
 });
 
-test('A29 missing thinking width defaults to 60', () => {
-  const block = assistant({ reasoningText: 'x'.repeat(61), text: 't' });
-  const expected = `[思考]\n${'x'.repeat(60)}...\n${SEP}\nt`;
+test('A29 missing thinking width defaults to 80', () => {
+  const block = assistant({ reasoningText: 'x'.repeat(81), text: 't' });
+  const expected = `[思考（共1行）]\n${'x'.repeat(80)}...\n${SEP}\nt`;
   assert.equal(render(block, prefs({ showThinking: { maxWidth: undefined } })), expected);
 });
 
 test('A30 zero thinking lines keeps only the header whatever the width', () => {
   const block = assistant({ reasoningText: 'x'.repeat(70), thinkingMs: 5000, text: 't' });
-  assert.equal(render(block, prefs({ showThinking: { maxLines: 0, maxWidth: 10 } })), `[思考] · 5s\n${SEP}\nt`);
+  assert.equal(render(block, prefs({ showThinking: { maxLines: 0, maxWidth: 10 } })), `[思考（共1行，仅显示前0行）] · 5s\n${SEP}\nt`);
 });
 
 test('A31 markdown thinking is width-truncated before the > prefix is added', () => {
   const block = assistant({ reasoningText: 'abcdef\nghijkl', text: 'body' });
   assert.equal(
     render(block, prefs({ markdown: true, showThinking: { maxWidth: 3 } })),
-    '_思考_\n> abc...\n> ghi...\n\n---\n\nbody',
+    '_思考（共2行）_\n> abc...\n> ghi...\n\n---\n\nbody',
   );
+});
+
+test('A33 thinking line count drops blank edge lines and keeps inner blank lines', () => {
+  // 首尾空白行不算行也不显示；中间空行计入行数。
+  assert.equal(
+    render(assistant({ reasoningText: '\n\na\n\nb\n  \n\n', text: 't' }), prefs()),
+    `[思考（共3行）]\na\n\nb\n${SEP}\nt`,
+  );
+  // CRLF 与末尾换行同口径。
+  assert.equal(
+    render(assistant({ reasoningText: 'a\r\n\r\nb\r\n', text: 't' }), prefs()),
+    `[思考（共3行）]\na\n\nb\n${SEP}\nt`,
+  );
+});
+
+test('A34 whitespace-only thinking has no thinking section', () => {
+  assert.equal(render(assistant({ reasoningText: '\n  \n\t\n', text: 't' }), prefs()), 't');
+  assert.equal(
+    render({ kind: 'attempt', reasoningText: '\n \n', text: '' }, prefs()),
+    '[WARNING: 非完整块] assistant/attempt',
+  );
+});
+
+test('A35 thinking header omits the note when the limit cuts nothing', () => {
+  assert.equal(
+    render(assistant({ reasoningText: 'a\nb', text: 't' }), prefs({ showThinking: { maxLines: 2 } })),
+    `[思考（共2行）]\na\nb\n${SEP}\nt`,
+  );
+  assert.equal(
+    render(assistant({ reasoningText: 'a\nb\nc', text: 't' }), prefs({ showThinking: { maxLines: -1 } })),
+    `[思考（共3行）]\na\nb\nc\n${SEP}\nt`,
+  );
+});
+
+test('A36 inner blank lines use the line budget', () => {
+  assert.equal(
+    render(assistant({ reasoningText: 'a\n\nb\nc', text: 't' }), prefs({ showThinking: { maxLines: 3 } })),
+    `[思考（共4行，仅显示前3行）]\na\n\nb\n${SEP}\nt`,
+  );
+});
+
+test('A37 markdown thinking header reports the omission', () => {
+  const limited = prefs({ markdown: true, showThinking: { maxLines: 1 } });
+  assert.equal(
+    render(assistant({ reasoningText: 'a\nb', text: 'body' }), limited),
+    '_思考（共2行，仅显示前1行）_\n> a\n\n---\n\nbody',
+  );
+  assert.equal(
+    render(assistant({ reasoningText: 'a\nb', thinkingMs: 5000, text: 'body' }), limited),
+    '_思考（共2行，仅显示前1行） · 5s_\n> a\n\n---\n\nbody',
+  );
+});
+
+test('A38 markdown thinking header reports zero shown lines and no content follows', () => {
+  const hidden = prefs({ markdown: true, showThinking: { maxLines: 0 } });
+  assert.equal(
+    render(assistant({ reasoningText: 'a\nb', text: 'body' }), hidden),
+    '_思考（共2行，仅显示前0行）_\n\n---\n\nbody',
+  );
+  assert.equal(render(assistant({ reasoningText: 'a\nb\nc' }), hidden), '_思考（共3行，仅显示前0行）_');
 });
 
 test('A32 body text is still capped by textResultsLineWidth', () => {
   const block = assistant({ reasoningText: 'r'.repeat(12), text: 'x'.repeat(12) });
   assert.equal(
     render(block, prefs({ textResultsLineWidth: 10 })),
-    `[思考]\n${'r'.repeat(12)}\n${SEP}\n${'x'.repeat(10)}...`,
+    `[思考（共1行）]\n${'r'.repeat(12)}\n${SEP}\n${'x'.repeat(10)}...`,
   );
 });
 
@@ -358,7 +418,7 @@ test('A26b leading/trailing whitespace-only lines are trimmed', () => {
 
 test('A25 empty separator behaves like a blank line', () => {
   const block = assistant({ reasoningText: 'r', text: 't' });
-  assert.equal(render(block, prefs({ separator: '' })), '[思考]\nr\n\nt');
+  assert.equal(render(block, prefs({ separator: '' })), '[思考（共1行）]\nr\n\nt');
 });
 
 test('empty block and unknown kind render to empty string', () => {
@@ -375,14 +435,14 @@ const EH = '[WARNING: 非完整块] assistant/attempt';
 test('E1 attempt renders the header first, then the assistant rendering', () => {
   assert.equal(
     render({ kind: 'attempt', reasoningText: 'r', text: 't' }, prefs()),
-    `${EH}\n[思考]\nr\n${SEP}\nt`,
+    `${EH}\n[思考（共1行）]\nr\n${SEP}\nt`,
   );
 });
 
 test('E2 attempt with only thinking', () => {
   assert.equal(
     render({ kind: 'attempt', reasoningText: 'r', text: '' }, prefs()),
-    `${EH}\n[思考]\nr`,
+    `${EH}\n[思考（共1行）]\nr`,
   );
 });
 
@@ -403,13 +463,13 @@ test('E4 attempt with only body', () => {
   );
 });
 
-test('E5 attempt thinking lines are truncated', () => {
+test('E5 attempt thinking lines are limited and the header reports the omission', () => {
   assert.equal(
     render(
       { kind: 'attempt', reasoningText: 'r1\nr2', text: 't' },
       prefs({ showThinking: { maxLines: 1 } }),
     ),
-    `${EH}\n[思考]\nr1\n...\n${SEP}\nt`,
+    `${EH}\n[思考（共2行，仅显示前1行）]\nr1\n${SEP}\nt`,
   );
 });
 
@@ -423,7 +483,7 @@ test('E6 whitespace-only attempt body still emits the header', () => {
 test('E7 already joined multi-block attempt text is preserved', () => {
   assert.equal(
     render({ kind: 'attempt', reasoningText: 'r\n(block2)', text: '' }, prefs()),
-    `${EH}\n[思考]\nr\n(block2)`,
+    `${EH}\n[思考（共2行）]\nr\n(block2)`,
   );
 });
 
@@ -433,7 +493,7 @@ test('E8 zero thinking lines with only thinking keeps the thinking header', () =
       { kind: 'attempt', reasoningText: 'r', text: '' },
       prefs({ showThinking: { maxLines: 0 } }),
     ),
-    `${EH}\n[思考]`,
+    `${EH}\n[思考（共1行，仅显示前0行）]`,
   );
 });
 
@@ -448,6 +508,18 @@ test('E10 empty attempt is never empty', () => {
   assert.equal(
     render({ kind: 'attempt', reasoningText: '', text: '' }, prefs()),
     EH,
+  );
+});
+
+test('E11 markdown attempt reports a limited thinking section', () => {
+  const limited = prefs({ markdown: true, showThinking: { maxLines: 1 } });
+  assert.equal(
+    render({ kind: 'attempt', reasoningText: 'r1\nr2\nr3', text: '' }, limited),
+    `${EH}\n\n_思考（共3行，仅显示前1行）_\n> r1`,
+  );
+  assert.equal(
+    render({ kind: 'attempt', reasoningText: 'r1\nr2\nr3', text: 't' }, limited),
+    `${EH}\n\n_思考（共3行，仅显示前1行）_\n> r1\n\n---\n\nt`,
   );
 });
 

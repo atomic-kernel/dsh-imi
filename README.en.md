@@ -197,7 +197,7 @@ What it looks like (illustrative; actual output depends on `/show-*` and `markdo
 
 ```text
 你  帮我看看 README 里的命令有没有过时
-bot [思考] · 1s
+bot [思考（共1行）] · 1s
     我先对照命令目录检查一遍。
     [read] README.md
     ...
@@ -230,7 +230,7 @@ bot [bash] (npm test)
 /compact
 /rewind [index]
 /fork
-/tree-list [from] [to]
+/trees [abs <start> <end>|<start> <end>]
 /tree <line>
 /output-interval <seconds>
 /show-tools <regex> <arg lines>
@@ -263,7 +263,7 @@ Common keys:
 | `separator` | `〰︎〰︎ .｡oO ( 🐳 ) 〰︎〰︎` | section / block separator line in plain mode |
 | `toolSettleDelayMs` | `500` | tool-call merge window |
 | `outputIntervalSec` | `0` | output aggregation interval; 0 = send immediately; a valid `window.json` value takes precedence |
-| `argsLineWidth` / `toolResultsLineWidth` / `textResultsLineWidth` | `150` / `500` / `10000` | max characters per line: `argsLineWidth` covers call arguments and the short fields in call headers, `toolResultsLineWidth` covers tool results / error text and input content rendered under the result rules; `textResultsLineWidth` applies to body text only — thinking width is set by the width argument of `/show-thinking` (default 60) |
+| `argsLineWidth` / `toolResultsLineWidth` / `textResultsLineWidth` | `150` / `500` / `10000` | max characters per line: `argsLineWidth` covers call arguments and the short fields in call headers, `toolResultsLineWidth` covers tool results / error text and input content rendered under the result rules; `textResultsLineWidth` applies to body text only — thinking width is set by the width argument of `/show-thinking` (default 80) |
 
 Preference files live under `~/.dsh-imi/`:
 

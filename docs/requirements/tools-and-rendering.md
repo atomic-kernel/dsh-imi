@@ -80,13 +80,13 @@
 - 工具调用先显示调用头；结果到达后显示结果。问卷的 call/result 不产生 A 段/B/C。
 - 文件名优先级：`result.meta.path` > 完整 `<path>` 信封 > 参数 `file_path`；都没有时回退通用参数形式。通用渲染的参数压空白后截断 `argsLineWidth`（默认 150）；调用头里的短字段也按它逐个截断（见 1.6）。
 - 工具结果/错误文本逐行截断 `toolResultsLineWidth`（默认 500）；A 吸收的工具段、B、C 共用。
-- A/E 的正文逐行截断 `textResultsLineWidth`（默认 10000）；思考段逐行截断 `/show-thinking` 的宽度（默认 60）；N 不截断，K 摘要只按 `/show-compact-summary` 的行数截断。
+- A/E 的正文逐行截断 `textResultsLineWidth`（默认 10000）；思考段逐行截断 `/show-thinking` 的宽度（默认 80）；N 不截断，K 摘要只按 `/show-compact-summary` 的行数截断。
 - 截断标记统一 ASCII `...`：单行超宽保留前 N 字符并追加 `...`；行数超限追加单独一行 `...`。`...` 不占宽度/行数预算。
 - 截断顺序：先按行数选行，再逐行宽度截断；行尾 `...` 表示单行超宽，单独一行 `...` 表示行数超限，两者可同时出现。
 - 分隔：plain 用 `separator` 配置行；markdown 固定 `---`（前后空行）。plain 的 call 与 result 之间只用单换行；markdown 的 call 与 result 之间只用空行（不插 `---`，只要结果段有内容）。C 块头与 body 之间同样不插 `---`。
 - 正文与 footer 之间：plain 单换行；markdown 空行（footer 独立段落）。footer 文本/生成时机不变。
 - 输出纯文本，不做 ANSI 颜色；参数/正文不转义（模型输出本身就是 markdown）。由 dsh-imi 生成的 markdown fence 至少 4 个反引号；内容含更长反引号串时自动加长。
-- 命令回复：dsh-imi 自己生成的 `/help`、`/status`、`/sessions`、`/models`、`/skills`、`/preset` 等多行文本在 markdown 下按空行分段；`/goal`、`/compact` 等宿主透传的 `result.text` 原样显示，不做段落化。
+- 命令回复：dsh-imi 自己生成的 `/help`、`/status`、`/sessions`、`/models`、`/skills`、`/preset` 等多行文本在 markdown 下按空行分段；`/goal`、`/compact` 等宿主透传的 `result.text` 原样显示，不做段落化。例外：`/trees` 的树文本在 markdown 下整体放进一个 `text` 代码块，保留换行和缩进。
 - 不显示工具时长。
 - **callId 标注**：调用旁边没有它的结果时，调用头的工具名写成 `<工具名>(callId: <callId>)`，例如 plain `[bash(callId: c1)] (echo hi)`、markdown `**bash(callId: c1)**(`echo hi`)`；没有和调用在一起的结果（C、非预期工具结果）在结果头的工具名后同样标注，读者据此把分开的调用和结果对上。call 与 result 在同一个块里时不标。适用于：B 随 flush 定稿时仍没有结果、A 的工具段在 flush 定稿时没有结果、`step/end` 时仍未结束的 B（§7.2）、非预期工具调用（§7.1）。结果被 `/show-tools-result` 过滤时不标（结果没有发出，标了也对不上）。
 
@@ -213,7 +213,7 @@ ctx 13k/64k (20%) · running · 12 tps · ttft 0.8s
 - 调用出现在助手正文块（A）的可吸收期内时，作为一段并入正文块；判断时机是正文块定稿发送那一刻，规则相同。助手正文与并入的工具段之间有分隔行（plain 用配置的 `separator`，markdown 用 `---`），不取决于是否开启聚合；多个工具段并入同一正文块时，工具段之间也有分隔行。plain：
 
 ```text
-[思考] · 2s
+[思考（共1行）] · 2s
 先改配置。
 〰︎〰︎ .｡oO ( 🐳 ) 〰︎〰︎
 [edit] config.yml
@@ -357,13 +357,13 @@ A（`assistant/message`）和 E（`assistant/attempt`）共用 assistant 渲染�
 
 - 只取 reasoning/text；顺序：思考在前，正文在后。
 - 思考/正文完全不转义；模型输出本身就是 markdown。
-- 思考显示由 `/show-thinking` 控制；思考行数 `-1` 不限制、`0` 只显示头部；正文无行数限制。
-- 思考每行按 `/show-thinking` 的宽度截断（默认 60 字符，超出追加 `...`，`...` 不计入宽度）；正文按 `textResultsLineWidth` 截断。markdown 下思考先截断再加 `> ` 前缀，前缀不计入宽度。
+- 思考显示由 `/show-thinking` 控制；思考行数 `-1` 不限制、`0` 只显示头部；正文无行数限制。思考因行数限制被省略时，不在末尾追加 `...`，省略情况写在思考头里（见下）。
+- 思考每行按 `/show-thinking` 的宽度截断（默认 80 字符，超出追加 `...`，`...` 不计入宽度）；正文按 `textResultsLineWidth` 截断。markdown 下思考先截断再加 `> ` 前缀，前缀不计入宽度。
 
 plain：
 
 ```text
-[思考] · 3s
+[思考（共1行）] · 3s
 思考内容
 〰︎〰︎ .｡oO ( 🐳 ) 〰︎〰︎
 正文内容
@@ -375,7 +375,7 @@ hi
 markdown：
 
 `````markdown
-_思考 · 3s_
+_思考（共1行） · 3s_
 > 思考内容
 
 ---
@@ -391,8 +391,9 @@ hi
 ````
 `````
 
-- 思考头：plain `[思考] · Ns` / `[思考]`；markdown `_思考 · Ns_` / `_思考_`。秒数按 `floor(ms/1000)`，原始时长 >= 1s 才显示；E 通常没有时长。
-- 思考内容：plain 下一行原文；markdown 每行 `> `，空行 `>`。
+- 思考头带思考的总行数。总行数与显示行数同一口径：思考文本按换行拆分，去掉首尾空白行，中间的空行计入。没有省略时是 `思考（共<总行数>行）`；因 `/show-thinking` 行数限制省略了内容时是 `思考（共<总行数>行，仅显示前<显示行数>行）`（行数为 `0` 时显示行数是 0）。plain 写作 `[思考（…）]` / `[思考（…）] · Ns`，markdown 写作 `_思考（…）_` / `_思考（…） · Ns_`。秒数按 `floor(ms/1000)`，原始时长 >= 1s 才显示；E 通常没有时长。
+- 思考文本去掉首尾空白后为空时，不显示思考段（现状不变）。
+- 思考内容：plain 下一行原文；markdown 每行 `> `，空行 `>`。行数超限时只显示前 N 行，末尾不追加 `...`（每行超出宽度的 `...` 保留）。
 - A 的思考/正文/工具段之间用分隔（plain `separator`，markdown `---`）。
 - A 渲染后 trim 为空则整块丢弃；E **永远不为空**，没有思考/正文时只输出首行 `[WARNING: 非完整块] assistant/attempt`。
 - E 首行固定 `[WARNING: 非完整块] assistant/attempt`（plain 单换行，markdown 空行），其后是类 A 的思考/正文；不显示 `[尝试]`。
@@ -455,7 +456,7 @@ source → 标签映射（哪些来源展示见 [完整块与输出顺序](outpu
 | `/show-tools-result <正则> <行数>` | 只在对应调用可见时生效。正则按工具名决定结果是否可见；行数是内容与结果正文的总预算，默认 3 行。也控制内容型输入工具（write、edit、apply_patch、todo_write、subagent、send_message、create_goal、update_goal）输入内容的过滤与行数预算；不占额度的部分见 §1.6。 |
 | `toolResultsLineWidth`（配置，默认 500） | 工具结果/错误文本及按结果规则渲染的输入内容，单行最大字符数；超出保留前 N 个字符并追加 `...`。 |
 | `argsLineWidth`（配置，默认 150） | 调用参数与调用头里短字段（bash 命令行、文件名、agent 名、描述、动作等）的单行最大字符数；短字段逐个生效。 |
-| `/show-thinking` | 控制思考块是否渲染、行数及每行宽度（默认 60 字符）。 |
+| `/show-thinking` | 控制思考块是否渲染、行数及每行宽度（默认 80 字符）。 |
 | `/show-compact-summary` | 控制 K_end 保留的摘要行数（默认 3）。 |
 | `/show-subagent-result` | 控制 `[子 agent]` 结论是否渲染；主 agent→子 agent 的 tool/call 不受影响。off 时不显示结论；非用户唤醒仍由 `[状态变更] 模型自动唤醒` 表示，标记不显示结论，也不受本开关影响。 |
 

@@ -1,6 +1,8 @@
 # 思考宽度、N 包裹、todo_write 与 apply_patch 渲染
 
 > 状态：v3 已定稿（双评审意见已并入，裁决见 §9；v3 按需求方裁定把内容型输入工具的行数口径改为 `/show-tools-result`）
+> 已被取代（部分）：思考宽度默认值改为 80、思考头标注行数、行数超限时不再追加 `...`，以
+> [render-bash-inline-and-thinking-header.md](render-bash-inline-and-thinking-header.md) 为准；本文其余部分仍然有效。
 > 2026-12-16：需求方第 3 稿已写入 `requirements/tools-and-rendering.md` §1 与 `requirements/tools/*.md`；其中 todo_write / apply_patch 的渲染格式、非预期工具调用不受 `/show-*` 正则影响、失败标记与错误文本等规则取代了本文 §3 的相应描述。当前代码仍是本文（v3）的行为，实现待按新需求更新。
 > 范围：四项用户可见的小改动，互不依赖，合并为一个波次实现。
 > 行为基线：[工具与渲染](../requirements/tools-and-rendering.md)、[命令与配置](../requirements/commands-and-config.md)；

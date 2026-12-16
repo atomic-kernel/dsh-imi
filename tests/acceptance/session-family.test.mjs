@@ -1,4 +1,4 @@
-// L2 acceptance: /rewind、/fork、/tree-list、/tree 的用户可见行为（fake host
+// L2 acceptance: /rewind、/fork、/trees、/tree 的用户可见行为（fake host
 // services，真实 session/input/output 装配）。fake agents.create 尊重
 // seed/meta/inheritedEventCount 合同，persistence.open 支持读回事件。
 
@@ -36,14 +36,14 @@ const NO_SESSION_TEXT = '请先发一条普通消息创建会话。'
 const REWIND_RUNNING_TEXT = '当前回合运行中，先 /esc 中断后再 /rewind。'
 const FORK_RUNNING_TEXT = '回合运行中，无法分叉会话。'
 const TREE_RUNNING_TEXT = '当前回合运行中，先 /esc 中断后再 /tree。'
-const TREE_LIST_USAGE = '用法：/tree-list | /tree-list abs <起> <止> | /tree-list <起> <止>'
-const TREE_USAGE = '用法：/tree <行号>；用 /tree-list 查看树。'
+const TREES_USAGE = '用法：/trees | /trees abs <起> <止> | /trees <起> <止>'
+const TREE_USAGE = '用法：/tree <行号>；用 /trees 查看树。'
 const FIRST_MESSAGE_TEXT = '不能回退到第一条消息之前。'
 
-test('no session: the four family commands reply with the no-session text', async () => {
+test('no session: the family commands reply with the no-session text', async () => {
   const h = await host()
   try {
-    for (const line of ['/rewind', '/fork', '/tree-list', '/tree 1']) {
+    for (const line of ['/rewind', '/fork', '/trees', '/tree 1']) {
       await h.inputText(line)
     }
     assert.deepEqual(h.texts, Array.from({ length: 4 }, () => NO_SESSION_TEXT))
@@ -63,10 +63,10 @@ test('/rewind lists candidates newest first, then rewinds with receipt + edit bu
 
     await h.inputText('/rewind')
     // 根会话第一轮（hello）预过滤不列出
-    assert.deepEqual(h.texts.slice(-1), ['可回退的消息：\n1. second message'])
+    assert.deepEqual(h.texts.slice(-1), ['可回退的消息：\n0. second message'])
 
     const oldId = h.agent.session.header.id
-    await h.inputText('/rewind 1')
+    await h.inputText('/rewind 0')
     const newId = h.agent.session.header.id
     assert.notEqual(newId, oldId)
     assert.deepEqual(h.texts.slice(-2), [
@@ -103,7 +103,7 @@ test('/rewind while running is refused; /rewind <bad>/<out-of-range> reply usage
     await completeTurn(h, { reply: 'hi', turn: 1 })
 
     await h.inputText('/rewind x')
-    await h.inputText('/rewind 0')
+    await h.inputText('/rewind -1')
     await h.inputText('/rewind 5')
     assert.deepEqual(h.texts.slice(-3), [
       '用法：/rewind <序号>；用 /rewind 查看列表。',
@@ -143,7 +143,7 @@ test('/fork snapshots the session, disposes the copy handle and never switches',
   }
 })
 
-test('/tree-list renders the family tree with windows; /tree rewinds rows', async () => {
+test('/trees renders the family tree with windows; /tree rewinds rows (0-based line numbers)', async () => {
   const h = await host()
   try {
     await h.inputText('hello')
@@ -152,41 +152,67 @@ test('/tree-list renders the family tree with windows; /tree rewinds rows', asyn
     await completeTurn(h, { reply: 'hi again', turn: 2 })
     const rootId = h.agent.session.header.id
 
-    await h.inputText('/rewind 1')
+    await h.inputText('/rewind 0')
     const branchId = h.agent.session.header.id
     await h.inputText('redone')
     await completeTurn(h, { reply: 'fresh reply', turn: 1 })
 
-    // 家族树：根 + 分支；行号全局；当前行 ◀
-    await h.inputText('/tree-list abs 0 -1')
+    // 家族树：根 + 分支；行号全局、从 0 起；当前行 ◀
+    await h.inputText('/trees abs 0 -1')
     const tree = h.texts.at(-1)
     assert.ok(tree.startsWith('会话树（2 个会话）：'))
     assert.ok(tree.includes(`    ${rootId.slice(0, 8)} · ${h.dirs.startCwd}`))
-    assert.ok(tree.includes('      1  u hello'))
-    assert.ok(tree.includes('      2  a hi'))
-    assert.ok(tree.includes('      3  u second message'))
-    assert.ok(tree.includes('      4  a hi again'))
-    assert.ok(tree.includes(`      └ 分支 ${branchId.slice(0, 8)}（从 #2 后分叉）· 当前`))
-    assert.ok(tree.includes('        5  u redone'))
-    assert.ok(tree.includes('        6  a fresh reply'))
-    assert.ok(tree.endsWith('        6  a fresh reply ◀'))
+    assert.ok(tree.includes('      0  u hello'))
+    assert.ok(tree.includes('      1  a hi'))
+    assert.ok(tree.includes('      2  u second message'))
+    assert.ok(tree.includes('      3  a hi again'))
+    assert.ok(tree.includes(`      └ 分支 ${branchId.slice(0, 8)}（从 #1 后分叉）· 当前`))
+    assert.ok(tree.includes('        4  u redone'))
+    assert.ok(tree.includes('        5  a fresh reply'))
+    assert.ok(tree.endsWith('        5  a fresh reply ◀'))
 
-    // 相对窗口：上 10 行到当前行 = 全部；窗口只含根的行 → 无分支头；止在当前行外 → 无 ◀
-    await h.inputText('/tree-list -10 +0')
+    // 相对窗口：上 10 行到当前行 = 全部；正负号可省略
+    await h.inputText('/trees -10 0')
     assert.equal(h.texts.at(-1), tree)
-    await h.inputText('/tree-list abs 1 2')
+    await h.inputText('/trees -10 +0')
+    assert.equal(h.texts.at(-1), tree)
+
+    // 与树有交集的范围才会收拢：上方 10 行到当前行已经是全部
+    await h.inputText('/trees -3 0')
+    const tail = h.texts.at(-1)
+    assert.equal(tail.split('\n').at(-1), '        5  a fresh reply ◀')
+    assert.ok(tail.includes('\n      3  a hi again\n')) // 根会话的行缩进 6 格
+
+    // 完全没有交集：回参数错误并提示有效行号，不显示任何行（-1 一律按无穷大处理）
+    const OUT_OF_RANGE = '参数错误，无可显示内容，当前有效树行编号为0-5。'
+    await h.inputText('/trees 3 5')
+    assert.equal(h.texts.at(-1), OUT_OF_RANGE)
+    await h.inputText('/trees abs 8 10')
+    assert.equal(h.texts.at(-1), OUT_OF_RANGE)
+    await h.inputText('/trees abs -1 -1')
+    assert.equal(h.texts.at(-1), OUT_OF_RANGE)
+    await h.inputText('/trees abs 100 200')
+    assert.equal(h.texts.at(-1), OUT_OF_RANGE)
+    // 当前行是末行（5）：上方 30 到 20 行换算后是 -25 到 -15，终点在开头之前
+    await h.inputText('/trees -30 -20')
+    assert.equal(h.texts.at(-1), OUT_OF_RANGE)
+
+    // 窗口只含根的行 → 无分支头；止在当前行之前 → 无 ◀
+    await h.inputText('/trees abs 0 1')
     assert.ok(!h.texts.at(-1).includes('分支'))
-    await h.inputText('/tree-list abs 5 5')
+    await h.inputText('/trees abs 4 4')
     assert.ok(!h.texts.at(-1).includes('◀'))
 
-    // 用法错误：单参数、止 < 起、非法行址
-    await h.inputText('/tree-list -10')
-    await h.inputText('/tree-list abs 5 3')
-    await h.inputText('/tree-list 5')
-    assert.deepEqual(h.texts.slice(-3), [TREE_LIST_USAGE, TREE_LIST_USAGE, TREE_LIST_USAGE])
+    // 用法错误：单参数、止 < 起（abs 的 -1 视为无穷大）
+    await h.inputText('/trees -10')
+    await h.inputText('/trees abs 4 3')
+    await h.inputText('/trees 5')
+    await h.inputText('/trees abs -1 0')
+    await h.inputText('/trees -5 -6')
+    assert.deepEqual(h.texts.slice(-5), Array.from({ length: 5 }, () => TREES_USAGE))
 
     // /tree a 行（根的回复）：保留到该轮结束；回执无编辑气泡
-    await h.inputText('/tree 2')
+    await h.inputText('/tree 1')
     const aBranchId = h.agent.session.header.id
     assert.notEqual(aBranchId, branchId)
     assert.equal(h.texts.at(-1), `已回退到该回复之后。新会话 ${aBranchId}；原会话保留，可用 /resume 切回。`)
@@ -195,7 +221,7 @@ test('/tree-list renders the family tree with windows; /tree rewinds rows', asyn
     assert.equal(h.agent.session.events.at(-1).type, 'session/end-seed')
 
     // /tree u 行（树上的用户消息行）：与 /rewind 同款回执 + 编辑气泡，parent = 行所属会话
-    await h.inputText('/tree 3')
+    await h.inputText('/tree 2')
     const uBranchId = h.agent.session.header.id
     assert.deepEqual(h.texts.slice(-2), [
       `已回退到该消息之前。新会话 ${uBranchId}；原会话保留，可用 /resume 切回。`,
@@ -206,7 +232,7 @@ test('/tree-list renders the family tree with windows; /tree rewinds rows', asyn
     assert.equal(h.agent.session.events.at(-1).type, 'session/end-seed')
 
     // /tree 第一轮（根会话首条消息所在轮）不可回退；越界与用法
-    await h.inputText('/tree 1')
+    await h.inputText('/tree 0')
     await h.inputText('/tree 99')
     await h.inputText('/tree')
     assert.deepEqual(h.texts.slice(-3), [FIRST_MESSAGE_TEXT, '没有找到该行：99。', TREE_USAGE])
@@ -215,7 +241,7 @@ test('/tree-list renders the family tree with windows; /tree rewinds rows', asyn
   }
 })
 
-test('/fork and /tree are refused while running; /tree-list stays readable', async () => {
+test('/fork and /tree are refused while running; /trees stays readable', async () => {
   const h = await host()
   try {
     await h.inputText('hello')
@@ -223,10 +249,50 @@ test('/fork and /tree are refused while running; /tree-list stays readable', asy
     assert.equal(h.texts.at(-1), FORK_RUNNING_TEXT)
     await h.inputText('/tree 1')
     assert.equal(h.texts.at(-1), TREE_RUNNING_TEXT)
-    await h.inputText('/tree-list')
+    await h.inputText('/trees')
     assert.ok(h.texts.at(-1).startsWith('会话树（'))
     await h.inputText('/esc')
     await completeTurn(h, { reply: 'hi', turn: 1 })
+  } finally {
+    await h.close()
+  }
+})
+
+test('/tree-list is not a command any more: it is delivered as ordinary text', async () => {
+  const h = await host()
+  try {
+    await h.inputText('/tree-list')
+    assert.deepEqual(h.agent.followupCalls.map(message => message.content[0].text), ['/tree-list'])
+  } finally {
+    await h.close()
+  }
+})
+
+test('markdown /trees sends the whole tree inside one text code block; other replies keep blank-line paragraphs', async () => {
+  const h = await host({ config: { markdown: true } })
+  try {
+    await h.inputText('hello')
+    await completeTurn(h, { reply: 'hi', turn: 1 })
+    await h.inputText('second message')
+    await completeTurn(h, { reply: 'hi again', turn: 2 })
+
+    // 代码块只作用于树文本：/rewind 列表在 markdown 下仍按空行分段
+    await h.inputText('/rewind')
+    assert.equal(h.texts.at(-1), '可回退的消息：\n\n0. second message')
+
+    // 整棵树（含首行）放进一个 text 代码块：换行与缩进原样保留，不做段落化。
+    // 根会话行用本宿主自己的会话 id（前 8 位）和工作目录拼出。
+    const tree = [
+      '会话树（1 个会话）：',
+      `    ${h.agent.session.header.id.slice(0, 8)} · ${h.dirs.startCwd} · 当前`,
+      '      0  u hello',
+      '      1  a hi',
+      '      2  u second message',
+      '      3  a hi again ◀',
+    ].join('\n')
+    const fence = '`'.repeat(4)
+    await h.inputText('/trees')
+    assert.equal(h.texts.at(-1), `${fence}text\n${tree}\n${fence}`)
   } finally {
     await h.close()
   }

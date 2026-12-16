@@ -90,31 +90,70 @@ test('markdown /rewind list joins numbered lines with blank lines', async () => 
   assert.equal(host.sends().at(-1), [
     '可回退的消息：',
     '',
-    '1. 再提交一下',
+    '0. 再提交一下',
     '',
-    '2. 把过时的命令全删掉',
+    '1. 把过时的命令全删掉',
     '',
-    '更早的消息用 /tree。',
+    '更早的消息用 /trees。',
   ].join('\n'))
 })
 
-test('markdown /tree-list tree text keeps single newlines (raw)', async () => {
+test('markdown /trees tree text goes into one text code block (newlines and indent preserved)', async () => {
   const tree = {
     currentId: 's-1',
     count: 1,
     rootId: 's-1',
     rootCwd: '/work',
     totalRows: 1,
-    currentLine: 1,
-    rows: [{ line: 1, depth: 0, session: 's-1', seq: 2, kind: 'u', preview: '第一行', fullText: '第一行' }],
+    currentLine: 0,
+    rows: [{ line: 0, depth: 0, session: 's-1', seq: 2, kind: 'u', preview: '第一行', fullText: '第一行' }],
     branches: new Map(),
   }
   const host = createHost({
     prefs: { markdown: true },
     state: { results: { treeList: { code: 'ok', tree } } },
   })
-  await host.controller.handleInput('/tree-list')
-  assert.equal(host.sends().at(-1), '会话树（1 个会话）：\n    s-1 · /work · 当前\n      1  u 第一行 ◀')
+  await host.controller.handleInput('/trees')
+  assert.equal(host.sends().at(-1),
+    '````text\n会话树（1 个会话）：\n    s-1 · /work · 当前\n      0  u 第一行 ◀\n````')
+})
+
+test('plain /trees tree text is sent as is (no code block)', async () => {
+  const tree = {
+    currentId: 's-1',
+    count: 1,
+    rootId: 's-1',
+    rootCwd: '/work',
+    totalRows: 1,
+    currentLine: 0,
+    rows: [{ line: 0, depth: 0, session: 's-1', seq: 2, kind: 'u', preview: '第一行', fullText: '第一行' }],
+    branches: new Map(),
+  }
+  const host = createHost({ state: { results: { treeList: { code: 'ok', tree } } } })
+  await host.controller.handleInput('/trees')
+  assert.equal(host.sends().at(-1), '会话树（1 个会话）：\n    s-1 · /work · 当前\n      0  u 第一行 ◀')
+})
+
+test('markdown /trees error replies (usage error, out of range) stay plain text, not code blocks', async () => {
+  const tree = {
+    currentId: 's-1',
+    count: 1,
+    rootId: 's-1',
+    rootCwd: '/work',
+    totalRows: 1,
+    currentLine: 0,
+    rows: [{ line: 0, depth: 0, session: 's-1', seq: 2, kind: 'u', preview: '第一行', fullText: '第一行' }],
+    branches: new Map(),
+  }
+  const host = createHost({
+    prefs: { markdown: true },
+    state: { results: { treeList: { code: 'ok', tree } } },
+  })
+  await host.controller.handleInput('/trees 5')
+  assert.equal(host.sends().at(-1), '用法：/trees | /trees abs <起> <止> | /trees <起> <止>')
+  // 范围与树没有交集：参数错误并提示有效行号，不进代码块
+  await host.controller.handleInput('/trees abs 100 200')
+  assert.equal(host.sends().at(-1), '参数错误，无可显示内容，当前有效树行编号为0-0。')
 })
 
 test('markdown edit bubble keeps the original message verbatim (raw)', async () => {

@@ -1,17 +1,17 @@
 // 24 条核心命令：gate、参数、session 结果码→文案（design §7、§11、§12）。
 // 命令不产生 agent user message；回复一律走 reply（sendRealtime，不 await）。
-// markdown 段落化白名单含 /rewind 列表（走 reply 默认路径）；/tree-list 树文本
-// 与输入框编辑气泡（原消息原文）走 raw，不被段落化改写。
+// markdown 段落化白名单含 /rewind 列表（走 reply 默认路径）；/trees 树文本走 fence
+// （markdown 下放进 text 代码块），输入框编辑气泡（原消息原文）走 raw，都不被段落化改写。
 
 import { COMMANDS } from './command-catalog.js'
 import { runEsc } from './esc.js'
 import { isUserInvocable, renderSkills, skillView } from './skills.js'
-import { parseLineLimit, parseOutputInterval, parseSessionsWindow, parseShowRule, parseShowThinking } from './slash.js'
-import * as T from './texts.js'
 import {
-  parseTreeWindowSpec, renderTreeText, resolveTreeWindow,
-  type TreeLabels, type TreeModel, type TreeWindowSpec,
-} from '../session/family.js'
+  parseIndexToken, parseLineLimit, parseOutputInterval, parseSessionsWindow, parseShowRule, parseShowThinking,
+  parseTreeWindowSpec,
+} from './slash.js'
+import * as T from './texts.js'
+import { renderTreeText, resolveTreeWindow, type TreeLabels, type TreeModel } from '../session/family.js'
 
 const COMPACTION_GATED = new Set(['new', 'resume', 'goal', 'preset', 'rewind', 'fork', 'tree'])
 const RUNNING_GATED = new Set(['new', 'model', 'preset', 'rewind', 'fork', 'tree'])
@@ -24,7 +24,7 @@ const RUNNING_GATE_TEXTS: Record<string, string> = {
   tree: T.TREE_RUNNING,
 }
 
-/** /tree-list 渲染标签（固定文案单一来源 texts.ts）。 */
+/** /trees 渲染标签（固定文案单一来源 texts.ts）。 */
 const TREE_LABELS: TreeLabels = {
   header: T.treeHeader,
   noBody: T.TREE_NO_BODY,
@@ -37,7 +37,7 @@ const hasWarnings = (res: unknown): boolean => Array.isArray((res as { warnings?
 /**
  * @param {{ctx:object, session:object, output:object, compact:object,
  *   presentation:{formatCtx:Function}, closeSignal:AbortSignal,
- *   reply:(text:string, options?:{raw?:boolean})=>void, isClosed:()=>boolean, logger:object}} deps
+ *   reply:(text:string, options?:{raw?:boolean, fence?:boolean})=>void, isClosed:()=>boolean, logger:object}} deps
  */
 export interface CommandsDeps {
   ctx: import('../host.js').HostContext
@@ -46,7 +46,7 @@ export interface CommandsDeps {
   compact: { isActive(): boolean; start(): void; cancel(): void }
   presentation: { formatCtx: (used: number | undefined, window: number | undefined) => string }
   closeSignal: AbortSignal
-  reply: (text: string, options?: { raw?: boolean }) => void
+  reply: (text: string, options?: { raw?: boolean; fence?: boolean }) => void
   isClosed: () => boolean
   logger: import('../host.js').Logger
 }
@@ -66,20 +66,11 @@ export function createCommands({ ctx, session, output, compact, presentation, cl
     return false
   }
 
-  /** rewind/fork/tree/tree-list 的无会话检查（无会话时不可能 running/压缩中）。 */
+  /** rewind/fork/tree/trees 的无会话检查（无会话时不可能 running/压缩中）。 */
   function replyNoSession(): boolean {
     if (session.currentAgent() !== null) return false
     reply(T.NO_SESSION)
     return true
-  }
-
-  /** /rewind、/tree 的序号/行号：正整数且安全整数（超大数归入用法错误，
-   * 避免 not-found 回显 1e+23 之类的失真）。 */
-  function parsePositiveIndex(arg: string): number | null {
-    if (!/^\d+$/u.test(arg)) return null
-    const value = Number(arg)
-    if (!Number.isSafeInteger(value) || value < 1) return null
-    return value
   }
 
   function logUnexpected(label: string, res: unknown) {
@@ -128,7 +119,9 @@ export function createCommands({ ctx, session, output, compact, presentation, cl
   }
 
   function sessionsText(res: unknown): string {
-    const view = res as { code?: string; items?: Array<{ index?: number; id: string; name?: string; cwd?: string | null; current?: boolean }> } | null | undefined
+    const view = res as { code?: string; count?: number; items?: Array<{ index?: number; id: string; name?: string; cwd?: string | null; current?: boolean }> } | null | undefined
+    // 范围与会话编号没有交集（完全越界）：回参数错误并提示有效编号，不显示任何行。
+    if (view?.code === 'out-of-range') return T.nothingToDisplay('sessions', view.count ?? 0)
     if (view?.code !== 'ok') {
       logUnexpected('listSessions', res)
       return T.ERROR_COMMAND
@@ -208,7 +201,7 @@ export function createCommands({ ctx, session, output, compact, presentation, cl
     }
     const items = Array.isArray(view.items) ? view.items : []
     if (items.length === 0) return T.REWIND_EMPTY
-    const lines = [T.REWIND_HEADER, ...items.map((preview, index) => `${index + 1}. ${preview}`)]
+    const lines = [T.REWIND_HEADER, ...items.map((preview, index) => `${index}. ${preview}`)]
     if (view.more === true) lines.push(T.REWIND_MORE)
     return lines.join('\n')
   }
@@ -269,7 +262,7 @@ export function createCommands({ ctx, session, output, compact, presentation, cl
     },
 
     async sessions(raw) {
-      // 参数语法全部在 input 层收敛：controller 只收 {from, to} 切片（语法盲）。
+      // 参数语法全部在 input 层收敛：controller 只收 { start, end } 闭区间窗口（语法盲）。
       const window = parseSessionsWindow(raw.trim())
       if (window === null) {
         reply(T.SESSIONS_USAGE)
@@ -669,9 +662,11 @@ export function createCommands({ ctx, session, output, compact, presentation, cl
         }
       }
       if (isClosed()) return
+      // 宿主 parseCommand 只认 ASCII 空白：紧跟命令名的空白规范化为一个空格。
+      const line = raw.trim() === '' ? '/goal' : `/goal ${raw.trim()}`
       let execution: unknown
       try {
-        execution = await ctx.commands.execute(agent, `/goal${raw}`, [], closeSignal)
+        execution = await ctx.commands.execute(agent, line, [], closeSignal)
       } catch (error) {
         logger.warn('[dsh-imi:input] goal execute failed: %o', error)
         if (!isClosed()) reply(T.ERROR_COMMAND)
@@ -715,7 +710,7 @@ export function createCommands({ ctx, session, output, compact, presentation, cl
         reply(rewindListText(res))
         return
       }
-      const index = parsePositiveIndex(arg)
+      const index = parseIndexToken(arg)
       if (index === null) {
         reply(T.REWIND_USAGE)
         return
@@ -762,16 +757,16 @@ export function createCommands({ ctx, session, output, compact, presentation, cl
       }
     },
 
-    async 'tree-list'(raw) {
+    async trees(raw) {
       if (replyNoSession()) return
       const spec = parseTreeWindowSpec(raw)
       if (spec === null) {
-        reply(T.TREE_LIST_USAGE)
+        reply(T.TREES_USAGE)
         return
       }
       let res: unknown
       try {
-        res = await session.treeList(spec)
+        res = await session.treeList()
       } catch (error) {
         logger.warn('[dsh-imi:input] treeList failed: %o', error)
         res = { code: 'error' }
@@ -791,19 +786,18 @@ export function createCommands({ ctx, session, output, compact, presentation, cl
         reply(T.ERROR_COMMAND)
         return
       }
-      const tree = view.tree
-      const window = resolveTreeWindow(spec, tree.currentLine, tree.totalRows)
+      const window = resolveTreeWindow(spec, view.tree.currentLine, view.tree.totalRows)
       if (window === null) {
-        reply(T.TREE_LIST_USAGE)
+        reply(T.nothingToDisplay('树行', view.tree.totalRows))
         return
       }
-      reply(renderTreeText(tree, window, TREE_LABELS), { raw: true })
+      reply(renderTreeText(view.tree, window, TREE_LABELS), { fence: true })
     },
 
     async tree(raw) {
       if (replyNoSession()) return
       if (gate('tree')) return
-      const lineNo = parsePositiveIndex(raw.trim())
+      const lineNo = parseIndexToken(raw.trim())
       if (lineNo === null) {
         reply(T.TREE_USAGE)
         return

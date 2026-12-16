@@ -30,7 +30,7 @@ const COMMANDS: readonly CatalogEntry[] = Object.freeze([
   { name: 'compact', description: '压缩上下文' },
   { name: 'rewind', usage: '[序号]', description: '回退到某条消息之前' },
   { name: 'fork', description: '分叉当前会话为副本' },
-  { name: 'tree-list', usage: '[from] [to]', description: '查看会话家族树' },
+  { name: 'trees', usage: '[abs <起> <止>|<起> <止>]', description: '查看会话家族树' },
   { name: 'tree', usage: '<行号>', description: '回退到树上的某一行' },
   { name: 'output-interval', usage: '<秒>', description: '设置输出聚合间隔' },
   { name: 'show-tools', usage: '<正则> <行数>', description: '工具调用过滤/命令行行数' },

@@ -208,7 +208,7 @@ test('/show-* display and usage replies are user-visible and non-persistent', as
   const h = await host()
   try {
     await h.inputText('/show-thinking on 5')
-    assert.deepEqual(h.texts.slice(-1), ['思考：on，最多 5 行，每行 60 字符。'])
+    assert.deepEqual(h.texts.slice(-1), ['思考：on，最多 5 行，每行 80 字符。'])
     await h.inputText('/show-thinking on 5 80')
     assert.deepEqual(h.texts.slice(-1), ['思考：on，最多 5 行，每行 80 字符。'])
     await h.inputText('/show-thinking bad')

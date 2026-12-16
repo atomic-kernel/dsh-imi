@@ -1,4 +1,4 @@
-// 会话家族与分支的纯逻辑（/rewind、/fork、/tree-list、/tree）：
+// 会话家族与分支的纯逻辑（/rewind、/fork、/trees、/tree）：
 // 切口算法（dsh-tui sessionTree.ts 逐行移植）、seed 构造、家族计算、
 // 树行索引/窗口解析/文本渲染、/rewind 候选枚举。
 // 本模块不碰 ctx、不做 IO、不持有状态；宿主事件以宽化只读视图消费，
@@ -149,7 +149,7 @@ export function rewindTarget(events: readonly FamilyEvent[], seq: number): Rewin
 
 // ---------------------------------------------------------------- /rewind 候选
 
-/** /rewind 列表与寻址共用的候选（序号即列表序，1 起）。 */
+/** /rewind 列表与寻址共用的候选（序号即列表序，0 起）。 */
 export interface RewindCandidate {
   readonly seq: number
   readonly preview: string
@@ -293,7 +293,7 @@ export function computeFamily(members: readonly FamilyMember[], currentId: strin
 
 // ---------------------------------------------------------------- 树行索引
 
-/** 树行（u/a 消息行；全局行号 = 渲染顺序 1 起）。 */
+/** 树行（u/a 消息行；全局行号 = 渲染顺序 0 起）。 */
 export interface TreeRowView {
   readonly line: number
   readonly depth: number
@@ -318,7 +318,7 @@ export interface TreeModel {
   readonly rootCwd: string | null
   readonly totalRows: number
   readonly currentLine: number | null
-  /** 全局行号顺序（rows[i].line === i + 1）。 */
+  /** 全局行号顺序（rows[i].line === i）。 */
   readonly rows: readonly TreeRowView[]
   /** 非根链的分支视图（sessionId → view）。 */
   readonly branches: ReadonlyMap<string, TreeBranchView>
@@ -501,7 +501,7 @@ export function buildTree(input: FamilyTreeInput): TreeModel {
   }
   for (const id of family.ids) depthOf(id)
 
-  // DFS：根优先（链成员先、createdAt 降序），全局行号 1 起
+  // DFS：根优先（链成员先、createdAt 降序），全局行号 0 起
   const ancestorSet = new Set<string>()
   {
     let cursorId: string | undefined = currentId
@@ -532,7 +532,7 @@ export function buildTree(input: FamilyTreeInput): TreeModel {
     if (seen.has(node)) continue
     seen.add(node)
     if (node.row !== null) {
-      const line = rows.length + 1
+      const line = rows.length
       node.line = line
       rows.push({
         line,
@@ -598,68 +598,46 @@ export function buildTree(input: FamilyTreeInput): TreeModel {
   }
 }
 
-// ---------------------------------------------------------------- /tree-list 窗口
-
-/** 行址语法：无参（当前行 ±10）/ abs 绝对 / 相对。 */
-export type TreeWindowSpec =
-  | { mode: 'none' }
-  | { mode: 'abs'; from: number; to: number | 'end' }
-  | { mode: 'rel'; from: string; to: string }
+// ---------------------------------------------------------------- /trees 窗口
 
 /**
- * 解析 /tree-list 参数。非法（单参数、行址语法错、abs 起止越权、rel 含 -0）返回 null。
- * abs：起 ∈ 0|正整数、止 ∈ -1|正整数；rel：两个 ±N（+0 = 当前行合法，-0 非法）。
+ * /trees 行址（input 层 `parseTreeWindowSpec` 产出）：none = 当前行上下各 10 行；
+ * abs = 输出里的行号，rel = 相对当前行的偏移。from / to 是闭区间两端（abs 的 -1 已解析为
+ * Infinity），解析时已保证 to >= from。
  */
-export function parseTreeWindowSpec(args: string): TreeWindowSpec | null {
-  const tokens = typeof args === 'string' ? args.trim().split(/\s+/u).filter(token => token !== '') : []
-  if (tokens.length === 0) return { mode: 'none' }
-  if (tokens[0] === 'abs') {
-    if (tokens.length !== 3) return null
-    const fromToken = tokens[1]
-    const toToken = tokens[2]
-    if (!/^\d+$/u.test(fromToken)) return null
-    const from = Number(fromToken)
-    let to: number | 'end'
-    if (toToken === '-1') to = 'end'
-    else if (/^\d+$/u.test(toToken) && Number(toToken) > 0) to = Number(toToken)
-    else return null
-    return { mode: 'abs', from, to }
-  }
-  if (tokens.length !== 2) return null
-  // -0 与 +0 语义相同（都指向当前行），但需求行址以符号表方向：拒绝 -0。
-  const address = /^[+-]\d+$/u
-  if (tokens.includes('-0')) return null
-  if (!address.test(tokens[0]!) || !address.test(tokens[1]!)) return null
-  return { mode: 'rel', from: tokens[0]!, to: tokens[1]! }
+export type TreeWindowSpec =
+  | { mode: 'none' }
+  | { mode: 'abs' | 'rel'; from: number; to: number }
+
+/**
+ * 把闭区间 [start, end] 的两端各自收拢到 [0, length - 1]：低于开头取开头，高于结尾取结尾。
+ * 返回 null = 与有效范围没有交集（起点在末尾之后，或终点在开头之前），调用方回“参数错误，无可显示内容”。
+ * `-1`（Infinity）一律按无穷大处理：作起点时必然没有交集，只适合用作终点。
+ * 两种情况返回空区间 { start: 0, end: -1 }，不算没有交集：length <= 0（没有任何会话 / 树没有行），
+ * 以及 end < start（解析阶段保证 start <= end，唯一的例外是单参数数量为 0 的空窗口，/sessions 0 → [0, -1]）。
+ * /trees 的行窗口（resolveTreeWindow）和 /sessions 的编号窗口（listSessions）共用。
+ */
+export function clampRange(start: number, end: number, length: number): { start: number; end: number } | null {
+  if (length <= 0 || end < start) return { start: 0, end: -1 }
+  const last = length - 1
+  if (start > last || end < 0) return null
+  return { start: Math.min(Math.max(start, 0), last), end: Math.min(Math.max(end, 0), last) }
 }
 
 /**
- * 把行址解析成窗口并收拢。解析后要求 止 ≥ 起（不互换）；两端收拢进
- * [1, totalRows]（越过首行取首行、越过末行取末行，不回绕）；无行树返回空窗。
- * 返回 null = 用法错误（止 < 起）。
+ * 把 /trees 行址解析成 0 起的闭区间行窗口：abs 直接取行号；rel / none 加上当前行的偏移
+ * （none 即上下各 10 行）；然后两端收拢进树内（clampRange）。用法错误已由
+ * parseTreeWindowSpec 排除；返回 null 表示范围与树没有交集。
  */
 export function resolveTreeWindow(
   spec: TreeWindowSpec,
   currentLine: number | null,
   totalRows: number,
-): { from: number; to: number } | null {
+): { start: number; end: number } | null {
   const current = currentLine ?? 0
-  let fromPos: number
-  let toPos: number
-  if (spec.mode === 'none') {
-    fromPos = current - 10
-    toPos = current + 10
-  } else if (spec.mode === 'abs') {
-    fromPos = spec.from
-    toPos = spec.to === 'end' ? totalRows : spec.to
-  } else {
-    fromPos = current + Number(spec.from)
-    toPos = current + Number(spec.to)
-  }
-  if (toPos < fromPos) return null
-  if (totalRows <= 0) return { from: 1, to: 0 }
-  const clamp = (value: number): number => Math.min(Math.max(value, 1), totalRows)
-  return { from: clamp(fromPos), to: clamp(toPos) }
+  if (spec.mode === 'abs') return clampRange(spec.from, spec.to, totalRows)
+  if (spec.mode === 'rel') return clampRange(current + spec.from, current + spec.to, totalRows)
+  return clampRange(current - 10, current + 10, totalRows)
 }
 
 // ---------------------------------------------------------------- 树文本渲染
@@ -680,11 +658,11 @@ function shortId(id: string): string {
  * （a 行无文本用 noBody）；分支头只在「该分支在窗口内出现自有行」时、其首行之前
  * 输出（`├|└ 分支 <短id>（从 #<锚行号> 后分叉）`，无锚省略括号）；`· 当前` 标
  * 当前会话行（根行/分支头）；`◀` 标当前行（在窗内时）。缩进：根行 4、行 6+2*深度、
- * 分支头 = 父行缩进。树整体不做段落化改写（调用方走 raw）。
+ * 分支头 = 父行缩进。树整体不做段落化改写（调用方决定 plain 原样或 markdown 代码块）。
  */
 export function renderTreeText(
   model: TreeModel,
-  window: { from: number; to: number },
+  window: { start: number; end: number },
   labels: TreeLabels,
 ): string {
   const lines: string[] = [labels.header(model.count)]
@@ -694,7 +672,7 @@ export function renderTreeText(
   )
   const opened = new Set<string>()
   for (const row of model.rows) {
-    if (row.line < window.from || row.line > window.to) continue
+    if (row.line < window.start || row.line > window.end) continue
     const branch = model.branches.get(row.session)
     if (branch !== undefined && !opened.has(row.session)) {
       opened.add(row.session)

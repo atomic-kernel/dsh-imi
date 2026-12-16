@@ -68,6 +68,18 @@ test('fully loadable skill keeps original slash line and args', async () => {
   assert.equal(host.sends().length, 0)
 })
 
+test('U+2005 after a skill name still routes to the skill and the text is delivered verbatim', async () => {
+  const host = createHost()
+  host.state.skillsList = [{ name: 'demo', invocation: { userInvocable: true } }]
+  host.state.skillsGetResult = { name: 'demo', invocation: { userInvocable: true } }
+  const text = '/demo\u2005one two'
+  await host.controller.handleInput(text)
+  const followup = host.calls.find(call => call.type === 'followup')
+  // 原文不改写：宿主识别 skill 手势的边界就是 \s，U+2005 本身即可被识别
+  assert.deepEqual(followup.message.content, [{ type: 'text', text }])
+  assert.equal(host.sends().length, 0)
+})
+
 test('digit-leading skill names are not reachable through slash routing', async () => {
   const host = createHost()
   host.state.skillsList = [{ name: '1demo', invocation: { userInvocable: true } }]

@@ -484,9 +484,23 @@ test('B43 markdown call/result/rules', () => {
     render(tool('bash', '{"command":"echo hi"}', { text: 'hi', isError: false }), p),
     '**bash**(`echo hi`)\n\n````text\nhi\n````',
   );
+  // 行数为 1 且命令多行：markdown 只显示第一行（inline code），不追加 `...`。
   assert.equal(
     render(tool('bash', '{"command":"echo a\\necho b"}', undefined), p),
-    '**bash**\n\n````bash\necho a\n...\n````',
+    '**bash**(`echo a`)',
+  );
+  // 行数大于等于 2 或不限制时保持 fence 形式；第一行超宽时行尾的 `...` 保留。
+  assert.equal(
+    render(tool('bash', '{"command":"l1\\nl2\\nl3"}', undefined), prefs({ markdown: true, showTools: { maxArgLines: 2 } })),
+    '**bash**\n\n````bash\nl1\nl2\n...\n````',
+  );
+  assert.equal(
+    render(tool('bash', '{"command":"echo a\\necho b"}', undefined), prefs({ markdown: true, showTools: { maxArgLines: -1 } })),
+    '**bash**\n\n````bash\necho a\necho b\n````',
+  );
+  assert.equal(
+    render(tool('bash', `{"command":"${'x'.repeat(151)}"}`, undefined), p),
+    `**bash**(\`${'x'.repeat(150)}...\`)`,
   );
   assert.equal(
     render(tool('bash', '{"command":"echo a"}', undefined), prefs({ markdown: true, showTools: { maxArgLines: 0 } })),

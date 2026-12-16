@@ -1,9 +1,11 @@
-// slash 解析与参数小工具（design §6）。未 trim，和 dsh-tui parseCommandName 一致。
+// slash 解析与参数小工具（design §6）。未 trim；命令名语法同 dsh-tui parseCommandName，
+// 但分隔符更宽：任意空白字符（\s），客户端联想补全后可能插入 U+2005 之类的空白。
 
 import { DEFAULT_THINKING_LINES, DEFAULT_THINKING_WIDTH, MIN_WIDTH } from '../output/format.js'
 import type { SessionsWindow } from '../session/controller.js'
+import type { TreeWindowSpec } from '../session/family.js'
 
-export const SLASH = /^\/([a-z][a-z0-9_-]*)(?=$|[\t\n\r ])/
+export const SLASH = /^\/([a-z][a-z0-9_-]*)(?=$|\s)/
 
 /**
  * @param text 完整用户气泡
@@ -23,7 +25,7 @@ export function parseSlash(text: unknown): { name: string; rawInput: string } | 
  * @param args 已 trim 的命令参数
  */
 export function parseShowRule(args: string): { pattern: RegExp; maxLines: number } | null {
-  const match = /\s+(-?\d+)\s*$/.exec(args)
+  const match = /\s+([+-]?\d+)\s*$/.exec(args)
   if (match === null) return null
   const source = args.slice(0, match.index).trim()
   if (source === '') return null
@@ -38,10 +40,10 @@ export function parseShowRule(args: string): { pattern: RegExp; maxLines: number
 
 /**
  * /show-thinking：<on|off> 必填；行数可省略（省略时为 3），安全整数且 >= -1；
- * 宽度可省略（省略时为 60），安全整数且 >= 1；任一非法整体回 null。
+ * 宽度可省略（省略时为 80），安全整数且 >= 1；任一非法整体回 null。
  */
 export function parseShowThinking(args: string): { enabled: boolean; maxLines: number; maxWidth: number } | null {
-  const match = /^(on|off)(?:\s+(-?\d+))?(?:\s+(-?\d+))?$/.exec(args)
+  const match = /^(on|off)(?:\s+([+-]?\d+))?(?:\s+([+-]?\d+))?$/.exec(args)
   if (match === null) return null
   const maxLines = match[2] === undefined ? DEFAULT_THINKING_LINES : Number(match[2])
   if (!Number.isSafeInteger(maxLines) || maxLines < -1) return null
@@ -54,7 +56,7 @@ export function parseShowThinking(args: string): { enabled: boolean; maxLines: n
  * /show-compact-summary：<行数> 必填，安全整数且 >= -1（-1 不限制，0 只显示头部）。
  */
 export function parseLineLimit(args: string): number | null {
-  if (!/^(-?\d+)$/.test(args)) return null
+  if (!/^([+-]?\d+)$/.test(args)) return null
   const maxLines = Number(args)
   if (!Number.isSafeInteger(maxLines) || maxLines < -1) return null
   return maxLines
@@ -73,36 +75,70 @@ export function parseOutputInterval(args: string): number | null {
 /** /sessions 无参数时的默认数量（commands-and-config §3）。 */
 export const DEFAULT_SESSIONS_COUNT = 10
 
-/** 整数 token：/^(-?\d+)$/ 且安全整数（超大数归用法错误，避免失真）；其余 null。 */
+/**
+ * 整数 token（相对数字：任意整数，正负号可省略）：/^[+-]?\d+$/ 且是安全整数。
+ * 超大数归用法错误，避免失真；`-0` 归一为 0。其余回 null。
+ */
 function parseIntegerToken(token: string): number | null {
-  if (!/^-?\d+$/u.test(token)) return null
+  if (!/^[+-]?\d+$/u.test(token)) return null
   const value = Number(token)
-  if (!Number.isSafeInteger(value)) return null
-  return value
+  return Number.isSafeInteger(value) ? (value === 0 ? 0 : value) : null
 }
 
 /**
- * /sessions 参数（args 已 trim）：空 → 默认 10；单参 <数量>（>=1 整数或 -1=全部）；
- * 双参 <开始> <结束>（全局序号闭区间，开始>=1 且 结束>开始——-1 出现任一位置
- * 被这两条约束自然否决）。返回 0 基左闭右开切片，to = Infinity 表示全部。
- * 其余（>2 个 token、非整数、0、-1 以外负数、结束<=开始）→ null（用法错误）。
+ * 自然数 token（编号、数量、绝对位置）：`0`、`1`、`2`…（可带 `+` 号）；
+ * `-1` 是特殊值（无穷大），解析为 Infinity。其余（-1 以外的负数、非整数、超大数）回 null。
+ */
+function parseNaturalToken(token: string): number | null {
+  if (token === '-1') return Infinity
+  if (!/^\+?\d+$/u.test(token)) return null
+  const value = Number(token)
+  return Number.isSafeInteger(value) ? value : null
+}
+
+/** 编号类参数（/rewind、/tree 的序号/行号）：只接受自然数，不接受表示无穷大的 -1；其余回 null。 */
+export function parseIndexToken(token: string): number | null {
+  const value = parseNaturalToken(token)
+  return value === Infinity ? null : value
+}
+
+/**
+ * /sessions 参数（args 已 trim），返回 0 起的闭区间编号窗口（Infinity = 到结尾）：
+ * 空 → [0, 9]；单参 <数量>（自然数，-1 = 全部）→ [0, 数量 - 1]，0 是空窗口 [0, -1]；
+ * 双参 <开始> <结束>（编号或 -1，按原值要求 结束 >= 开始，-1 视为无穷大）→ [开始, 结束]。
+ * 其余（超过两个 token、非整数、-1 以外的负数、结束 < 开始）回 null（用法错误）。
  */
 export function parseSessionsWindow(args: string): SessionsWindow | null {
   const tokens = args.split(/\s+/u).filter(token => token !== '')
-  if (tokens.length === 0) return { from: 0, to: DEFAULT_SESSIONS_COUNT }
+  if (tokens.length === 0) return { start: 0, end: DEFAULT_SESSIONS_COUNT - 1 }
   if (tokens.length === 1) {
-    const count = parseIntegerToken(tokens[0]!)
-    if (count === null) return null
-    if (count === -1) return { from: 0, to: Infinity }
-    if (count >= 1) return { from: 0, to: count }
-    return null
+    const count = parseNaturalToken(tokens[0]!)
+    return count === null ? null : { start: 0, end: count - 1 }
   }
   if (tokens.length === 2) {
-    const start = parseIntegerToken(tokens[0]!)
-    const end = parseIntegerToken(tokens[1]!)
-    if (start === null || end === null) return null
-    if (start >= 1 && end > start) return { from: start - 1, to: end }
-    return null
+    const start = parseNaturalToken(tokens[0]!)
+    const end = parseNaturalToken(tokens[1]!)
+    if (start === null || end === null || end < start) return null
+    return { start, end }
   }
   return null
+}
+
+/**
+ * /trees 参数：空 → none（当前行上下各 10 行）；`abs <起> <止>` → 输出里的行号（自然数，-1 = 无穷大）；
+ * `<起> <止>` → 相对当前行的偏移（任意整数）。正负号可省略，`+5` 与 `5` 相同。
+ * 带参数的两种写法都按原值要求 止 >= 起（abs 的 -1 视为无穷大），否则回 null（用法错误，不自动互换）。
+ * token 不是 0 个或 2 个（abs 后必须恰好 2 个）、不是整数，同样回 null。
+ */
+export function parseTreeWindowSpec(args: string): TreeWindowSpec | null {
+  const tokens = args.split(/\s+/u).filter(token => token !== '')
+  if (tokens.length === 0) return { mode: 'none' }
+  const abs = tokens[0] === 'abs'
+  const operands = abs ? tokens.slice(1) : tokens
+  if (operands.length !== 2) return null
+  const parse = abs ? parseNaturalToken : parseIntegerToken
+  const from = parse(operands[0]!)
+  const to = parse(operands[1]!)
+  if (from === null || to === null || to < from) return null
+  return { mode: abs ? 'abs' : 'rel', from, to }
 }

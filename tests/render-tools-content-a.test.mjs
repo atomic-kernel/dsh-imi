@@ -370,11 +370,11 @@ test('edit §3.5 a call merged into an assistant block is a tool segment separat
   const mdUnit = ['**edit**(`config.yml`)', fence('diff', '-timeout: 30', '+timeout: 60'), '', `\`${result.text}\``];
   assert.equal(
     render({ kind: 'assistant', reasoningText: '先想一下。', thinkingMs: 2500, text: '先改配置。', segments: [{ callId: 'c1', name: 'edit', argsRaw: args, result }] }, prefs({ showToolsResult: { maxResultLines: -1 } })),
-    lines('[思考] · 2s', '先想一下。', SEP, '先改配置。', SEP, ...unit),
+    lines('[思考（共1行）] · 2s', '先想一下。', SEP, '先改配置。', SEP, ...unit),
   );
   assert.equal(
     render({ kind: 'assistant', reasoningText: '先想一下。', thinkingMs: 2500, text: '先改配置。', segments: [{ callId: 'c1', name: 'edit', argsRaw: args, result }] }, prefs({ showToolsResult: { maxResultLines: -1 }, markdown: true })),
-    lines('_思考 · 2s_', '> 先想一下。', '', '---', '', '先改配置。', '', '---', '', ...mdUnit),
+    lines('_思考（共1行） · 2s_', '> 先想一下。', '', '---', '', '先改配置。', '', '---', '', ...mdUnit),
   );
   // 没并入结果的段带 callId 标注；被 /show-tools 隐藏的段不产生分隔行。
   const pending = { kind: 'assistant', reasoningText: '', text: '我来修改配置。', segments: [{ callId: 'c1', name: 'edit', argsRaw: args }] };

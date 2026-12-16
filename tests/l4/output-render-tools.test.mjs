@@ -47,7 +47,7 @@ test('plain: default separator divides A segments, footer follows the body with 
     const rendered = h.bubbles.find(includes('[bash] (printf tool-out)'))
 
     assert.ok(rendered, `missing plain tool bubble:\n${h.bubbles.texts.join('\n---\n')}`)
-    assert.equal(rendered.includes('[思考]'), true)
+    assert.equal(rendered.includes('[思考（共1行）]'), true)
     assert.equal(rendered.includes('thinking here'), true)
     assert.equal(rendered.includes('body here'), true)
 
@@ -90,7 +90,7 @@ test('markdown: blocks use ---, footer has a blank line, tool output fence uses 
     const rendered = h.bubbles.find(includes('**bash**'))
     assert.ok(rendered, `missing markdown tool bubble:\n${h.bubbles.texts.join('\n---\n')}`)
 
-    assert.equal(rendered.includes('_思考_'), true)
+    assert.equal(rendered.includes('_思考（共1行）_'), true)
     assert.equal(rendered.includes('> thinking here'), true)
     const separators = rendered.match(/\n\n---\n\n/gu) ?? []
     assert.ok(separators.length >= 2, `expected markdown --- between blocks, got ${separators.length}`)

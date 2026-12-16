@@ -1,5 +1,9 @@
 # /sessions 会话名称与参数化窗口（实现设计）
 
+> 已被取代（部分）：编号改为从 0 起，`/sessions` 的参数规则与 `SessionsWindow` 合同以
+> [trees-and-zero-based-numbering](trees-and-zero-based-numbering.md) 为准。本文的名称回退链、
+> `sortedSessions`、先裁剪后消化仍然有效；涉及序号与参数规则的描述是改造前的记录，不再重写。
+>
 > 状态：已实现并通过全量测试与 code review（2026-12-15；review 无 P0/P1，P2-1
 > live 回落测试与 P3 零 open 断言已补；`npm test` 1976 tests / 1975 pass / 0 fail /
 > 1 skip（既有 skip），`npm run test:l4` 124 tests / 124 pass；含 SessionsWindow

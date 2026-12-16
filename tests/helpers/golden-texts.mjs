@@ -78,7 +78,7 @@ export function helpText() {
     '/compact — 压缩上下文',
     '/rewind [序号] — 回退到某条消息之前',
     '/fork — 分叉当前会话为副本',
-    '/tree-list [from] [to] — 查看会话家族树',
+    '/trees [abs <起> <止>|<起> <止>] — 查看会话家族树',
     '/tree <行号> — 回退到树上的某一行',
     '/output-interval <秒> — 设置输出聚合间隔',
     '/show-tools <正则> <行数> — 工具调用过滤/命令行行数',
@@ -109,7 +109,7 @@ export const SHOW_THINKING_USAGE = '用法：/show-thinking <on|off> [行数 [�
 export const NO_SESSION_TEXT = '请先发一条普通消息创建会话。'
 export const REWIND_HEADER_TEXT = '可回退的消息：'
 export const REWIND_EMPTY_TEXT = '还没有可回退的消息。'
-export const REWIND_MORE_TEXT = '更早的消息用 /tree。'
+export const REWIND_MORE_TEXT = '更早的消息用 /trees。'
 export const REWIND_USAGE_TEXT = '用法：/rewind <序号>；用 /rewind 查看列表。'
 export const REWIND_RUNNING_TEXT = '当前回合运行中，先 /esc 中断后再 /rewind。'
 export const FIRST_MESSAGE_TEXT = '不能回退到第一条消息之前。'
@@ -120,8 +120,8 @@ export const rewindFailedText = (reason) => `回退失败：${reason}。`
 export const FORK_RUNNING_TEXT = '回合运行中，无法分叉会话。'
 export const forkOkText = (id) => `已分叉（${id}）——仍在原会话中。切换：/resume ${id}`
 export const forkFailedText = (reason) => `分叉失败：${reason}。`
-export const TREE_LIST_USAGE_TEXT = '用法：/tree-list | /tree-list abs <起> <止> | /tree-list <起> <止>'
+export const TREES_USAGE_TEXT = '用法：/trees | /trees abs <起> <止> | /trees <起> <止>'
 export const TREE_RUNNING_TEXT = '当前回合运行中，先 /esc 中断后再 /tree。'
 export const familyTooLargeText = (count) => `会话家族过大（${count} 个会话），暂无法显示。`
-export const TREE_USAGE_TEXT = '用法：/tree <行号>；用 /tree-list 查看树。'
+export const TREE_USAGE_TEXT = '用法：/tree <行号>；用 /trees 查看树。'
 export const treeNotFoundText = (n) => `没有找到该行：${n}。`

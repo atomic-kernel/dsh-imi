@@ -4,7 +4,9 @@
  * Line limits and per-line character caps are independent:
  * - `truncateLines` keeps at most N lines and appends a standalone `...` line;
  * - `truncateLine` keeps at most N characters and appends `...`;
- * - `truncateResult` selects lines first, then caps every selected line.
+ * - `truncateResult` selects lines first, then caps every selected line;
+ * - `capLines` selects and caps the same way but adds no marker, and reports
+ *   the total line count so the caller can describe the omission.
  *
  * `...` never consumes the width/line budget.
  */
@@ -48,26 +50,24 @@ export function truncateLines(text: unknown, maxLines: number | undefined): stri
 }
 
 /**
- * Select at most `maxLines` lines, cap only those original lines to `maxChars`,
- * then append a standalone `...` when line-truncated. The standalone marker is
- * never width-truncated, so narrow widths cannot turn it into `....`.
+ * Select at most `maxLines` lines, cap each to `maxChars` and report the
+ * total line count before the limit. No standalone marker is added: the
+ * caller describes the omission itself. `-1` (and any smaller negative)
+ * means unlimited and `0` selects no lines. CRLF is normalized and
+ * trailing newlines do not count as lines.
  */
-export function truncateText(
+export function capLines(
   text: unknown,
-  maxLines: number | undefined,
-  maxChars: number | undefined,
-): string {
+  maxLines: number,
+  maxChars: number,
+): { lines: string[]; total: number } {
   const value = normalizeLines(text);
-  if (value === '') return '';
-
-  const limit = maxLines === undefined ? -1 : maxLines < -1 ? -1 : maxLines;
-  if (limit === 0) return '';
-
-  const lines = value.split('\n');
-  const shown = limit === -1 ? lines : lines.slice(0, limit);
-  const capped = shown.map((line) => truncateLine(line, maxChars));
-  if (limit !== -1 && lines.length > limit) capped.push(ELLIPSIS);
-  return capped.join('\n');
+  const lines = value === '' ? [] : value.split('\n');
+  const limit = maxLines < -1 ? -1 : maxLines;
+  return {
+    lines: (limit === -1 ? lines : lines.slice(0, limit)).map((line) => truncateLine(line, maxChars)),
+    total: lines.length,
+  };
 }
 
 /**

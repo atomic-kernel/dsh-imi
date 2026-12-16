@@ -28,7 +28,7 @@ import {
   toolResultsLineWidth,
   type FormatPrefs,
 } from './format.js';
-import { truncateLines, truncateResult, truncateText, truncateTextLines } from './truncate.js';
+import { capLines, truncateLines, truncateResult, truncateTextLines } from './truncate.js';
 import { formatCtx } from './footer.js';
 import type { Block, CompactBlock, UnexpectedBlock, ToolResult, ToolResultError } from './blocks.js';
 import { CONTENT_TOOLS, TOOL_MODULES } from './tools/index.js';
@@ -201,14 +201,16 @@ function renderToolUnit(
 
 // ---------------------------------------------------------------- assistant
 
-function thinkingHeader(thinkingMs: number | undefined, prefs: RenderPrefs | undefined): string {
+/** 思考头（tools-and-rendering §8）：`思考（共<总行数>行）`，因行数限制省略时加 `，仅显示前<显示行数>行`；时长 >= 1s 才带 ` · Ns`。 */
+function thinkingHeader(total: number, shown: number, thinkingMs: number | undefined, prefs: RenderPrefs | undefined): string {
   const seconds = thinkingMs !== undefined && Number.isFinite(thinkingMs) && thinkingMs >= 1000
     ? Math.floor(thinkingMs / 1000)
     : undefined;
+  const label = `思考（共${total}行${shown < total ? `，仅显示前${shown}行` : ''}）`;
   if (isMarkdown(prefs)) {
-    return seconds === undefined ? '_思考_' : `_思考 · ${seconds}s_`;
+    return seconds === undefined ? `_${label}_` : `_${label} · ${seconds}s_`;
   }
-  return seconds === undefined ? '[思考]' : `[思考] · ${seconds}s`;
+  return seconds === undefined ? `[${label}]` : `[${label}] · ${seconds}s`;
 }
 
 function blockquote(text: string): string {
@@ -237,10 +239,10 @@ function renderAssistant(
   const thinking = thinkingPrefs(prefs);
 
   if (thinking.enabled && reasoning.trim() !== '') {
-    const content = thinking.maxLines === 0
-      ? ''
-      : truncateText(reasoning, thinking.maxLines, thinking.maxWidth);
-    const header = thinkingHeader(block?.thinkingMs, prefs);
+    // 行数口径（tools-and-rendering §8）：按换行拆分，去掉首尾空白行，中间空行计入。
+    const { lines, total } = capLines(stripBlankEdges(normalize(reasoning)), thinking.maxLines, thinking.maxWidth);
+    const content = lines.join('\n');
+    const header = thinkingHeader(total, lines.length, block?.thinkingMs, prefs);
     if (content === '') {
       sections.push(header);
     } else {

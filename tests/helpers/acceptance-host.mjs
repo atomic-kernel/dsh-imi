@@ -412,7 +412,7 @@ function createHostServices({ clock, config, dirs, skills, projection, tokenMete
   function attach(host) { state.host = host }
 
   function addSession({ id, cwd = dirs.startCwd, origin = 'main', createdAt = clock.now() } = {}) {
-    const session = createFakeSession({ id, cwd, origin, clock })
+    const session = createFakeSession({ id, cwd, origin, clock, header: { createdAt } })
     state.sessions.set(id, session)
     state.snapshots.push({ id, header: session.header })
     return session

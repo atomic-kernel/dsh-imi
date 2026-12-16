@@ -186,7 +186,7 @@ markdown：
 调用并入正文块、且并入了结果，plain：
 
 ```text
-[思考] · 2s
+[思考（共1行）] · 2s
 先把目标暂停。
 〰︎〰︎ .｡oO ( 🐳 ) 〰︎〰︎
 [update_goal] pause

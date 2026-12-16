@@ -66,6 +66,30 @@ test('markdown A/B sections use thematic breaks and call/result blank lines', as
   assertFooter(bubble, { status: 'running' })
 })
 
+test('markdown multi-line bash command shows only the first line, with no ellipsis line or bash fence', async () => {
+  const h = createMachineHarness({ agentStatus: 'running', prefs: markdownPrefs() })
+  prepareTurn(h)
+  h.emit(assistantMessage({ turn: 1, step: 1, text: 'hello', time: 1000 }))
+  h.emit(toolCall({
+    callId: 'call-bash',
+    name: 'bash',
+    args: JSON.stringify({ command: 'echo first\necho second\necho third' }),
+    time: 1100,
+  }))
+  h.emit(toolResult({ callId: 'call-bash', text: 'out', time: 1200 }))
+  await h.advance(500)
+
+  assert.equal(h.texts().length, 1)
+  const bubble = h.texts()[0]
+  // 默认 /show-tools 行数为 1：调用头只显示第一行（inline code）。
+  assertBodyContains(bubble, ['hello', '\n\n---\n\n', '**bash**(`echo first`)', '\n\n````text', 'out', '````'])
+  // 没有 `...` 行，没有 bash fence，调用头里也没有后面的命令行。
+  assert.equal(bubble.split('\n').includes('...'), false)
+  assert.equal(bubble.includes('````bash'), false)
+  assert.equal(bubble.includes('echo second'), false)
+  assertFooter(bubble, { status: 'running' })
+})
+
 test('markdown thinking is an italic header plus blockquote', async () => {
   const h = createMachineHarness({ agentStatus: 'running', prefs: markdownPrefs() })
   prepareTurn(h, 0)
@@ -85,7 +109,7 @@ test('markdown thinking is an italic header plus blockquote', async () => {
   await h.advance(500)
 
   const bubble = h.texts()[0]
-  assertBodyContains(bubble, ['_思考 · 12s_', '> think', '\n\n---\n\n', 'body'])
+  assertBodyContains(bubble, ['_思考（共1行） · 12s_', '> think', '\n\n---\n\n', 'body'])
   assert.match(bubble, /\n\nctx .* · running · /u)
 })
 

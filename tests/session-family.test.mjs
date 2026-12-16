@@ -6,8 +6,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import {
-  PREVIEW_LIMIT, buildSeed, buildTree, computeFamily, fullCopyTarget,
-  parseTreeWindowSpec, previewOf, recordedPresetOf, renderTreeText,
+  PREVIEW_LIMIT, buildSeed, buildTree, clampRange, computeFamily, fullCopyTarget,
+  previewOf, recordedPresetOf, renderTreeText,
   resolveTreeWindow, rewindCandidates, rewindTarget, textOfMessage, turnBoundary,
 } from '../dist/session/family.js'
 
@@ -371,54 +371,57 @@ function exampleFamily() {
   return { model, members }
 }
 
-test('renderTreeText reproduces the requirement §3 example byte-exact (abs 0 -1)', () => {
+test('renderTreeText reproduces the requirement §3 example byte-exact (abs 0 -1; line numbers start at 0)', () => {
   const { model } = exampleFamily()
-  const window = resolveTreeWindow({ mode: 'abs', from: 0, to: 'end' }, model.currentLine, model.totalRows)
+  const window = resolveTreeWindow({ mode: 'abs', from: 0, to: Infinity }, model.currentLine, model.totalRows)
   const text = renderTreeText(model, window, TREE_LABELS)
   assert.equal(text, [
     '会话树（3 个会话）：',
     '    a3f8c2d1 · ~/code/dsh-imi',
-    '      1  u 帮我看看 README 里的命令有没有过时',
-    '      2  a 我先对照命令目录检查了一遍，/whoami 和 /stop 已删除但 README 还提到',
-    '      ├ 分支 b7e4f21c（从 #2 后分叉）',
-    '        3  u 只改 README，别动 CHANGELOG',
-    '        4  a 已删除 README 中 /whoami 和 /stop 的引用',
-    '      └ 分支 c9f2a05e（从 #2 后分叉）· 当前',
-    '        5  u 把过时的命令从文档里全删掉',
-    '        6  a 已删除 /whoami、/stop、/cancel 的所有残留引用，共 3 处',
-    '        7  u 再提交一下 ◀',
+    '      0  u 帮我看看 README 里的命令有没有过时',
+    '      1  a 我先对照命令目录检查了一遍，/whoami 和 /stop 已删除但 README 还提到',
+    '      ├ 分支 b7e4f21c（从 #1 后分叉）',
+    '        2  u 只改 README，别动 CHANGELOG',
+    '        3  a 已删除 README 中 /whoami 和 /stop 的引用',
+    '      └ 分支 c9f2a05e（从 #1 后分叉）· 当前',
+    '        4  u 把过时的命令从文档里全删掉',
+    '        5  a 已删除 /whoami、/stop、/cancel 的所有残留引用，共 3 处',
+    '        6  u 再提交一下 ◀',
   ].join('\n'))
   assert.equal(model.totalRows, 7)
-  assert.equal(model.currentLine, 7)
+  assert.deepEqual(model.rows.map(row => row.line), [0, 1, 2, 3, 4, 5, 6])
+  assert.equal(model.currentLine, 6)
 })
 
-test('renderTreeText windows: relative around the current row and header suppression', () => {
+test('renderTreeText windows: relative around the current row and header suppression (0-based closed ranges)', () => {
   const { model } = exampleFamily()
-  const window = resolveTreeWindow({ mode: 'rel', from: '-10', to: '+0' }, model.currentLine, model.totalRows)
-  // 全部落在窗内（树只有 7 行）；等价于 -10 +0 显示到当前行
-  assert.deepEqual(window, { from: 1, to: 7 })
-  // 窗口只含 5..7：只显示该分支头
-  const narrow = resolveTreeWindow({ mode: 'abs', from: 5, to: 7 }, model.currentLine, model.totalRows)
+  const window = resolveTreeWindow({ mode: 'rel', from: -10, to: 0 }, model.currentLine, model.totalRows)
+  // 全部落在窗内（树只有 7 行）；等价于 -10 0 显示到当前行（行号 0..6）
+  assert.deepEqual(window, { start: 0, end: 6 })
+  // 窗口只含 4..6：只显示该分支头
+  const narrow = resolveTreeWindow({ mode: 'abs', from: 4, to: 6 }, model.currentLine, model.totalRows)
+  assert.deepEqual(narrow, { start: 4, end: 6 })
   const text = renderTreeText(model, narrow, TREE_LABELS)
   assert.equal(text, [
     '会话树（3 个会话）：',
     '    a3f8c2d1 · ~/code/dsh-imi',
-    '      └ 分支 c9f2a05e（从 #2 后分叉）· 当前',
-    '        5  u 把过时的命令从文档里全删掉',
-    '        6  a 已删除 /whoami、/stop、/cancel 的所有残留引用，共 3 处',
-    '        7  u 再提交一下 ◀',
+    '      └ 分支 c9f2a05e（从 #1 后分叉）· 当前',
+    '        4  u 把过时的命令从文档里全删掉',
+    '        5  a 已删除 /whoami、/stop、/cancel 的所有残留引用，共 3 处',
+    '        6  u 再提交一下 ◀',
   ].join('\n'))
-  // 窗口只含根的行：无分支头
-  const rootOnly = resolveTreeWindow({ mode: 'abs', from: 1, to: 2 }, model.currentLine, model.totalRows)
+  // 窗口只含根的行（0..1）：无分支头
+  const rootOnly = resolveTreeWindow({ mode: 'abs', from: 0, to: 1 }, model.currentLine, model.totalRows)
+  assert.deepEqual(rootOnly, { start: 0, end: 1 })
   const rootText = renderTreeText(model, rootOnly, TREE_LABELS)
   assert.equal(rootText, [
     '会话树（3 个会话）：',
     '    a3f8c2d1 · ~/code/dsh-imi',
-    '      1  u 帮我看看 README 里的命令有没有过时',
-    '      2  a 我先对照命令目录检查了一遍，/whoami 和 /stop 已删除但 README 还提到',
+    '      0  u 帮我看看 README 里的命令有没有过时',
+    '      1  a 我先对照命令目录检查了一遍，/whoami 和 /stop 已删除但 README 还提到',
   ].join('\n'))
   // 当前行在窗外 → 无 ◀
-  const off = renderTreeText(model, { from: 1, to: 3 }, TREE_LABELS)
+  const off = renderTreeText(model, { start: 0, end: 2 }, TREE_LABELS)
   assert.ok(!off.includes('◀'))
 })
 
@@ -445,12 +448,12 @@ test('buildTree: main continuation precedes branch subtrees (DFS pre-order)', ()
     currentId: 'root',
   })
   assert.deepEqual(model.rows.map(row => [row.line, row.session, row.kind]), [
-    [1, 'root', 'u'], [2, 'root', 'a'], [3, 'root', 'u'], [4, 'root', 'a'],
-    [5, 'branch', 'u'],
+    [0, 'root', 'u'], [1, 'root', 'a'], [2, 'root', 'u'], [3, 'root', 'a'],
+    [4, 'branch', 'u'],
   ])
-  assert.equal(model.branches.get('branch').anchorLine, 2)
-  const text = renderTreeText(model, { from: 1, to: 5 }, TREE_LABELS)
-  assert.ok(text.includes('└ 分支 branch（从 #2 后分叉）'))
+  assert.equal(model.branches.get('branch').anchorLine, 1)
+  const text = renderTreeText(model, { start: 0, end: 4 }, TREE_LABELS)
+  assert.ok(text.includes('└ 分支 branch（从 #1 后分叉）'))
 })
 
 test('buildTree: orphan (parent log missing) shows its whole log, no branch header', () => {
@@ -479,7 +482,7 @@ test('buildTree: orphan (parent log missing) shows its whole log, no branch head
     ['orphan', 'a', 'a2'],
   ])
   assert.equal(model.branches.get('orphan'), undefined) // 无父边 → 根，不显示分支头
-  assert.equal(model.currentLine, 4)
+  assert.equal(model.currentLine, 3)
 })
 
 test('buildTree: current session without own rows marks the ancestor row', () => {
@@ -499,7 +502,7 @@ test('buildTree: current session without own rows marks the ancestor row', () =>
     currentId: 'current',
   })
   assert.equal(model.totalRows, 2) // 行都在 root 链上
-  assert.equal(model.currentLine, 2) // 当前行 = current 日志最后一条行（a1，显示在 root 链上）
+  assert.equal(model.currentLine, 1) // 当前行 = current 日志最后一条行（a1，显示在 root 链上）
   assert.deepEqual(model.rows.map(row => row.session), ['root', 'root'])
 })
 
@@ -516,38 +519,65 @@ test('buildTree: assistant row without text renders （无正文） and stays ad
     cutOf: () => 0,
     currentId: 'root',
   })
-  const text = renderTreeText(model, { from: 1, to: 2 }, TREE_LABELS)
-  assert.ok(text.includes('2  a （无正文）'))
-  assert.equal(model.currentLine, 2)
+  const text = renderTreeText(model, { start: 0, end: 1 }, TREE_LABELS)
+  assert.ok(text.includes('1  a （无正文）'))
+  assert.equal(model.currentLine, 1)
 })
 
 // ---------------------------------------------------------------- 窗口解析
 
-test('parseTreeWindowSpec accepts none/abs/relative forms and rejects the rest', () => {
-  assert.deepEqual(parseTreeWindowSpec(''), { mode: 'none' })
-  assert.deepEqual(parseTreeWindowSpec('   '), { mode: 'none' })
-  assert.deepEqual(parseTreeWindowSpec('abs 0 -1'), { mode: 'abs', from: 0, to: 'end' })
-  assert.deepEqual(parseTreeWindowSpec('abs 3 5'), { mode: 'abs', from: 3, to: 5 })
-  assert.deepEqual(parseTreeWindowSpec('-30 +40'), { mode: 'rel', from: '-30', to: '+40' })
-  assert.deepEqual(parseTreeWindowSpec('-10 +0'), { mode: 'rel', from: '-10', to: '+0' })
-  assert.deepEqual(parseTreeWindowSpec('+0 -3'), { mode: 'rel', from: '+0', to: '-3' })
-  for (const bad of ['-10', 'abs', 'abs 0', 'abs 0 -1 5', 'abs -1 5', 'abs 5 -2', 'abs 0 0', '0 5', '5', 'a b', 'abs a b', '-+1 +2', '-0 +5', '-0 +0', '+5 -0']) {
-    assert.equal(parseTreeWindowSpec(bad), null, `expected usage error for "${bad}"`)
-  }
+// 参数语法（parseTreeWindowSpec）的用例在 tests/input-slash.test.mjs；这里只测行址 → 窗口。
+
+test('resolveTreeWindow: intersecting ranges clamp inward; ranges without intersection are null; empty tree stays empty', () => {
+  // 7 行（行号 0..6）、当前行 6
+  const seven = { mode: 'abs', from: 0, to: Infinity }
+  assert.deepEqual(resolveTreeWindow(seven, 6, 7), { start: 0, end: 6 })
+  assert.deepEqual(resolveTreeWindow({ mode: 'abs', from: 3, to: 5 }, 6, 7), { start: 3, end: 5 })
+  assert.deepEqual(resolveTreeWindow({ mode: 'abs', from: 5, to: Infinity }, 6, 7), { start: 5, end: 6 })
+  assert.deepEqual(resolveTreeWindow({ mode: 'abs', from: 3, to: 100 }, 6, 7), { start: 3, end: 6 })
+  // 没有交集：起点在末尾之后 → null（-1 一律按无穷大处理，-1 -1 同样没有交集）
+  assert.equal(resolveTreeWindow({ mode: 'abs', from: 100, to: 200 }, 6, 7), null)
+  assert.equal(resolveTreeWindow({ mode: 'abs', from: Infinity, to: Infinity }, 6, 7), null)
+  // 当前行是末行：下方 3..5 行整体在末行之后
+  assert.equal(resolveTreeWindow({ mode: 'rel', from: 3, to: 5 }, 5, 6), null)
+  // 10 行（行号 0..9）、当前行 4：相对偏移先加当前行，再判断交集、收拢
+  // 换算后是 -26 到 -16：终点在开头之前 → null
+  assert.equal(resolveTreeWindow({ mode: 'rel', from: -30, to: -20 }, 4, 10), null)
+  assert.equal(resolveTreeWindow({ mode: 'rel', from: -30, to: -26 }, 4, 10), null)
+  // 当前行是首行：上方 5 到 3 行同样没有交集
+  assert.equal(resolveTreeWindow({ mode: 'rel', from: -5, to: -3 }, 0, 10), null)
+  // 换算后是 9 到 54：与末行有交集，只显示第 9 行
+  assert.deepEqual(resolveTreeWindow({ mode: 'rel', from: 5, to: 50 }, 4, 10), { start: 9, end: 9 })
+  // 无参 = 当前行上下各 10 行
+  assert.deepEqual(resolveTreeWindow({ mode: 'none' }, 4, 10), { start: 0, end: 9 })
+  assert.deepEqual(resolveTreeWindow({ mode: 'none' }, 2, 10), { start: 0, end: 9 })
+  assert.deepEqual(resolveTreeWindow({ mode: 'rel', from: -10, to: 0 }, 2, 10), { start: 0, end: 2 })
+  assert.deepEqual(resolveTreeWindow({ mode: 'rel', from: -1, to: 1 }, 2, 10), { start: 1, end: 3 })
+  // 空树：空窗口（只输出首行与根会话行）
+  assert.deepEqual(resolveTreeWindow({ mode: 'none' }, null, 0), { start: 0, end: -1 })
+  assert.deepEqual(resolveTreeWindow({ mode: 'rel', from: -5, to: 5 }, null, 0), { start: 0, end: -1 })
+  assert.deepEqual(resolveTreeWindow({ mode: 'abs', from: 0, to: Infinity }, null, 0), { start: 0, end: -1 })
+  // 树没有任何行时不报参数错误：再越界的范围也是空窗口
+  assert.deepEqual(resolveTreeWindow({ mode: 'abs', from: 100, to: 200 }, null, 0), { start: 0, end: -1 })
 })
 
-test('resolveTreeWindow: 止 ≥ 起 checked before clamping; both ends clamp inward; no wrap', () => {
-  assert.deepEqual(resolveTreeWindow({ mode: 'abs', from: 0, to: 'end' }, 7, 7), { from: 1, to: 7 })
-  assert.deepEqual(resolveTreeWindow({ mode: 'abs', from: 3, to: 5 }, 7, 7), { from: 3, to: 5 })
-  assert.deepEqual(resolveTreeWindow({ mode: 'abs', from: 5, to: 'end' }, 7, 7), { from: 5, to: 7 })
-  assert.deepEqual(resolveTreeWindow({ mode: 'abs', from: 3, to: 100 }, 7, 7), { from: 3, to: 7 })
-  assert.equal(resolveTreeWindow({ mode: 'abs', from: 5, to: 3 }, 7, 7), null)
-  assert.equal(resolveTreeWindow({ mode: 'rel', from: '+5', to: '-5' }, 7, 7), null)
-  assert.deepEqual(resolveTreeWindow({ mode: 'rel', from: '-30', to: '-20' }, 5, 10), { from: 1, to: 1 })
-  assert.deepEqual(resolveTreeWindow({ mode: 'rel', from: '-10', to: '+0' }, 3, 10), { from: 1, to: 3 })
-  assert.deepEqual(resolveTreeWindow({ mode: 'none' }, 3, 10), { from: 1, to: 10 })
-  assert.deepEqual(resolveTreeWindow({ mode: 'none' }, null, 0), { from: 1, to: 0 })
-  assert.deepEqual(resolveTreeWindow({ mode: 'rel', from: '-5', to: '+5' }, null, 0), { from: 1, to: 0 })
+test('clampRange: intersecting ranges clamp inward; no intersection is null; empty ranges stay empty', () => {
+  assert.deepEqual(clampRange(0, Infinity, 5), { start: 0, end: 4 })
+  assert.deepEqual(clampRange(-5, 2, 5), { start: 0, end: 2 })
+  assert.deepEqual(clampRange(4, 54, 10), { start: 4, end: 9 }) // 有交集：起点不变，终点收拢到末项
+  assert.deepEqual(clampRange(0, 9, 0), { start: 0, end: -1 }) // 长度为 0
+  assert.deepEqual(clampRange(0, -1, 12), { start: 0, end: -1 }) // 数量为 0 的空窗口保持为空
+  assert.deepEqual(clampRange(100, 200, 0), { start: 0, end: -1 }) // 没有任何元素时不报参数错误
+  // 没有交集：起点在末尾之后（-1 按无穷大算），或终点在开头之前
+  assert.equal(clampRange(3, 3, 2), null)
+  assert.equal(clampRange(12, 20, 12), null)
+  assert.equal(clampRange(20, Infinity, 12), null)
+  assert.equal(clampRange(Infinity, Infinity, 5), null)
+  assert.equal(clampRange(-26, -16, 10), null)
+  // [start, end] 是闭区间：slice(start, end + 1) 取到的元素个数
+  const items = ['a', 'b', 'c', 'd', 'e']
+  const { start, end } = clampRange(1, 3, items.length)
+  assert.deepEqual(items.slice(start, end + 1), ['b', 'c', 'd'])
 })
 
 // ---------------------------------------------------------------- 文本工具

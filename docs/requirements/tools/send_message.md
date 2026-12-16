@@ -165,7 +165,7 @@ plain 示意（`agent` 不是字符串）：
 调用并入正文块、且并入了结果，plain：
 
 ```text
-[思考] · 2s
+[思考（共1行）] · 2s
 让 researcher 继续看折叠逻辑。
 〰︎〰︎ .｡oO ( 🐳 ) 〰︎〰︎
 [send_message] researcher

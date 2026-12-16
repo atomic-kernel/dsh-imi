@@ -147,7 +147,7 @@ test('/new <~path> creates the directory and updates the cwd shown by /status', 
   }
 })
 
-test('/sessions lists numbered sessions with a current marker; /resume current and by index work', { timeout: 60_000 }, async () => {
+test('/sessions lists sessions numbered from 0 with a current marker; /resume current and by index work', { timeout: 60_000 }, async () => {
   const h = await startHarness({ toolSettleDelayMs: 0, outputIntervalSec: 0 })
   try {
     h.model.chat(text('sess-a'), text('sess-b'), text('sess-c'))
@@ -164,12 +164,12 @@ test('/sessions lists numbered sessions with a current marker; /resume current a
     assert.notEqual(secondSession, firstSession)
 
     await h.input('/sessions')
-    const listing = await h.bubbles.waitFor(startsWith('* 1. '))
+    const listing = await h.bubbles.waitFor(startsWith('* 0. '))
     const lines = listing.split('\n')
     assert.equal(lines.length, 2)
-    // 行格式 `序号. 名称 · 完整 id · cwd`（名称 = 首条用户消息回退，l4 无 title 事件）
-    assert.match(lines[0], new RegExp(`^\\* 1\\. .+ · ${secondSession} · .+$`, 'u'))
-    assert.match(lines[1], new RegExp(`^  2\\. .+ · ${firstSession} · .+$`, 'u'))
+    // 行格式 `序号. 名称 · 完整 id · cwd`（序号从 0 起；名称 = 首条用户消息回退，l4 无 title 事件）
+    assert.match(lines[0], new RegExp(`^\\* 0\\. .+ · ${secondSession} · .+$`, 'u'))
+    assert.match(lines[1], new RegExp(`^  1\\. .+ · ${firstSession} · .+$`, 'u'))
     assert.equal(lines[1].startsWith('*'), false)
 
     const chatsBeforeResume = h.model.chats().length
@@ -178,7 +178,7 @@ test('/sessions lists numbered sessions with a current marker; /resume current a
     assert.equal(current, `已恢复会话 ${secondSession}。`)
     assert.equal(h.model.chats().length, chatsBeforeResume, 'resuming the current session must not create a request')
 
-    await h.input('/resume 2')
+    await h.input('/resume 1')
     const switched = await h.bubbles.waitFor(includes(`已恢复会话 ${firstSession}。`))
     assert.equal(switched, `已恢复会话 ${firstSession}。`)
 

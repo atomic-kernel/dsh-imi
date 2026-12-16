@@ -155,7 +155,7 @@ test('/sessions lists current first with the fixed line format and hides subagen
     await h.inputText('/sessions')
     assert.deepEqual(h.texts.slice(-1), [
       // 名称回退链：当前会话 live 日志首条用户消息；session-b 日志空 → cwd 目录名
-      `* 1. hello · ${id} · ${h.dirs.startCwd}\n  2. session-b · session-b · /tmp/session-b`,
+      `* 0. hello · ${id} · ${h.dirs.startCwd}\n  1. session-b · session-b · /tmp/session-b`,
     ])
   } finally {
     await h.close()
@@ -172,13 +172,24 @@ test('/sessions with no snapshots keeps the empty reply', async () => {
   }
 })
 
-test('/resume numeric index resolves against the current /sessions list', async () => {
+test('/resume numeric index (0-based) resolves against the current /sessions list', async () => {
   const h = await readyHost()
   try {
     h.services.addSession({ id: 'session-b', cwd: '/tmp/session-b', createdAt: 500 })
-    await h.inputText('/resume 2')
+    // 宿主时钟只在 advance 时走：先推进，切换后的 touch 时间戳才晚于原会话，session-b 才排在编号 0
+    await h.advance(50)
+    await h.inputText('/resume 1')
     assert.deepEqual(h.texts.slice(-1), ['已恢复会话 session-b。'])
     assert.equal(h.agent.session.header.id, 'session-b')
+
+    // 编号 0 现在是当前会话（最近使用）：不切换；+ 号可省略也可写出
+    const currentId = h.agent.session.header.id
+    await h.inputText('/resume 0')
+    assert.deepEqual(h.texts.slice(-1), [`已恢复会话 ${currentId}。`])
+    assert.equal(h.agent.session.header.id, currentId)
+    await h.inputText('/resume +0')
+    assert.deepEqual(h.texts.slice(-1), [`已恢复会话 ${currentId}。`])
+    assert.equal(h.agent.session.header.id, currentId)
   } finally {
     await h.close()
   }

@@ -1,6 +1,7 @@
-// L2 acceptance: /sessions 参数化窗口与每行会话名称（标题回退链、全局序号坐标、
-// 用法错误、窗口空）。行为规范 commands-and-config §3 / window-and-sessions §5；
-// 设计 docs/impl/sessions-name-window.md。
+// L2 acceptance: /sessions 参数化窗口与每行会话名称（标题回退链、0 起的全局序号坐标、
+// 用法错误、窗口收拢与空窗口）。行为规范 commands-and-config §3 / window-and-sessions §5；
+// 设计 docs/impl/trees-and-zero-based-numbering.md（编号与参数规则）、
+// docs/impl/sessions-name-window.md（名称回退链）。
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -50,21 +51,21 @@ test('/sessions names rows via the title fallback chain and marks the current se
 
     await h.inputText('/sessions')
     assert.deepEqual(h.texts.at(-1).split('\n'), [
-      `* 1. hello · ${currentId} · ${h.dirs.startCwd}`,
-      '  2. 终版标题 · a-titled · /w/t',
-      '  3. 第一条 · b-prompt · /w/p',
-      '  4. e · c-empty-log · /w/e',
-      '  5. n · d-no-log · /w/n',
+      `* 0. hello · ${currentId} · ${h.dirs.startCwd}`,
+      '  1. 终版标题 · a-titled · /w/t',
+      '  2. 第一条 · b-prompt · /w/p',
+      '  3. e · c-empty-log · /w/e',
+      '  4. n · d-no-log · /w/n',
     ])
   } finally {
     await h.close()
   }
 })
 
-test('/sessions windows rows by global index; empty window and usage errors are fixed texts', async () => {
+test('/sessions windows rows by 0-based global index; clamping, out-of-range error, empty windows and usage errors', async () => {
   const h = await host()
   try {
-    // 12 个无日志会话（名称回退 cwd 目录名）；createdAt 同刻 → id 升序 = 全局序号
+    // 12 个无日志会话（名称回退 cwd 目录名）；createdAt 同刻 → id 升序 = 全局序号（w01 = 0）
     for (let i = 1; i <= 12; i += 1) {
       const id = `w${String(i).padStart(2, '0')}`
       addSnapshotOnly(h, { id, cwd: `/w${i}` })
@@ -73,37 +74,59 @@ test('/sessions windows rows by global index; empty window and usage errors are 
     await h.inputText('/sessions')
     assert.deepEqual(h.texts.at(-1).split('\n'),
       Array.from({ length: 10 }, (_, i) =>
-        `  ${i + 1}. w${i + 1} · w${String(i + 1).padStart(2, '0')} · /w${i + 1}`))
+        `  ${i}. w${i + 1} · w${String(i + 1).padStart(2, '0')} · /w${i + 1}`))
 
     await h.inputText('/sessions -1')
     assert.equal(h.texts.at(-1).split('\n').length, 12)
+    await h.inputText('/sessions 0 -1')
+    assert.equal(h.texts.at(-1).split('\n').length, 12)
 
     await h.inputText('/sessions 2')
-    assert.deepEqual(h.texts.at(-1).split('\n'), ['  1. w1 · w01 · /w1', '  2. w2 · w02 · /w2'])
+    assert.deepEqual(h.texts.at(-1).split('\n'), ['  0. w1 · w01 · /w1', '  1. w2 · w02 · /w2'])
+    // + 号可省略也可写出
+    await h.inputText('/sessions +2')
+    assert.deepEqual(h.texts.at(-1).split('\n'), ['  0. w1 · w01 · /w1', '  1. w2 · w02 · /w2'])
 
-    // 全局序号窗口：行号不因窗口重排
+    // 全局序号窗口：编号不因窗口重排（/sessions 3 5 = 编号 3..5 = w4..w6）
     await h.inputText('/sessions 3 5')
     assert.deepEqual(h.texts.at(-1).split('\n'), [
-      '  3. w3 · w03 · /w3',
-      '  4. w4 · w04 · /w4',
-      '  5. w5 · w05 · /w5',
+      '  3. w4 · w04 · /w4',
+      '  4. w5 · w05 · /w5',
+      '  5. w6 · w06 · /w6',
     ])
 
-    // 窗口越界收拢
+    // 与实际会话有交集：两端各自收拢到实际数量；编号 10、11 对应 w11、w12
     await h.inputText('/sessions 10 20')
     assert.deepEqual(h.texts.at(-1).split('\n'), [
-      '  10. w10 · w10 · /w10',
-      '  11. w11 · w11 · /w11',
-      '  12. w12 · w12 · /w12',
+      '  10. w11 · w11 · /w11',
+      '  11. w12 · w12 · /w12',
     ])
 
-    // 窗口空
+    // 完全没有交集：回参数错误并提示有效编号，不显示任何行（-1 一律按无穷大处理）
+    const OUT_OF_RANGE = '参数错误，无可显示内容，当前有效sessions编号为0-11。'
     await h.inputText('/sessions 20 30')
+    assert.equal(h.texts.at(-1), OUT_OF_RANGE)
+    await h.inputText('/sessions -1 -1')
+    assert.equal(h.texts.at(-1), OUT_OF_RANGE)
+    await h.inputText('/sessions 12 -1')
+    assert.equal(h.texts.at(-1), OUT_OF_RANGE)
+
+    // 数量 0 → 空窗口
+    await h.inputText('/sessions 0')
     assert.equal(h.texts.at(-1), NO_SESSIONS_TEXT)
 
-    // 用法错误
-    for (const line of ['/sessions 1 1', '/sessions 0', '/sessions -2', '/sessions -1 5',
-      '/sessions 5 -1', '/sessions 1.5', '/sessions abc', '/sessions 1 2 3']) {
+    // 没有任何会话时，再越界的范围也是“没有可恢复的会话。”，不报参数错误
+    const emptyHost = await host()
+    try {
+      await emptyHost.inputText('/sessions 20 30')
+      assert.deepEqual(emptyHost.texts, [NO_SESSIONS_TEXT])
+    } finally {
+      await emptyHost.close()
+    }
+
+    // 用法错误：结束 < 开始（-1 视为无穷大）、-1 以外的负数、非整数、超过两个参数
+    for (const line of ['/sessions 3 2', '/sessions -1 5', '/sessions -2', '/sessions 1.5',
+      '/sessions abc', '/sessions 1 2 3']) {
       await h.inputText(line)
       assert.equal(h.texts.at(-1), SESSIONS_USAGE_TEXT, line)
     }
@@ -112,7 +135,7 @@ test('/sessions windows rows by global index; empty window and usage errors are 
   }
 })
 
-test('/resume numeric targets use the global coordinates of the full sorted list', async () => {
+test('/resume numeric targets use the 0-based global coordinates of the full sorted list', async () => {
   const h = await host()
   try {
     for (let i = 1; i <= 12; i += 1) {
@@ -120,14 +143,16 @@ test('/resume numeric targets use the global coordinates of the full sorted list
       addSnapshotOnly(h, { id, cwd: `/w${i}` })
     }
 
-    // 第 12 行：此前被 slice(0,10) 挡住，现在全局序号可达
-    await h.inputText('/resume 12')
+    // 编号 11 = 第 12 个会话（默认窗口之外，全局序号可达）
+    await h.inputText('/resume 11')
     assert.equal(h.texts.at(-1), '已恢复会话 w12。')
     assert.equal(h.agent.session.header.id, 'w12')
 
-    // 越界仍是 not-found（原始参数回显）
+    // 越界仍是 not-found（原始参数回显）；12 个会话的编号是 0..11
     await h.inputText('/resume 13')
     assert.equal(h.texts.at(-1), '没有找到会话：13。')
+    await h.inputText('/resume 12')
+    assert.equal(h.texts.at(-1), '没有找到会话：12。')
   } finally {
     await h.close()
   }

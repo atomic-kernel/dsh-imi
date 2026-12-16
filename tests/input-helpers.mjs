@@ -37,7 +37,7 @@ export function createHost(overrides = {}) {
   const prefs = {
     showTools: { pattern: /.*/, maxArgLines: 1 },
     showToolsResult: { pattern: /.*/, maxResultLines: 20 },
-    showThinking: { enabled: true, maxLines: 3, maxWidth: 60 },
+    showThinking: { enabled: true, maxLines: 3, maxWidth: 80 },
     showCompactSummary: { maxLines: 3 },
     showSubagentResult: true,
     argsLineWidth: 150,
@@ -74,7 +74,7 @@ export function createHost(overrides = {}) {
       prepareNew: { code: 'ok', cwd: '/work' },
       setPreset: { code: 'same', id: 'standard', saved: true },
       resume: { code: 'ok', id: 's-2' },
-      listSessions: { code: 'ok', items: [{ index: 1, id: 's-1', name: '工作', cwd: '/work', current: true }] },
+      listSessions: { code: 'ok', items: [{ index: 0, id: 's-1', name: '工作', cwd: '/work', current: true }] },
       setModel: { code: 'ok', provider: 'deepseek-official', model: 'deepseek-flash' },
       setReasoning: { code: 'ok', effort: 'high' },
       setPermission: { code: 'ok', name: 'workspace-write' },
@@ -146,8 +146,8 @@ export function createHost(overrides = {}) {
       record({ type: 'forkSession' })
       return state.results.forkSession ?? { code: 'ok', id: 's-fork' }
     },
-    treeList: async (spec) => {
-      record({ type: 'treeList', spec })
+    treeList: async () => {
+      record({ type: 'treeList' })
       return state.results.treeList ?? { code: 'ok', tree: {
         currentId: 's-1',
         count: 1,

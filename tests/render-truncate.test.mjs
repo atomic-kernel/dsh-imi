@@ -2,11 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  capLines,
   collapseWhitespace,
   truncateLine,
   truncateLines,
   truncateResult,
-  truncateText,
   truncateTextLines,
 } from '../dist/output/truncate.js';
 
@@ -86,10 +86,13 @@ test('truncateTextLines normalizes CRLF and trailing newlines', () => {
   assert.equal(truncateTextLines('a\r\nb\n', 100), 'a\nb');
 });
 
-test('truncateText keeps the standalone line marker intact at narrow widths', () => {
-  assert.equal(truncateText('abcdef\nsecond', 1, 1), 'a...\n...');
-  assert.equal(truncateText('abcdef\nsecond', 1, 2), 'ab...\n...');
-  // The width cap applies to original lines only; the line marker is never recapped.
-  assert.equal(truncateText('abcdef\nsecond', -1, 2), 'ab...\nse...');
-  assert.equal(truncateText('abcdef', 0, 2), '');
+test('capLines selects lines, caps width and reports the total; no standalone marker', () => {
+  assert.deepEqual(capLines('abcdef\nsecond', 1, 1), { lines: ['a...'], total: 2 });
+  assert.deepEqual(capLines('abcdef\nsecond', 1, 2), { lines: ['ab...'], total: 2 });
+  // -1 (and smaller negatives) keep every line; 0 selects none.
+  assert.deepEqual(capLines('abcdef\nsecond', -1, 2), { lines: ['ab...', 'se...'], total: 2 });
+  assert.deepEqual(capLines('abcdef\nsecond', -2, 2), { lines: ['ab...', 'se...'], total: 2 });
+  assert.deepEqual(capLines('abcdef', 0, 2), { lines: [], total: 1 });
+  // CRLF is normalized, trailing newlines are not lines, blank lines count.
+  assert.deepEqual(capLines('a\r\n\nb\n', -1, 10), { lines: ['a', '', 'b'], total: 3 });
 });

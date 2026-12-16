@@ -44,7 +44,7 @@ test('display-prefs defaults, config widths, setter updates and frozen snapshot'
   assert.equal(first.showTools.pattern.source, '.*')
   assert.equal(first.showTools.maxArgLines, 1)
   assert.equal(first.showToolsResult.maxResultLines, 3)
-  assert.deepEqual({ ...first.showThinking }, { enabled: true, maxLines: 3, maxWidth: 60 })
+  assert.deepEqual({ ...first.showThinking }, { enabled: true, maxLines: 3, maxWidth: 80 })
   assert.deepEqual({ ...first.showCompactSummary }, { maxLines: 3 })
   assert.equal(first.showSubagentResult, true)
   assert.equal(first.argsLineWidth, 77)
@@ -85,24 +85,24 @@ test('display-prefs falls back to format defaults for missing/invalid config', (
   assert.equal(snapshot.markdown, false)
 })
 
-test('display-prefs showThinking width falls back to 60 when missing or invalid', () => {
+test('display-prefs showThinking width falls back to 80 when missing or invalid', () => {
   const display = createDisplayPrefs()
-  assert.deepEqual(display.persisted().showThinking, { enabled: true, maxLines: 3, maxWidth: 60 })
+  assert.deepEqual(display.persisted().showThinking, { enabled: true, maxLines: 3, maxWidth: 80 })
 
-  // 旧版 window.json 缺 maxWidth 字段：取 60，其余字段照常应用。
+  // 旧版 window.json 缺 maxWidth 字段：取 80，其余字段照常应用。
   display.applyPersisted({ showThinking: { enabled: false, maxLines: 2 } })
-  assert.deepEqual({ ...display.snapshot().showThinking }, { enabled: false, maxLines: 2, maxWidth: 60 })
+  assert.deepEqual({ ...display.snapshot().showThinking }, { enabled: false, maxLines: 2, maxWidth: 80 })
 
   for (const maxWidth of [0, -1, 1.5, '80', null, Number.MAX_SAFE_INTEGER + 1]) {
     display.applyPersisted({ showThinking: { maxWidth } })
-    assert.equal(display.snapshot().showThinking.maxWidth, 60, String(maxWidth))
+    assert.equal(display.snapshot().showThinking.maxWidth, 80, String(maxWidth))
   }
   display.applyPersisted({ showThinking: { enabled: false, maxLines: -1, maxWidth: 1 } })
   assert.deepEqual({ ...display.snapshot().showThinking }, { enabled: false, maxLines: -1, maxWidth: 1 })
 
-  // setter 收到非法宽度时同样回 60（其余字段不变）。
+  // setter 收到非法宽度时同样回 80（其余字段不变）。
   display.setShowThinking(true, 3, 0)
-  assert.deepEqual({ ...display.snapshot().showThinking }, { enabled: true, maxLines: 3, maxWidth: 60 })
+  assert.deepEqual({ ...display.snapshot().showThinking }, { enabled: true, maxLines: 3, maxWidth: 80 })
 })
 
 test('show-thinking width round-trips through window.json', async (t) => {
@@ -116,12 +116,12 @@ test('show-thinking width round-trips through window.json', async (t) => {
   display.applyPersisted(persisted)
   assert.deepEqual({ ...display.snapshot().showThinking }, { enabled: false, maxLines: 2, maxWidth: 70 })
 
-  // 旧文件缺字段或值非法：读回 60。
+  // 旧文件缺字段或值非法：读回 80。
   for (const showThinking of [{ enabled: true, maxLines: 3 }, { enabled: true, maxLines: 3, maxWidth: 0 }, { enabled: true, maxLines: 3, maxWidth: '80' }]) {
     await store.writeWindow({ showThinking })
     const display = createDisplayPrefs()
     display.applyPersisted(await store.readWindow())
-    assert.deepEqual({ ...display.snapshot().showThinking }, { enabled: true, maxLines: 3, maxWidth: 60 })
+    assert.deepEqual({ ...display.snapshot().showThinking }, { enabled: true, maxLines: 3, maxWidth: 80 })
   }
 })
 

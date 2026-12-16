@@ -74,7 +74,7 @@ test('A reasoning and text merge into one thinking section with duration', async
   await h.advance(500)
 
   const bubble = h.texts()[0]
-  assertBodyContains(bubble, ['[思考] · 12s', 'think', SECTION_SEPARATOR, 'hello'])
+  assertBodyContains(bubble, ['[思考（共1行）] · 12s', 'think', SECTION_SEPARATOR, 'hello'])
   assertFooter(bubble, { status: 'running', tps: '10 tps', ttft: '1.0s' })
 })
 
@@ -223,7 +223,7 @@ test('attempt block renders thinking/body and the warning, then idle closes with
 
   assert.equal(h.texts().length, 2)
   assert.equal(h.texts()[0].split('\n')[0], ATTEMPT_HEADER)
-  assertBodyContains(h.texts()[0], [ATTEMPT_HEADER, '[思考]', 'hmm', SECTION_SEPARATOR, 'partial'])
+  assertBodyContains(h.texts()[0], [ATTEMPT_HEADER, '[思考（共1行）]', 'hmm', SECTION_SEPARATOR, 'partial'])
   assertFooter(h.texts()[0], {})
   assert.equal(h.texts()[1], '[状态变更] idle')
 })

@@ -20,7 +20,7 @@ const HELP = [
   '/compact — 压缩上下文',
   '/rewind [序号] — 回退到某条消息之前',
   '/fork — 分叉当前会话为副本',
-  '/tree-list [from] [to] — 查看会话家族树',
+  '/trees [abs <起> <止>|<起> <止>] — 查看会话家族树',
   '/tree <行号> — 回退到树上的某一行',
   '/output-interval <秒> — 设置输出聚合间隔',
   '/show-tools <正则> <行数> — 工具调用过滤/命令行行数',
@@ -45,7 +45,7 @@ test('rewind/fork/tree fixed texts are byte-exact', async () => {
   }
   await host.controller.handleInput('/rewind')
   assert.deepEqual(host.sends(), [
-    ['可回退的消息：', '1. 再提交一下', '2. 把过时的命令从文档里全删掉', '更早的消息用 /tree。'].join('\n'),
+    ['可回退的消息：', '0. 再提交一下', '1. 把过时的命令从文档里全删掉', '更早的消息用 /trees。'].join('\n'),
   ])
 
   host.state.results.listRewind = { code: 'ok', items: [], more: false }
@@ -74,7 +74,7 @@ test('rewind/fork/tree fixed texts are byte-exact', async () => {
   assert.equal(host.sends().at(-1), '不能回退到第一条消息之前。')
 
   host.state.results.treeList = { code: 'family-too-large', count: 25 }
-  await host.controller.handleInput('/tree-list')
+  await host.controller.handleInput('/trees')
   assert.equal(host.sends().at(-1), '会话家族过大（25 个会话），暂无法显示。')
 
   host.state.results.rewind = { code: 'create-failed', reason: 'seed bad' }
@@ -132,32 +132,44 @@ test('/sessions and /status texts are exact', async () => {
   const host = createHost()
   const lastWindow = () => host.calls.filter(call => call.type === 'listSessions').at(-1).window
   await host.controller.handleInput('/sessions')
-  assert.equal(host.sends().at(-1), '* 1. 工作 · s-1 · /work')
-  // 无参数 → 默认窗口 {0, 10} 透传给 controller
-  assert.deepEqual(lastWindow(), { from: 0, to: 10 })
+  assert.equal(host.sends().at(-1), '* 0. 工作 · s-1 · /work')
+  // 无参数 → 默认窗口 [0, 9] 透传给 controller
+  assert.deepEqual(lastWindow(), { start: 0, end: 9 })
 
   host.state.results.listSessions = { code: 'ok', items: [
-    { index: 1, id: 'b', name: '', cwd: null, current: false },
-    { index: 2, id: 'a', name: 'alpha', cwd: '/a', current: true },
+    { index: 0, id: 'b', name: '', cwd: null, current: false },
+    { index: 1, id: 'a', name: 'alpha', cwd: '/a', current: true },
   ] }
   await host.controller.handleInput('/sessions')
-  assert.equal(host.sends().at(-1), '  1. -- · b · --\n* 2. alpha · a · /a')
+  assert.equal(host.sends().at(-1), '  0. -- · b · --\n* 1. alpha · a · /a')
 
-  // 双参数 → {a-1, b} 切片透传
+  // 双参数 → 闭区间 [a, b] 透传；数量 0 → 空窗口 [0, -1]（假实现对任何窗口都回空列表，回复为空列表文案）
   await host.controller.handleInput('/sessions 3 7')
-  assert.deepEqual(lastWindow(), { from: 2, to: 7 })
+  assert.deepEqual(lastWindow(), { start: 3, end: 7 })
+  await host.controller.handleInput('/sessions 0')
+  assert.deepEqual(lastWindow(), { start: 0, end: -1 })
 
   host.state.results.listSessions = { code: 'ok', items: [] }
   await host.controller.handleInput('/sessions')
   assert.equal(host.sends().at(-1), '没有可恢复的会话。')
+  await host.controller.handleInput('/sessions 0')
+  assert.equal(host.sends().at(-1), '没有可恢复的会话。')
+
+  // 范围与会话编号没有交集（controller 回 out-of-range）：参数错误并提示有效编号
+  host.state.results.listSessions = { code: 'out-of-range', count: 12 }
+  await host.controller.handleInput('/sessions 20 30')
+  assert.equal(host.sends().at(-1), '参数错误，无可显示内容，当前有效sessions编号为0-11。')
+  host.state.results.listSessions = { code: 'out-of-range', count: 1 }
+  await host.controller.handleInput('/sessions 5 9')
+  assert.equal(host.sends().at(-1), '参数错误，无可显示内容，当前有效sessions编号为0-0。')
 
   // 用法错误（不调 controller）
   const callsBefore = host.calls.filter(call => call.type === 'listSessions').length
-  await host.controller.handleInput('/sessions 1 1')
-  assert.equal(host.sends().at(-1), '用法：/sessions [<数量>|<开始> <结束>]')
   await host.controller.handleInput('/sessions 1 2 3')
   assert.equal(host.sends().at(-1), '用法：/sessions [<数量>|<开始> <结束>]')
-  await host.controller.handleInput('/sessions 0')
+  await host.controller.handleInput('/sessions 3 2')
+  assert.equal(host.sends().at(-1), '用法：/sessions [<数量>|<开始> <结束>]')
+  await host.controller.handleInput('/sessions -2')
   assert.equal(host.sends().at(-1), '用法：/sessions [<数量>|<开始> <结束>]')
   assert.equal(host.calls.filter(call => call.type === 'listSessions').length, callsBefore)
 
@@ -205,9 +217,9 @@ test('/show-* display and success texts are exact', async () => {
   assert.equal(host.sends().at(-1), '工具结果过滤：/error/，最多 5 行。')
 
   await host.controller.handleInput('/show-thinking')
-  assert.equal(host.sends().at(-1), '思考：on，最多 3 行，每行 60 字符。')
+  assert.equal(host.sends().at(-1), '思考：on，最多 3 行，每行 80 字符。')
   await host.controller.handleInput('/show-thinking off 0')
-  assert.equal(host.sends().at(-1), '思考：off，最多 0 行，每行 60 字符。')
+  assert.equal(host.sends().at(-1), '思考：off，最多 0 行，每行 80 字符。')
   await host.controller.handleInput('/show-thinking off 2 80')
   assert.equal(host.sends().at(-1), '思考：off，最多 2 行，每行 80 字符。')
 
@@ -274,6 +286,15 @@ test('/goal without session creates one, forwards raw args, and never opens a us
   assert.equal(host.sends().at(-1), '宿主输出')
 })
 
+test('/goal forwards one ASCII space after the name when the input used other whitespace', async () => {
+  const host = createHost()
+  const lines = () => host.calls.filter(call => call.type === 'execute').map(call => call.args[1])
+  await host.controller.handleInput('/goal\u2005finish the task')
+  await host.controller.handleInput('/goal\u2005')
+  await host.controller.handleInput('/goal\u2005\u2005x')
+  assert.deepEqual(lines(), ['/goal finish the task', '/goal', '/goal x']) // 宿主 parseCommand 只认 ASCII 空白
+})
+
 test('/goal maps undefined/error results and ensureSession failure', async () => {
   const host = createHost()
   host.state.executeResult = undefined
@@ -292,6 +313,35 @@ test('/goal maps undefined/error results and ensureSession failure', async () =>
   host.state.ensureFails = true
   await host.controller.handleInput('/goal')
   assert.equal(host.sends().at(-1), '[错误] 命令执行失败。')
+})
+
+test('/trees replies with the out-of-range error when the window misses every row', async () => {
+  const rows = Array.from({ length: 7 }, (_, line) => ({
+    line, depth: 0, session: 's-1', seq: line, kind: 'u', preview: `第 ${line} 行`, fullText: `第 ${line} 行`,
+  }))
+  const host = createHost({
+    state: {
+      results: {
+        treeList: { code: 'ok', tree: {
+          currentId: 's-1', count: 1, rootId: 's-1', rootCwd: '/work', totalRows: 7, currentLine: 6, rows, branches: new Map(),
+        } },
+      },
+    },
+  })
+  // 有交集：收拢到末行
+  await host.controller.handleInput('/trees abs 5 100')
+  assert.equal(host.sends().at(-1), '会话树（1 个会话）：\n    s-1 · /work · 当前\n      5  u 第 5 行\n      6  u 第 6 行 ◀')
+  // 没有交集：参数错误并提示有效行号，不显示任何行
+  await host.controller.handleInput('/trees abs 100 200')
+  assert.equal(host.sends().at(-1), '参数错误，无可显示内容，当前有效树行编号为0-6。')
+  await host.controller.handleInput('/trees 3 5') // 当前行是末行：下方 3..5 行没有交集
+  assert.equal(host.sends().at(-1), '参数错误，无可显示内容，当前有效树行编号为0-6。')
+})
+
+test('/trees on a tree without rows keeps the header-only reply (no out-of-range error)', async () => {
+  const host = createHost() // 默认假树没有任何行
+  await host.controller.handleInput('/trees abs 100 200')
+  assert.equal(host.sends().at(-1), '会话树（1 个会话）：\n    s-1 · /work · 当前')
 })
 
 test('/sessions maps listSessions error code and rejection to the fixed command error', async () => {

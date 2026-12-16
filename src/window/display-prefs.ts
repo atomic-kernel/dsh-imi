@@ -1,7 +1,7 @@
 // 窗口级 /show-* 显示偏好。内存状态；持久化由 session controller 写入
 // ~/.dsh-imi/window.json（本模块只负责序列化/校验字段）。
 // presentation 的 render 只消费完整 Prefs 快照；pattern 由 input 编译成无 g/y 的 RegExp。
-// 默认值：showTools /.*/、1 行；showToolsResult /.*/、3 行；showThinking on、3 行、60 字符；
+// 默认值：showTools /.*/、1 行；showToolsResult /.*/、3 行；showThinking on、3 行、80 字符；
 // showCompactSummary 3 行；showSubagentResult on；宽度/分隔/markdown 来自 config。
 
 import {

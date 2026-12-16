@@ -27,6 +27,7 @@ test('isEsc: ^/esc(?:\\s|$)，忽略多余参数', () => {
   assert.equal(isEsc('/esc'), true)
   assert.equal(isEsc('/esc 1'), true)
   assert.equal(isEsc('/esc\n1'), true)
+  assert.equal(isEsc('/esc\u2005'), true) // 分隔符可以是任意空白
   assert.equal(isEsc('/escx'), false)
   assert.equal(isEsc('/es'), false)
   assert.equal(isEsc(' /esc'), false) // 调用方先 trim
@@ -80,6 +81,7 @@ test('guidanceFor: 四种固定文案（有/无选项 × 首页/后续页）', (
 test('parseQuestionAnswer: /reply 先于序号，custom trim 且保留多行', () => {
   assert.deepEqual(parseQuestionAnswer('/reply 1', { options: OPTIONS3 }), { kind: 'reply', custom: '1' })
   assert.deepEqual(parseQuestionAnswer('/reply   hello ', {}), { kind: 'reply', custom: 'hello' })
+  assert.deepEqual(parseQuestionAnswer('/reply\u2005hello', {}), { kind: 'reply', custom: 'hello' }) // 分隔符可以是任意空白
   assert.deepEqual(parseQuestionAnswer('/reply a\nb', {}), { kind: 'reply', custom: 'a\nb' })
   assert.deepEqual(parseQuestionAnswer('/reply /esc', {}), { kind: 'reply', custom: '/esc' })
   assert.equal(parseQuestionAnswer('/reply', {}), null)

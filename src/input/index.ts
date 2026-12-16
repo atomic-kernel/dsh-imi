@@ -2,7 +2,7 @@
 // 串行化由事件循环的逐 inbound dispatch 保证（M4：tail 链删除）；异常隔离
 // 上收到 loop 的逐事件 catch。零 DSH import；UserMessage 由 delivery.mjs 构造。
 
-import { paragraphLines } from '../output/format.js'
+import { fenced, paragraphLines } from '../output/format.js'
 import { createCommands } from './commands.js'
 import { createCompact } from './compact.js'
 import { deliverMessage } from './delivery.js'
@@ -83,9 +83,13 @@ export function createInputController({ ctx, logger, session, output, interactio
     }
   }
 
-  function reply(text: string, options: { raw?: boolean } = {}) {
+  /** raw = 原样发送；fence = markdown 下整体放进 text 代码块（/trees 树文本），plain 下与 raw 相同；
+   *  其余回复在 markdown 下按空行分段（paragraphLines）。 */
+  function reply(text: string, options: { raw?: boolean; fence?: boolean } = {}) {
     if (closed) return
-    const value = options.raw === true || !isMarkdown() ? text : paragraphLines(text)
+    const value = !isMarkdown() || options.raw === true
+      ? text
+      : options.fence === true ? fenced(text, 'text') : paragraphLines(text)
     try {
       void Promise.resolve(output.sendRealtime(value)).catch(() => {})
     } catch (error) {

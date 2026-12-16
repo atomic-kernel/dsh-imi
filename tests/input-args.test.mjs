@@ -33,24 +33,24 @@ test('parseShowRule needs a non-empty compilable regex and integer >= -1', () =>
 })
 
 test('parseShowThinking accepts an optional line count defaulting to 3', () => {
-  assert.deepEqual(parseShowThinking('on 20'), { enabled: true, maxLines: 20, maxWidth: 60 })
-  assert.deepEqual(parseShowThinking('off -1'), { enabled: false, maxLines: -1, maxWidth: 60 })
-  assert.deepEqual(parseShowThinking('on'), { enabled: true, maxLines: 3, maxWidth: 60 })
-  assert.deepEqual(parseShowThinking('off'), { enabled: false, maxLines: 3, maxWidth: 60 })
+  assert.deepEqual(parseShowThinking('on 20'), { enabled: true, maxLines: 20, maxWidth: 80 })
+  assert.deepEqual(parseShowThinking('off -1'), { enabled: false, maxLines: -1, maxWidth: 80 })
+  assert.deepEqual(parseShowThinking('on'), { enabled: true, maxLines: 3, maxWidth: 80 })
+  assert.deepEqual(parseShowThinking('off'), { enabled: false, maxLines: 3, maxWidth: 80 })
   assert.equal(parseShowThinking('ON 20'), null)
   assert.equal(parseShowThinking('on 2x'), null)
   assert.equal(parseShowThinking('on 1.5'), null)
   assert.equal(parseShowThinking('on 999999999999999999999'), null)
   assert.equal(parseShowThinking('on 9007199254740992'), null)
-  assert.deepEqual(parseShowThinking('on 9007199254740991'), { enabled: true, maxLines: 9007199254740991, maxWidth: 60 })
+  assert.deepEqual(parseShowThinking('on 9007199254740991'), { enabled: true, maxLines: 9007199254740991, maxWidth: 80 })
 })
 
-test('parseShowThinking takes an optional width defaulting to 60, a safe integer >= 1', () => {
+test('parseShowThinking takes an optional width defaulting to 80, a safe integer >= 1', () => {
   assert.deepEqual(parseShowThinking('on 20 80'), { enabled: true, maxLines: 20, maxWidth: 80 })
   assert.deepEqual(parseShowThinking('off 0 1'), { enabled: false, maxLines: 0, maxWidth: 1 })
   assert.deepEqual(parseShowThinking('on -1 9007199254740991'), { enabled: true, maxLines: -1, maxWidth: 9007199254740991 })
   // 宽度不能越过行数单独给出：第二个位置参数总是行数。
-  assert.deepEqual(parseShowThinking('on 80'), { enabled: true, maxLines: 80, maxWidth: 60 })
+  assert.deepEqual(parseShowThinking('on 80'), { enabled: true, maxLines: 80, maxWidth: 80 })
   // 多余空格与前导零。
   assert.deepEqual(parseShowThinking('on   20 \t 80'), { enabled: true, maxLines: 20, maxWidth: 80 })
   assert.deepEqual(parseShowThinking('on 007 060'), { enabled: true, maxLines: 7, maxWidth: 60 })
@@ -111,6 +111,10 @@ test('/show-tools argument rules and usage texts', async () => {
   await host.controller.handleInput('/show-tools    .*    4')
   assert.equal(host.sends().at(-1), '工具调用过滤：/.*/，命令行最多 4 行。')
 
+  // 行数的 + 号可省略也可写出
+  await host.controller.handleInput('/show-tools foo +5')
+  assert.equal(host.sends().at(-1), '工具调用过滤：/foo/，命令行最多 5 行。')
+
   await host.controller.handleInput('/show-tools [ 2')
   assert.equal(host.sends().at(-1), '用法：/show-tools <正则> <行数>')
 
@@ -123,12 +127,12 @@ test('/show-tools argument rules and usage texts', async () => {
   assert.equal(host.sends().at(-1), '用法：/show-tools-result <正则> <行数>')
 })
 
-test('/show-thinking defaults omitted lines/width to 3/60 and keeps old setting on invalid input', async () => {
+test('/show-thinking defaults omitted lines/width to 3/80 and keeps old setting on invalid input', async () => {
   const host = createHost()
   await host.controller.handleInput('/show-thinking on')
-  assert.equal(host.sends().at(-1), '思考：on，最多 3 行，每行 60 字符。')
+  assert.equal(host.sends().at(-1), '思考：on，最多 3 行，每行 80 字符。')
   assert.deepEqual(host.calls.find(call => call.type === 'setShowThinking'), {
-    type: 'setShowThinking', enabled: true, maxLines: 3, maxWidth: 60,
+    type: 'setShowThinking', enabled: true, maxLines: 3, maxWidth: 80,
   })
 
   await host.controller.handleInput('/show-thinking bad')
@@ -140,13 +144,17 @@ test('/show-thinking defaults omitted lines/width to 3/60 and keeps old setting 
   assert.equal(host.calls.filter(call => call.type === 'setShowThinking').length, 1)
 
   await host.controller.handleInput('/show-thinking off 3')
-  assert.equal(host.sends().at(-1), '思考：off，最多 3 行，每行 60 字符。')
+  assert.equal(host.sends().at(-1), '思考：off，最多 3 行，每行 80 字符。')
 
   await host.controller.handleInput('/show-thinking off 2 80')
   assert.equal(host.sends().at(-1), '思考：off，最多 2 行，每行 80 字符。')
   assert.deepEqual(host.calls.filter(call => call.type === 'setShowThinking').at(-1), {
     type: 'setShowThinking', enabled: false, maxLines: 2, maxWidth: 80,
   })
+
+  // 行数与宽度的 + 号可省略也可写出
+  await host.controller.handleInput('/show-thinking on +5 +80')
+  assert.equal(host.sends().at(-1), '思考：on，最多 5 行，每行 80 字符。')
 
   await host.controller.handleInput('/show-compact-summary perhaps')
   assert.equal(host.sends().at(-1), '用法：/show-compact-summary <行数>')
@@ -160,7 +168,27 @@ test('/show-thinking defaults omitted lines/width to 3/60 and keeps old setting 
     type: 'setShowCompactSummary', maxLines: 0,
   })
 
+  // 行数的 + 号可省略也可写出
+  await host.controller.handleInput('/show-compact-summary +3')
+  assert.equal(host.sends().at(-1), '压缩摘要：最多 3 行。')
+
   await host.controller.handleInput('/show-subagent-result ON')
   assert.equal(host.sends().at(-1), '用法：/show-subagent-result <on|off>')
   assert.equal(host.calls.filter(call => call.type === 'setShowSubagentResult').length, 0)
+})
+
+test('any whitespace works after the command name and between arguments (U+2005)', async () => {
+  const S = '\u2005'
+  const host = createHost()
+  await host.controller.handleInput(`/new${S}/tmp/x${S}y${S}`) // 单参数：只去首尾空白
+  assert.equal(host.calls.find(call => call.type === 'prepareNew').path, `/tmp/x${S}y`)
+  await host.controller.handleInput(`/preset${S}standard${S}ignored`) // 多参数：按任意空白拆分
+  assert.equal(host.calls.find(call => call.type === 'setPreset').id, 'standard')
+  await host.controller.handleInput(`/show-thinking${S}on${S}5${S}80`)
+  assert.deepEqual(host.calls.find(call => call.type === 'setShowThinking'), {
+    type: 'setShowThinking', enabled: true, maxLines: 5, maxWidth: 80,
+  })
+  // 三条都按核心命令执行：没有当普通消息投递，也没有走 skill 预检
+  assert.equal(host.calls.some(call => call.type === 'followup' || call.type === 'steer'), false)
+  assert.equal(host.calls.some(call => call.type === 'skillsList'), false)
 })

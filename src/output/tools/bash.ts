@@ -43,7 +43,8 @@ function bashCall(argsRaw: string, prefs: RenderPrefs | undefined): string {
   const truncated = limit !== -1 && lines.length > limit;
   const shown = (truncated ? lines.slice(0, limit) : lines)
     .map((line) => truncateLine(line, argsLineWidth(prefs)));
-  const display = truncated ? [...shown, ELLIPSIS] : shown;
+  // markdown 下行数为 1 时只显示第一行、不追加 `...`：省略已由 `/show-tools` 的行数设置说明（bash.md §3.1）。
+  const display = truncated && !(limit === 1 && isMarkdown(prefs)) ? [...shown, ELLIPSIS] : shown;
 
   if (isMarkdown(prefs)) {
     if (display.length === 1) return `**${BASH}**(${inlineCode(display[0])})`;
