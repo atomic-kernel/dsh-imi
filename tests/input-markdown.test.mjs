@@ -80,3 +80,51 @@ test('prefsSnapshot failure falls back to plain replies', async () => {
   await host.controller.handleInput('/help')
   assert.deepEqual(host.sends(), [helpText()])
 })
+
+test('markdown /rewind list joins numbered lines with blank lines', async () => {
+  const host = createHost({
+    prefs: { markdown: true },
+    state: { results: { listRewind: { code: 'ok', items: ['再提交一下', '把过时的命令全删掉'], more: true } } },
+  })
+  await host.controller.handleInput('/rewind')
+  assert.equal(host.sends().at(-1), [
+    '可回退的消息：',
+    '',
+    '1. 再提交一下',
+    '',
+    '2. 把过时的命令全删掉',
+    '',
+    '更早的消息用 /tree。',
+  ].join('\n'))
+})
+
+test('markdown /tree-list tree text keeps single newlines (raw)', async () => {
+  const tree = {
+    currentId: 's-1',
+    count: 1,
+    rootId: 's-1',
+    rootCwd: '/work',
+    totalRows: 1,
+    currentLine: 1,
+    rows: [{ line: 1, depth: 0, session: 's-1', seq: 2, kind: 'u', preview: '第一行', fullText: '第一行' }],
+    branches: new Map(),
+  }
+  const host = createHost({
+    prefs: { markdown: true },
+    state: { results: { treeList: { code: 'ok', tree } } },
+  })
+  await host.controller.handleInput('/tree-list')
+  assert.equal(host.sends().at(-1), '会话树（1 个会话）：\n    s-1 · /work · 当前\n      1  u 第一行 ◀')
+})
+
+test('markdown edit bubble keeps the original message verbatim (raw)', async () => {
+  const host = createHost({
+    prefs: { markdown: true },
+    state: { results: { rewind: { code: 'ok', id: 'branch-1', receipt: 'message', restoreText: '原文第一行\n原文第二行' } } },
+  })
+  await host.controller.handleInput('/rewind 1')
+  assert.deepEqual(host.sends().slice(-2), [
+    '已回退到该消息之前。新会话 branch-1；原会话保留，可用 /resume 切回。',
+    '原文第一行\n原文第二行',
+  ])
+})

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  parseOutputInterval, parseShowRule, parseShowThinking,
+  parseLineLimit, parseOutputInterval, parseShowRule, parseShowThinking,
 } from '../dist/input/slash.js'
 import { createHost } from './input-helpers.mjs'
 
@@ -26,16 +26,52 @@ test('parseShowRule needs a non-empty compilable regex and integer >= -1', () =>
   assert.equal(parseShowRule('['), null)
   assert.equal(parseShowRule('.* -2'), null)
   assert.equal(parseShowRule('.* 1.5'), null)
+  // 超出安全整数范围的失真输入归用法错误（-1 已覆盖不限制）。
+  assert.equal(parseShowRule('.* 999999999999999999999'), null)
+  assert.equal(parseShowRule('.* 9007199254740992'), null)
+  assert.deepEqual(parseShowRule('.* 9007199254740991'), { pattern: /.*/, maxLines: 9007199254740991 })
 })
 
 test('parseShowThinking accepts an optional line count defaulting to 3', () => {
-  assert.deepEqual(parseShowThinking('on 20'), { enabled: true, maxLines: 20 })
-  assert.deepEqual(parseShowThinking('off -1'), { enabled: false, maxLines: -1 })
-  assert.deepEqual(parseShowThinking('on'), { enabled: true, maxLines: 3 })
-  assert.deepEqual(parseShowThinking('off'), { enabled: false, maxLines: 3 })
+  assert.deepEqual(parseShowThinking('on 20'), { enabled: true, maxLines: 20, maxWidth: 60 })
+  assert.deepEqual(parseShowThinking('off -1'), { enabled: false, maxLines: -1, maxWidth: 60 })
+  assert.deepEqual(parseShowThinking('on'), { enabled: true, maxLines: 3, maxWidth: 60 })
+  assert.deepEqual(parseShowThinking('off'), { enabled: false, maxLines: 3, maxWidth: 60 })
   assert.equal(parseShowThinking('ON 20'), null)
   assert.equal(parseShowThinking('on 2x'), null)
   assert.equal(parseShowThinking('on 1.5'), null)
+  assert.equal(parseShowThinking('on 999999999999999999999'), null)
+  assert.equal(parseShowThinking('on 9007199254740992'), null)
+  assert.deepEqual(parseShowThinking('on 9007199254740991'), { enabled: true, maxLines: 9007199254740991, maxWidth: 60 })
+})
+
+test('parseShowThinking takes an optional width defaulting to 60, a safe integer >= 1', () => {
+  assert.deepEqual(parseShowThinking('on 20 80'), { enabled: true, maxLines: 20, maxWidth: 80 })
+  assert.deepEqual(parseShowThinking('off 0 1'), { enabled: false, maxLines: 0, maxWidth: 1 })
+  assert.deepEqual(parseShowThinking('on -1 9007199254740991'), { enabled: true, maxLines: -1, maxWidth: 9007199254740991 })
+  // 宽度不能越过行数单独给出：第二个位置参数总是行数。
+  assert.deepEqual(parseShowThinking('on 80'), { enabled: true, maxLines: 80, maxWidth: 60 })
+  // 多余空格与前导零。
+  assert.deepEqual(parseShowThinking('on   20 \t 80'), { enabled: true, maxLines: 20, maxWidth: 80 })
+  assert.deepEqual(parseShowThinking('on 007 060'), { enabled: true, maxLines: 7, maxWidth: 60 })
+  // 宽度 0 / 负数 / 非整数 / 超出安全整数：整体回 null（与行数非法同形）。
+  for (const args of ['on 3 0', 'on 3 -1', 'on 3 1.5', 'on 3 2x', 'on 3 999999999999999999999', 'on 3 9007199254740992']) {
+    assert.equal(parseShowThinking(args), null, args)
+  }
+  assert.equal(parseShowThinking('on -2 60'), null)
+  assert.equal(parseShowThinking('on 3 60 70'), null)
+})
+
+test('parseLineLimit takes a safe integer >= -1 only', () => {
+  assert.equal(parseLineLimit('3'), 3)
+  assert.equal(parseLineLimit('-1'), -1)
+  assert.equal(parseLineLimit('0'), 0)
+  assert.equal(parseLineLimit('1.5'), null)
+  assert.equal(parseLineLimit('abc'), null)
+  // 超出安全整数范围的失真输入（如 1e21 级别）归用法错误。
+  assert.equal(parseLineLimit('999999999999999999999'), null)
+  assert.equal(parseLineLimit('9007199254740992'), null)
+  assert.equal(parseLineLimit('9007199254740991'), 9007199254740991)
 })
 
 test('/output-interval success and usage boundaries', async () => {
@@ -87,20 +123,30 @@ test('/show-tools argument rules and usage texts', async () => {
   assert.equal(host.sends().at(-1), '用法：/show-tools-result <正则> <行数>')
 })
 
-test('/show-thinking defaults omitted lines to 3 and keeps old setting on invalid input', async () => {
+test('/show-thinking defaults omitted lines/width to 3/60 and keeps old setting on invalid input', async () => {
   const host = createHost()
   await host.controller.handleInput('/show-thinking on')
-  assert.equal(host.sends().at(-1), '思考：on，最多 3 行。')
+  assert.equal(host.sends().at(-1), '思考：on，最多 3 行，每行 60 字符。')
   assert.deepEqual(host.calls.find(call => call.type === 'setShowThinking'), {
-    type: 'setShowThinking', enabled: true, maxLines: 3,
+    type: 'setShowThinking', enabled: true, maxLines: 3, maxWidth: 60,
   })
 
   await host.controller.handleInput('/show-thinking bad')
-  assert.equal(host.sends().at(-1), '用法：/show-thinking <on|off> [行数]')
+  assert.equal(host.sends().at(-1), '用法：/show-thinking <on|off> [行数 [宽度]]')
+  assert.equal(host.calls.filter(call => call.type === 'setShowThinking').length, 1)
+
+  await host.controller.handleInput('/show-thinking on 3 0')
+  assert.equal(host.sends().at(-1), '用法：/show-thinking <on|off> [行数 [宽度]]')
   assert.equal(host.calls.filter(call => call.type === 'setShowThinking').length, 1)
 
   await host.controller.handleInput('/show-thinking off 3')
-  assert.equal(host.sends().at(-1), '思考：off，最多 3 行。')
+  assert.equal(host.sends().at(-1), '思考：off，最多 3 行，每行 60 字符。')
+
+  await host.controller.handleInput('/show-thinking off 2 80')
+  assert.equal(host.sends().at(-1), '思考：off，最多 2 行，每行 80 字符。')
+  assert.deepEqual(host.calls.filter(call => call.type === 'setShowThinking').at(-1), {
+    type: 'setShowThinking', enabled: false, maxLines: 2, maxWidth: 80,
+  })
 
   await host.controller.handleInput('/show-compact-summary perhaps')
   assert.equal(host.sends().at(-1), '用法：/show-compact-summary <行数>')

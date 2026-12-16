@@ -42,6 +42,8 @@ export interface AssistantSegment {
   name: string
   argsRaw: string
   result?: ToolResult
+  /** step/end 时仍无结果（tool-renderers §4.6 ②）：renderAssistant 用未结束警告行替换这一段。 */
+  unfinished?: boolean
 }
 
 export interface AssistantBlock {
@@ -54,9 +56,9 @@ export interface AssistantBlock {
   thinkingMs: number | undefined
   segments: AssistantSegment[]
   metrics: BlockMetrics
-  deadline: number
   timer: unknown
-  closed: boolean
+  /** 定稿标志（fifo-restructure §2.1）：window/queued 阶段 false，flush 或 reset 置 true；A 段 result 回填资格判据（call 并入资格 = window 成员资格）。 */
+  done: boolean
 }
 
 export interface ToolBlock {
@@ -66,19 +68,27 @@ export interface ToolBlock {
   name: string
   argsRaw: string
   result: ToolResult | undefined
-  /** step/end 时仍未收到结果而被关闭（output-flow §2.2 异常）：render 为固定提示行。 */
+  /** step/end 时仍未收到结果（output-flow §2.2 异常）：render 为固定提示行。 */
   unfinished?: boolean
+  /** 所属 turn/step（宿主缺省时 undefined）：step/end 对 FIFO 居留 B 的扫描按此过滤。 */
+  turn?: number
+  step?: number
   metrics: BlockMetrics
-  deadline: number
   timer: unknown
-  closed: boolean
+  /** 定稿标志（fifo-restructure §2.1）：window/queued 阶段 false，flush 或 reset 置 true；result 并入资格判据。 */
+  done: boolean
 }
+
+/** 可吸收块（A/B）：window/queued/done 三段生命周期；写入点：A 的 segments（仅 window 期）、A 段/B 的 result、B 的 unfinished。 */
+export type LiveBlock = AssistantBlock | ToolBlock
 
 export interface ResultBlock {
   id: number
   kind: 'result'
-   /** 对应调用的 callId；结果头据此标注，和分开的调用卡对上。 */
-   callId?: string
+  /** 对应调用的 callId；结果头据此标注，和分开的调用卡对上。 */
+  callId?: string
+  /** 对应调用的参数原文（tool-renderers §4.6）：供需要参数的 section 使用（如 apply_patch 的文件行顺序）。 */
+  argsRaw?: string
   name: string
   result: ToolResult
   metrics: BlockMetrics
@@ -146,11 +156,24 @@ export type CompleteBlock =
 /** render 的输入：完整块，或实时输出（压缩块 K、非预期工具事件；不入 FIFO、无 footer）。 */
 export type Block = CompleteBlock | CompactBlock | UnexpectedBlock
 
-/** FIFO 条目（finalize 产物）。 */
+/** FIFO 条目（finalize 产物：C/E/N/回合结束提示，创建时定稿的 sealed 项）。 */
 export interface FifoItem {
   id: number
   text: string
   metrics: BlockMetrics
+}
+
+/** FIFO live 项（fifo-restructure §2.2）：A/B 块引用，flush 时渲染；metrics 用块上创建时快照。 */
+export interface LiveItem {
+  block: LiveBlock
+}
+
+/** FIFO 项：sealed（C/E/N/回合结束提示）或 live（A/B 块引用）。判别用 block 字段存在性。 */
+export type FifoEntry = FifoItem | LiveItem
+
+/** live 项判别（防 `'text' in item` 陷阱：AsyncBlock/TurnEndBlock 也有 text 字段）。 */
+export function isLiveItem(item: FifoEntry): item is LiveItem {
+  return (item as LiveItem).block !== undefined
 }
 
 /** assistant/message 事件载荷视图（makeAssistant/machine 消费面）。 */
@@ -224,9 +247,8 @@ export function makeAssistant(
     thinkingMs,
     segments: [],
     metrics: { ...blockMetrics },
-    deadline: 0,
     timer: null,
-    closed: false,
+    done: false,
   }
 }
 
@@ -238,21 +260,30 @@ export function makeTool(id: number, call: ToolCallData, metrics: BlockMetrics):
     name: call.name,
     argsRaw: call.arguments,
     result: undefined,
+    turn: call.turn,
+    step: call.step,
     metrics: { ...metrics },
-    deadline: 0,
     timer: null,
-    closed: false,
+    done: false,
   }
 }
 
 export function makeResult(
   id: number,
-  record: { name: string; ownerId: number },
+  record: { name: string; argsRaw?: string },
   result: ToolResult,
   metrics: BlockMetrics,
   callId?: string,
 ): ResultBlock {
-  return { id, kind: 'result', name: record.name, result, metrics: { ...metrics }, ...callId === undefined ? {} : { callId } }
+  return {
+    id,
+    kind: 'result',
+    name: record.name,
+    result,
+    metrics: { ...metrics },
+    ...callId === undefined ? {} : { callId },
+    ...record.argsRaw === undefined ? {} : { argsRaw: record.argsRaw },
+  }
 }
 
 export function makeAttempt(id: number, records: readonly ExpandedRecord[], metrics: BlockMetrics): AttemptBlock {
@@ -325,7 +356,11 @@ export interface FinalizeDeps {
   prefsSnapshot: () => RenderPrefs
 }
 
-/** 唯一 FIFO 入口；render 为空 = 隐藏块。 */
+/**
+ * sealed 块（C/E/N/回合结束提示）进入 FIFO 的出口（fifo-restructure §3.2 规则 2）：
+ * 创建时渲染定稿，render 为空 = 隐藏块（早退，不触发保序迁移）。
+ * A/B 不经此处——以 LiveItem 块引用入 FIFO，flush 时才渲染。
+ */
 export function finalize(block: CompleteBlock, deps: FinalizeDeps): FifoItem | null {
   const text = deps.render(block, deps.prefsSnapshot())
   if (text === undefined || text === null) return null

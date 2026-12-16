@@ -128,8 +128,8 @@ test('bash: stdout/stderr split and non-zero exit status do not create a tool er
       'err',
       '[exit code: 3]',
     ])
-    assert.equal(result.includes('[dsh错误：工具失败]'), false)
-    assert.equal(h.bubbles.texts.some(bubble => bubble.includes('[dsh错误：工具失败]')), false)
+    assert.equal(result.includes('[工具执行失败]'), false)
+    assert.equal(h.bubbles.texts.some(bubble => bubble.includes('[工具执行失败]')), false)
   } finally {
     await h.close()
   }
@@ -223,12 +223,15 @@ test('write/read/edit: created file has no diff, read shows content, edit shows 
     const editCall = h.bubbles.find(startsWith('[edit(callId: rwe-edit)]'))
     assert.ok(editCall, `missing edit call:\n${h.bubbles.texts.join('\n---\n')}`)
     assert.equal(editCall.includes(`${dir}/seed.txt`), true)
+    // The diff comes from the call arguments (old_string / new_string) and is shown once, in the call bubble.
+    assert.equal(editCall.includes('-beta'), true)
+    assert.equal(editCall.includes('+gamma'), true)
     const edited = resultBubble(h, 'edit')
     assert.ok(edited, `missing edit result:\n${h.bubbles.texts.join('\n---\n')}`)
     assert.match(edited, /has been updated successfully\./u)
-    const diffLines = edited.split('\n')
-    assert.equal(diffLines.includes('- beta'), true)
-    assert.equal(diffLines.includes('+ gamma'), true)
+    // The result bubble only carries the success sentence; it does not repeat the diff.
+    assert.equal(edited.includes('-beta'), false)
+    assert.equal(edited.includes('+gamma'), false)
 
     // The cleanup bash step must have succeeded; a failed `test ! -e` would
     // surface as a non-zero exit status line.

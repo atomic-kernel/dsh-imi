@@ -34,7 +34,7 @@
 
 | 类型 | 项目 | 全工具 | 思考 | 子agent | 压缩摘要 | 异步通知 | 状态指标 | 会话创建 | 会话加载 | 回退 | fork | preset | permission | goal | plan | 思考深度 | 问卷 | 审批 | 插话 | 中断 | 手动压缩 | 模型切换 | 供应商管理 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 本项目 | **dsh-imi** | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | TODO | TODO | ✓ | ✓ | ✓ | ◐ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ |
+| 本项目 | **dsh-imi** | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ◐ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ |
 | 界面家族 | [dsh-tui](https://github.com/ccch1mneyyy/dsh-TUI) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | 界面家族 | [dsh-web / desktop](https://github.com/deepseek-ai/deepseek-harness) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | 界面家族 | [dsh-go](https://github.com/ccch1mneyyy/dsh-go) | ✓ | ✓ | ✓ | — | ✓ | ◐ | ✓ | ✓ | ◐ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
@@ -50,14 +50,14 @@
 [4]: https://github.com/SoledadAki/dsh-im-qq-wechat
 [5]: https://github.com/zhuiyueya/dsh-im-gateway
 
-dsh-imi 行里的 TODO / ✗ 只有三格：**会话回退与 fork 暂未排期**（TODO）；**供应商与模型管理刻意不做**（✗）——账号、API key、自定义端点属于配置中心，在宿主或其它前端完成，IM 窗口不做配置中心。
+dsh-imi 行里的 ✗ 只有一格：**供应商与模型管理刻意不做**（✗）——账号、API key、自定义端点属于配置中心，在宿主或其它前端完成，IM 窗口不做配置中心。回退（`/rewind` / `/tree`）与 fork（`/fork`）已支持。
 
 ## 快速开始
 
 ### 环境
 
 - Node.js >= 22
-- 已安装 DeepSeek Harness，`dsh` 在 `PATH` 中（当前按 0.2.2-rc.5 与 0.3.0-rc.1 验证；preset 声明从宿主安装运行时读取，升级 DSH 无需重新构建）
+- 已安装 DeepSeek Harness，`dsh` 在 `PATH` 中（当前按 0.2.2-rc.5 与 0.3.0-rc.2 验证；preset 声明从宿主安装运行时读取，升级 DSH 无需重新构建）
 - 一个可用的 IM backend：QQ / 微信 / Telegram / 飞书 / 企业微信 / 钉钉 / Discord / Slack / WhatsApp 凭据，或本地 fake-tui
 
 ### 安装
@@ -169,7 +169,7 @@ preset、命令、偏好语义与 dsh-tui 同形：把 dsh-tui profile 里的 pr
             headroomTokens: 0
 ```
 
-`/model`、`/effort`、`/permission`、`/preset` 的偏好语义一致（共享“下一次新会话的默认值”），当前会话的应用规则见[命令与配置](docs/requirements/commands-and-config.md)。主要差异：`/esc` 替代 `/stop` / `/cancel`；`/new` / `/resume` 切换会 dispose 旧会话；`/rewind` / `/fork` / `/tree` 暂不支持（见上方矩阵）。
+`/model`、`/effort`、`/permission`、`/preset` 的偏好语义一致（共享“下一次新会话的默认值”），当前会话的应用规则见[命令与配置](docs/requirements/commands-and-config.md)。主要差异：`/esc` 替代 `/stop` / `/cancel`；`/new` / `/resume` 切换会 dispose 旧会话；`/rewind` / `/fork` / `/tree` 已支持——回退/分叉用序号与行号寻址（无选择器），原消息由“输入框编辑气泡”退回（IM 版回填输入框），详见[命令与配置](docs/requirements/commands-and-config.md)。
 
 ## Backends
 
@@ -222,7 +222,7 @@ bot [bash] (npm test)
 /help
 /new [路径]
 /resume <序号|id>
-/sessions
+/sessions [<数量>|<开始> <结束>]
 /status
 /model [provider/model]
 /models
@@ -233,10 +233,14 @@ bot [bash] (npm test)
 /skills
 /goal ...
 /compact
+/rewind [序号]
+/fork
+/tree-list [from] [to]
+/tree <行号>
 /output-interval <秒>
 /show-tools <正则> <参数行数>
 /show-tools-result <正则> <结果行数>
-/show-thinking [on/off] [行数]
+/show-thinking [on/off] [行数] [宽度]
 /show-compact-summary <行数>
 /show-subagent-result [on/off]
 /set-window-here
@@ -265,7 +269,7 @@ bot [bash] (npm test)
 | `separator` | `〰︎〰︎ .｡oO ( 🐳 ) 〰︎〰︎` | plain 模式的段 / 块分隔行 |
 | `toolSettleDelayMs` | `500` | 工具调用合并窗口 |
 | `outputIntervalSec` | `0` | 输出聚合间隔；0 = 立即发送；`window.json` 有有效值时优先 |
-| `argsLineWidth` / `toolResultsLineWidth` / `textResultsLineWidth` | `150` / `500` / `10000` | 单行最大字符数 |
+| `argsLineWidth` / `toolResultsLineWidth` / `textResultsLineWidth` | `150` / `500` / `10000` | 单行最大字符数：`argsLineWidth` 管调用参数与调用头里的短字段，`toolResultsLineWidth` 管工具结果/错误文本及按结果规则渲染的输入内容；`textResultsLineWidth` 只管正文，思考宽度由 `/show-thinking` 的宽度参数控制（默认 60） |
 
 偏好文件位于 `~/.dsh-imi/`：
 

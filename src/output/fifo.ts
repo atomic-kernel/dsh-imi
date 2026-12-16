@@ -2,11 +2,11 @@
 // machine 参数是结构化窄视图（fifo 只读 fifo/deps.clock/deps.pushEvent），不 import machine 类型。
 
 import type { CoreEvent } from '../events/queue.js'
-import type { FifoItem } from './blocks.js'
+import type { FifoEntry } from './blocks.js'
 import type { Clock } from './machine.js'
 
 export interface FifoState {
-  items: FifoItem[]
+  items: FifoEntry[]
   timer: unknown
 }
 
@@ -19,7 +19,7 @@ export interface FifoMachineView {
   }
 }
 
-export function push(fifo: FifoState, item: FifoItem): void {
+export function push(fifo: FifoState, item: FifoEntry): void {
   fifo.items.push(item)
 }
 
@@ -27,7 +27,7 @@ export function isEmpty(fifo: FifoState): boolean {
   return fifo.items.length === 0
 }
 
-export function spliceAll(fifo: FifoState): FifoItem[] {
+export function spliceAll(fifo: FifoState): FifoEntry[] {
   return fifo.items.splice(0)
 }
 

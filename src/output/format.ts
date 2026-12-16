@@ -12,14 +12,15 @@ export const DEFAULT_TEXT_RESULTS_LINE_WIDTH = 10000
 export const DEFAULT_TOOL_ARG_LINES = 1
 export const DEFAULT_TOOL_RESULT_LINES = 3
 export const DEFAULT_THINKING_LINES = 3
+export const DEFAULT_THINKING_WIDTH = 60
 export const DEFAULT_COMPACT_SUMMARY_LINES = 3
 export const DEFAULT_SEPARATOR = '〰︎〰︎ .｡oO ( 🐳 ) 〰︎〰︎'
 export const DEFAULT_MARKDOWN = false
 
 export const NO_OUTPUT = '(no output)'
 export const UNKNOWN_ERROR = '（未知错误）'
-export const TOOL_ERROR_MARKER = '[dsh错误：工具失败]'
-export const TOOL_ERROR_MARKER_MARKDOWN = '**dsh错误：工具失败**'
+export const TOOL_ERROR_MARKER = '[工具执行失败]'
+export const TOOL_ERROR_MARKER_MARKDOWN = '**工具执行失败**'
 /** 尝试块（E）首行（output-flow §2.4）：这次模型输出没有完整结束，不代表回合已结束。 */
 export const ATTEMPT_HEADER = '[WARNING: 非完整块] assistant/attempt'
 /** 非预期工具事件提示头（output-flow §2.3）：所属 step/turn 结束后才到的调用/结果，或没有对应调用的结果。 */
@@ -90,8 +91,9 @@ export function textResultsLineWidth(prefs: FormatPrefs = {}): number {
   return positiveWidth(prefs.textResultsLineWidth, DEFAULT_TEXT_RESULTS_LINE_WIDTH);
 }
 
-function positiveWidth(value: number | undefined, fallback: number): number {
-  return value !== undefined && Number.isSafeInteger(value) && value >= MIN_WIDTH ? value : fallback;
+/** 宽度口径（全仓唯一）：安全整数且 >= MIN_WIDTH，否则回退；非数字输入同样回退。 */
+export function positiveWidth(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= MIN_WIDTH ? value : fallback;
 }
 
 /** Markdown fences/inline code need a delimiter longer than any run inside. */

@@ -54,7 +54,7 @@ test('approval deny returns a tool error and still lets the turn finish', { time
     await h.bubbles.waitFor(includes('after-deny'))
     const result = h.bubbles.find(includes('[工具结果] bash'))
     assert.ok(result)
-    assert.equal(result.includes('[dsh错误：工具失败]'), true)
+    assert.equal(result.includes('[工具执行失败]'), true)
     assert.equal(h.bubbles.countOf(includes('[审批] bash')), 1)
     assert.equal(h.bubbles.countOf(isIdleMarker), 1)
 
@@ -101,7 +101,7 @@ test('approval /esc denies the request and emits the fixed denial bubble', { tim
     await h.bubbles.waitFor(includes('after-approval-esc'))
 
     const result = h.bubbles.find(includes('[工具结果] bash'))
-    assert.equal(result.includes('[dsh错误：工具失败]'), true)
+    assert.equal(result.includes('[工具执行失败]'), true)
     assert.equal(h.bubbles.countOf(isIdleMarker), 1)
     assert.equal(h.user.count, 0)
   } finally {

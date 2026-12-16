@@ -8,7 +8,6 @@ import { dirname, join } from 'node:path'
 import type { Logger } from '../host.js'
 
 export const MRU_FILE = 'last-used.json'
-const MAX_RECENT = 10
 
 export function parseMru(raw: unknown): Map<string, number> {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return new Map()
@@ -106,8 +105,9 @@ export interface RecentSession {
 }
 
 /**
- * /sessions 与 /resume 序号共用的排序。
- * 过滤子 agent 会话；stamp = mru[id] ?? header.createdAt；stamp desc → createdAt desc → id asc；取 10。
+ * /sessions 窗口与 /resume 序号共用的**全量**排序（全局坐标基座，不截断）。
+ * 过滤子 agent 会话；stamp = mru[id] ?? header.createdAt；stamp desc → createdAt desc → id asc。
+ * 窗口裁剪（/sessions 的数量/区间参数）由 controller 在排序后应用。
  */
 export function recentSessions(
   snapshots: readonly MruSnapshot[] | unknown,
@@ -132,7 +132,6 @@ export function recentSessions(
       }
     })
     .sort((a, b) => b.stamp - a.stamp || b.createdAt - a.createdAt || a.id.localeCompare(b.id))
-    .slice(0, MAX_RECENT)
     .map(({ id, cwd, current }) => ({ id, cwd, current }))
 }
 

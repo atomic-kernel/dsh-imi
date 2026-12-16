@@ -19,8 +19,10 @@ export const NEW_RUNNING = '当前回合运行中，先 /esc 中断后再 /new�
 export const COMPACT_RUNNING = '当前回合运行中，先 /esc 中断后再 /compact。'
 export const COMPACT_GATE = '压缩进行中，先 /esc 取消压缩。'
 export const COMPACT_NO_SESSION = '请先发一条普通消息创建会话。'
+export const NO_SESSION = COMPACT_NO_SESSION
 
 export const RESUME_USAGE = '用法：/resume <序号|id>；用 /sessions 查看列表。'
+export const SESSIONS_USAGE = '用法：/sessions [<数量>|<开始> <结束>]'
 export const NO_SESSIONS = '没有可恢复的会话。'
 
 export const MODEL_RUNNING = '模型切换仅在空闲时可用。'
@@ -61,7 +63,7 @@ export const SKILLS_HEADER = '可用 skills：'
 
 export const SHOW_TOOLS_USAGE = '用法：/show-tools <正则> <行数>'
 export const SHOW_TOOLS_RESULT_USAGE = '用法：/show-tools-result <正则> <行数>'
-export const SHOW_THINKING_USAGE = '用法：/show-thinking <on|off> [行数]'
+export const SHOW_THINKING_USAGE = '用法：/show-thinking <on|off> [行数 [宽度]]'
 export const SHOW_COMPACT_SUMMARY_USAGE = '用法：/show-compact-summary <行数>'
 export const SHOW_SUBAGENT_USAGE = '用法：/show-subagent-result <on|off>'
 
@@ -84,6 +86,35 @@ export const statusNoSession = (cwd: string): string => `session: none\nnext: �
 export const statusCtx = (text: string): string => `ctx: ${text}`
 export const showToolsValue = (source: string, n: number): string => `工具调用过滤：/${source}/，命令行最多 ${n} 行。`
 export const showToolsResultValue = (source: string, n: number): string => `工具结果过滤：/${source}/，最多 ${n} 行。`
-export const showThinkingValue = (enabled: boolean, n: number): string => `思考：${enabled ? 'on' : 'off'}，最多 ${n} 行。`
+export const showThinkingValue = (enabled: boolean, n: number, width: number): string =>
+  `思考：${enabled ? 'on' : 'off'}，最多 ${n} 行，每行 ${width} 字符。`
 export const showCompactSummaryValue = (maxLines: number): string => `压缩摘要：最多 ${maxLines} 行。`
 export const showSubagentValue = (on: boolean): string => `子 agent 结论：${on ? 'on' : 'off'}`
+
+// ---------------------------------------------------------------- rewind / fork / tree（commands-and-config §3）
+
+export const REWIND_HEADER = '可回退的消息：'
+export const REWIND_EMPTY = '还没有可回退的消息。'
+export const REWIND_MORE = '更早的消息用 /tree。'
+export const REWIND_USAGE = '用法：/rewind <序号>；用 /rewind 查看列表。'
+export const REWIND_RUNNING = '当前回合运行中，先 /esc 中断后再 /rewind。'
+export const FIRST_MESSAGE = '不能回退到第一条消息之前。'
+export const rewindNotFound = (n: string): string => `没有找到该消息：${n}。`
+export const rewindOk = (id: string): string => `已回退到该消息之前。新会话 ${id}；原会话保留，可用 /resume 切回。`
+export const rewindReplyOk = (id: string): string => `已回退到该回复之后。新会话 ${id}；原会话保留，可用 /resume 切回。`
+export const rewindFailed = (reason: string): string => `回退失败：${reason}。`
+
+export const FORK_RUNNING = '回合运行中，无法分叉会话。'
+export const forkOk = (id: string): string => `已分叉（${id}）——仍在原会话中。切换：/resume ${id}`
+export const forkFailed = (reason: string): string => `分叉失败：${reason}。`
+
+export const TREE_LIST_USAGE = '用法：/tree-list | /tree-list abs <起> <止> | /tree-list <起> <止>'
+export const TREE_RUNNING = '当前回合运行中，先 /esc 中断后再 /tree。'
+export const familyTooLarge = (count: number): string => `会话家族过大（${count} 个会话），暂无法显示。`
+export const TREE_USAGE = '用法：/tree <行号>；用 /tree-list 查看树。'
+export const treeNotFound = (n: string): string => `没有找到该行：${n}。`
+
+export const treeHeader = (count: number): string => `会话树（${count} 个会话）：`
+export const TREE_NO_BODY = '（无正文）'
+export const TREE_CURRENT_MARK = '· 当前'
+export const TREE_CURSOR = '◀'

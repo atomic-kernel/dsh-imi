@@ -9,10 +9,10 @@ test('A absorbs same turn/step tool call inside the window', async () => {
   h.assistantMessage({ turn: 1, step: 1, text: 'hello' })
   h.toolCall({ turn: 1, step: 1, callId: 'c1', name: 'bash' })
   const state = h.inspect()
-  assert.equal(state.openBlocks.length, 1)
-  assert.equal(state.openBlocks[0].kind, 'assistant')
-  assert.equal(state.openBlocks[0].segments, 1)
-  assert.equal(state.openBlocks[0].hasResult, undefined)
+  assert.equal(state.window.length, 1)
+  assert.equal(state.window[0].kind, 'assistant')
+  assert.equal(state.window[0].segments, 1)
+  assert.equal(state.window[0].hasResult, undefined)
 })
 
 test('tool call outside the A window creates a B; late result becomes C', async () => {
@@ -23,7 +23,7 @@ test('tool call outside the A window creates a B; late result becomes C', async 
   h.clock.advance(500) // A timer fires -> flush
   await h.settle()
   h.toolCall({ turn: 1, step: 1, callId: 'c1', name: 'bash' })
-  assert.equal(h.inspect().openBlocks[0].kind, 'tool')
+  assert.equal(h.inspect().window[0].kind, 'tool')
   h.clock.advance(500) // B window expires with call info only
   await h.settle()
   h.toolResult({ callId: 'c1', text: 'done' })
@@ -55,7 +55,7 @@ test('B result inside window fills result and closes B', async () => {
   h.toolResult({ callId: 'c1', text: 'done' })
   await h.settle()
   assert.ok(h.sent.some(text => text.startsWith('tool:done')))
-  assert.equal(h.inspect().openBlocks.length, 0)
+  assert.equal(h.inspect().window.length, 0)
 })
 
 test('ask_user_question call/result stays silent (null sentinel)', async () => {
@@ -68,7 +68,7 @@ test('ask_user_question call/result stays silent (null sentinel)', async () => {
   h.toolResult({ callId: 'q1', text: 'answer' })
   await h.settle()
   assert.equal(h.sent.length, before)
-  assert.equal(h.inspect().openBlocks[0].segments, 0)
+  assert.equal(h.inspect().window[0].segments, 0)
   assert.equal(h.inspect().calls, 0)
 })
 

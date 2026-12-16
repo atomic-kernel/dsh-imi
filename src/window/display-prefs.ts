@@ -1,7 +1,7 @@
 // 窗口级 /show-* 显示偏好。内存状态；持久化由 session controller 写入
 // ~/.dsh-imi/window.json（本模块只负责序列化/校验字段）。
 // presentation 的 render 只消费完整 Prefs 快照；pattern 由 input 编译成无 g/y 的 RegExp。
-// 默认值：showTools /.*/、1 行；showToolsResult /.*/、3 行；showThinking on、3 行；
+// 默认值：showTools /.*/、1 行；showToolsResult /.*/、3 行；showThinking on、3 行、60 字符；
 // showCompactSummary 3 行；showSubagentResult on；宽度/分隔/markdown 来自 config。
 
 import {
@@ -11,10 +11,11 @@ import {
   DEFAULT_SEPARATOR,
   DEFAULT_TEXT_RESULTS_LINE_WIDTH,
   DEFAULT_THINKING_LINES,
+  DEFAULT_THINKING_WIDTH,
   DEFAULT_TOOL_ARG_LINES,
   DEFAULT_TOOL_RESULT_LINES,
   DEFAULT_TOOL_RESULTS_LINE_WIDTH,
-  MIN_WIDTH,
+  positiveWidth,
 } from '../output/format.js'
 import type { RenderPrefs } from '../output/render.js'
 
@@ -22,7 +23,7 @@ const DEFAULT_PATTERN = /.*/
 
 interface ShowToolsState { pattern: RegExp; maxArgLines: number }
 interface ShowToolsResultState { pattern: RegExp; maxResultLines: number }
-interface ShowThinkingState { enabled: boolean; maxLines: number }
+interface ShowThinkingState { enabled: boolean; maxLines: number; maxWidth: number }
 interface ShowCompactSummaryState { maxLines: number }
 
 interface DisplayState {
@@ -42,7 +43,7 @@ interface DisplayState {
 export interface PersistedWindowPrefs {
   showTools: { pattern: string; maxArgLines: number }
   showToolsResult: { pattern: string; maxResultLines: number }
-  showThinking: { enabled: boolean; maxLines: number }
+  showThinking: { enabled: boolean; maxLines: number; maxWidth: number }
   showCompactSummary: { maxLines: number }
   showSubagentResult: boolean
 }
@@ -61,13 +62,9 @@ export interface DisplayPrefs {
   applyPersisted(raw: unknown): void
   setShowTools(pattern: RegExp, maxArgLines: number): void
   setShowToolsResult(pattern: RegExp, maxResultLines: number): void
-  setShowThinking(enabled: boolean, maxLines: number): void
+  setShowThinking(enabled: boolean, maxLines: number, maxWidth: number): void
   setShowCompactSummary(maxLines: number): void
   setShowSubagentResult(on: unknown): void
-}
-
-function width(value: number | undefined, fallback: number): number {
-  return value !== undefined && Number.isSafeInteger(value) && value >= MIN_WIDTH ? value : fallback
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -101,6 +98,7 @@ function snapshotOf(prefs: DisplayState): RenderPrefs {
     showThinking: Object.freeze({
       enabled: prefs.showThinking.enabled,
       maxLines: prefs.showThinking.maxLines,
+      maxWidth: prefs.showThinking.maxWidth,
     }),
     showCompactSummary: Object.freeze({ maxLines: prefs.showCompactSummary.maxLines }),
     showSubagentResult: prefs.showSubagentResult,
@@ -126,6 +124,7 @@ function persistedOf(prefs: DisplayState): PersistedWindowPrefs {
     showThinking: {
       enabled: prefs.showThinking.enabled,
       maxLines: prefs.showThinking.maxLines,
+      maxWidth: prefs.showThinking.maxWidth,
     },
     showCompactSummary: { maxLines: prefs.showCompactSummary.maxLines },
     showSubagentResult: prefs.showSubagentResult,
@@ -159,6 +158,7 @@ function applyWindowPrefs(prefs: DisplayState, raw: unknown): void {
     if (isLineLimit(raw.showThinking.maxLines)) {
       prefs.showThinking.maxLines = raw.showThinking.maxLines
     }
+    prefs.showThinking.maxWidth = positiveWidth(raw.showThinking.maxWidth, DEFAULT_THINKING_WIDTH)
   }
 
   if (isRecord(raw.showCompactSummary) && isLineLimit(raw.showCompactSummary.maxLines)) {
@@ -174,12 +174,12 @@ export function createDisplayPrefs(config: DisplayPrefsConfig = {}): DisplayPref
   const prefs: DisplayState = {
     showTools: { pattern: DEFAULT_PATTERN, maxArgLines: DEFAULT_TOOL_ARG_LINES },
     showToolsResult: { pattern: DEFAULT_PATTERN, maxResultLines: DEFAULT_TOOL_RESULT_LINES },
-    showThinking: { enabled: true, maxLines: DEFAULT_THINKING_LINES },
+    showThinking: { enabled: true, maxLines: DEFAULT_THINKING_LINES, maxWidth: DEFAULT_THINKING_WIDTH },
     showCompactSummary: { maxLines: DEFAULT_COMPACT_SUMMARY_LINES },
     showSubagentResult: true,
-    argsLineWidth: width(config.argsLineWidth, DEFAULT_ARGS_LINE_WIDTH),
-    toolResultsLineWidth: width(config.toolResultsLineWidth, DEFAULT_TOOL_RESULTS_LINE_WIDTH),
-    textResultsLineWidth: width(config.textResultsLineWidth, DEFAULT_TEXT_RESULTS_LINE_WIDTH),
+    argsLineWidth: positiveWidth(config.argsLineWidth, DEFAULT_ARGS_LINE_WIDTH),
+    toolResultsLineWidth: positiveWidth(config.toolResultsLineWidth, DEFAULT_TOOL_RESULTS_LINE_WIDTH),
+    textResultsLineWidth: positiveWidth(config.textResultsLineWidth, DEFAULT_TEXT_RESULTS_LINE_WIDTH),
     separator: typeof config.separator === 'string' ? config.separator : DEFAULT_SEPARATOR,
     markdown: config.markdown === true ? true : DEFAULT_MARKDOWN,
   }
@@ -194,8 +194,8 @@ export function createDisplayPrefs(config: DisplayPrefsConfig = {}): DisplayPref
     setShowToolsResult(pattern: RegExp, maxResultLines: number) {
       prefs.showToolsResult = { pattern, maxResultLines }
     },
-    setShowThinking(enabled: boolean, maxLines: number) {
-      prefs.showThinking = { enabled: Boolean(enabled), maxLines }
+    setShowThinking(enabled: boolean, maxLines: number, maxWidth: number) {
+      prefs.showThinking = { enabled: Boolean(enabled), maxLines, maxWidth: positiveWidth(maxWidth, DEFAULT_THINKING_WIDTH) }
     },
     setShowCompactSummary(maxLines: number) {
       prefs.showCompactSummary = { maxLines }

@@ -1,8 +1,8 @@
 # DSH 异步消息：job、subagent 与 inbox
 
 > 适用范围：本机 `@deepseek-ai/dsh@0.2.2-rc.5`，标准 `dsh-base` / `dsh-agent-loop` / `dsh-jobs` / `dsh-tool-jobs`。
-> **版本适用**：以下内容对 DSH 0.3.0-rc.1 也适用（2026-12-13 复核，行为结论全部成立）。文中行号对应 0.2.2-rc.5；
-> 新版里文件搬家或行号漂移较大的引用只列在文末 [§8 版本差异](#8-版本差异030-rc1)，未列出的原样成立。
+> **版本适用**：以下内容对 DSH 0.3.0-rc.2 也适用（2026-12-15 复核，行为结论全部成立）。文中行号对应 0.2.2-rc.5；
+> 新版里文件搬家或行号漂移较大的引用只列在文末 [§8 版本差异](#8-版本差异030-rc2)，未列出的原样成立。
 > 本文只记录 DSH 行为事实；dsh-imi 的取舍写在 `docs/design/output-flow.md` 和 `docs/requirements/status-flow.md`。
 > 核心 turn/step/tool 文法见 [事件序列](dsh-agent-event-sequence.md)；本文只讨论核心文法之外的异步 job/subagent/inbox 投递，以及这些投递在 step 内落成 `user/message` 的位置。
 
@@ -236,25 +236,25 @@ seq 221  assistant/message
 
 ---
 
-## 8. 版本差异（0.3.0-rc.1）
+## 8. 版本差异（0.3.0-rc.2）
 
 > 只列文件搬家或行号漂移较大的条目；第 1-6 节的结论全部成立，`tool-jobs` 的 wakeup/inject 决策、
 > `maxConsecutiveWakes` 预算、README 的“已知限制”（driver 退休窗口竞态，`README.zh.md:171-178`）与
 > “通知投递通道”（`:95-99`）均原样保留。
 
-| 原引用 | 0.3.0-rc.1 | 变化 |
+| 原引用 | 0.3.0-rc.2 | 变化 |
 |---|---|---|
-| `dsh-subagent/lib/index.js:2185-2220`（`notifySettlement`） | `dsh-subagent/src/manager.ts:1324-1338` | `lib/index.js` 仍是打包产物，但源码已按模块拆分，引用改指 `src/manager.ts`。四种分支不变：`!activation.accepted \|\| delivery === 'caller'` 不投递；parent 在 closing → `parent.inject`（`:1335`）；否则 `sendWaking(parent, message, parent.status === 'idle' ? 'queue' : 'steer')`（`:1338`） |
-| `dsh-subagent/lib/index.js:1795-1822`（`sendWaking` / `deliver`） | `dsh-subagent/src/manager.ts:849-860` | 同上；`delivery === 'steer' ? parent.steer : parent.followup` + `wake` |
-| `dsh-agent-loop/README.zh.md:71`（inbox splice 规范） | `:48` | 段落不变（`outcome: 'canceled'` / `claimed` / `inserted` 三种通知）；`:117` 新增一段描述 0.3.0-rc.1 的 `returnClaims`（step 出错时已领取消息退回 `next-turn`），与 [压缩与 inbox 通知](dsh-compaction-events.md) §3 的复核一致 |
+| `dsh-subagent/lib/index.js:2185-2220`（`notifySettlement`） | `dsh-subagent/src/manager.ts:1323-1338` | `lib/index.js` 仍是打包产物，但源码已按模块拆分，引用改指 `src/manager.ts`。四种分支不变：`!activation.accepted \|\| delivery === 'caller'` 不投递；parent 在 closing → `parent.inject`（`:1335`）；否则 `sendWaking(parent, message, parent.status === 'idle' ? 'queue' : 'steer')`（`:1338`） |
+| `dsh-subagent/lib/index.js:1795-1822`（`sendWaking` / `deliver`） | `dsh-subagent/src/manager.ts:849-861` | 同上；`delivery === 'steer' ? parent.steer : parent.followup` + `wake` |
+| `dsh-agent-loop/README.zh.md:71`（inbox splice 规范） | `:48` | 段落不变（`outcome: 'canceled'` / `claimed` / `inserted` 三种通知）；`:117` 新增一段描述 `returnClaims`（step 出错时已领取消息退回 `next-turn`），与 [压缩与 inbox 通知](dsh-compaction-events.md) §3 的复核一致 |
 | `dsh-agent-loop/src/inbox.ts:108-111`（`claim()` 发 `claimed`） | `:201-207` | 逻辑不变：`mutate('next-step', …)`，`target === 'next-turn'` 时再 `mutate('next-turn', 0, 1, …)`，末尾同步 `for` 发 `agent/inbox/claimed` |
 | `dsh-agent-loop/src/agent.ts:469-483`（异步 `user/message` append） | `:449-458` | 仍在 `step/start`（`:348`）之后、模型请求之前逐条 `session.append('user/message', …, { surfaceOp: 'append' })` |
 | `dsh-agent-loop/src/agent.ts:400-407`（next-step 阻止 turn 结束） | `:415` | `if (!this.inbox.hasPending) return false` |
-| `dsh-agent-loop/src/agent.ts:293`（`preStep` 里 claim） | `:290` | 紧接着 `ToolStep.capture(…)`（`:295`，v0.2.3-alpha.2）再走 `agent/pre-step` waterfall |
-| `dsh-agent-loop/src/agent.ts:171-190`（`steer`/`followup` target） | `:177-181` | 不变 |
+| `dsh-agent-loop/src/agent.ts:293`（`preStep` 里 claim） | `:290` | 紧接着 `ToolStep.capture(…)`（`:295`）再走 `agent/pre-step` waterfall |
+| `dsh-agent-loop/src/agent.ts:171-190`（`steer`/`followup` target） | `:177-187` | 不变（含 `inject` `:185-187`） |
 | `dsh-llm/src/message.ts:103-115`（`MessageSourceMap`） | `:130-161` | "Merge-extensible sum type" 注释原句不变；成员无新增 |
-| `dsh-tool-jobs/lib/index.js:328-338`（user message 文案） | `lib/index.js:155-162`（源码 `src/index.ts:137-162`） | 文案不变：`background job <id> (<kind>: <label>) finished [status: …]` |
-| `dsh-tool-jobs/src/index.ts:398-410` / `:269-274` / `:370-429` | `:400-412` / `:270` / `:373-428` | 行号漂移；决策树不变（`delivery === 'wakeup' && owner.status === 'idle'` 且预算内才 `followup`，否则 `inject`） |
+| `dsh-tool-jobs/lib/index.js:328-338`（user message 文案） | `lib/index.js:186-196`（源码 `src/index.ts:137-183`，文案 `:154-159`） | 文案不变：`background job <id> (<kind>: <label>) finished [status: …]` |
+| `dsh-tool-jobs/src/index.ts:398-410` / `:269-274` / `:370-429` | `:400-412` / `:270-276` / `:372-431` | 行号漂移；决策树不变（`delivery === 'wakeup' && owner.status === 'idle'` 且预算内才 `followup`，否则 `inject`） |
 
 其余仅行号漂移：`dsh-jobs/src/types.ts:54-64` → `:56-64`；`dsh-jobs-local/src/index.ts:469` → `:474`；
 `dsh-session/src/known-event-types.ts:24` → `:25`；`dsh-subagent/src/continuation-messages.ts:29-39` → `:30-38`；

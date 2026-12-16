@@ -65,7 +65,7 @@ export function helpText() {
     '/help — 显示帮助',
     '/new [路径] — 准备新会话',
     '/resume <序号|id> — 恢复会话',
-    '/sessions — 列出最近会话',
+    '/sessions [<数量>|<开始> <结束>] — 列出最近会话',
     '/status — 显示窗口和会话状态',
     '/model [provider/model] — 查看/切换模型',
     '/models — 列出可用模型',
@@ -76,10 +76,14 @@ export function helpText() {
     '/skills — 列出可用 skills',
     '/goal ... — 透传宿主 goal 命令',
     '/compact — 压缩上下文',
+    '/rewind [序号] — 回退到某条消息之前',
+    '/fork — 分叉当前会话为副本',
+    '/tree-list [from] [to] — 查看会话家族树',
+    '/tree <行号> — 回退到树上的某一行',
     '/output-interval <秒> — 设置输出聚合间隔',
     '/show-tools <正则> <行数> — 工具调用过滤/命令行行数',
     '/show-tools-result <正则> <行数> — 工具结果过滤/行数',
-    '/show-thinking [on/off] [行数] — 思考显示/行数',
+    '/show-thinking [on/off] [行数] [宽度] — 思考显示/行数/宽度',
     '/show-compact-summary <行数> — 压缩摘要行数',
     '/show-subagent-result [on/off] — 子 agent 结论显示',
   ].join('\n')
@@ -90,6 +94,7 @@ export const COMPACT_GATE_TEXT = '压缩进行中，先 /esc 取消压缩。'
 export const COMPACT_RUNNING_TEXT = '当前回合运行中，先 /esc 中断后再 /compact。'
 export const COMPACT_NO_SESSION_TEXT = '请先发一条普通消息创建会话。'
 export const RESUME_USAGE_TEXT = '用法：/resume <序号|id>；用 /sessions 查看列表。'
+export const SESSIONS_USAGE_TEXT = '用法：/sessions [<数量>|<开始> <结束>]'
 export const NO_SESSIONS_TEXT = '没有可恢复的会话。'
 export const MODEL_RUNNING_TEXT = '模型切换仅在空闲时可用。'
 export const MODEL_USAGE_TEXT = '用法：/model <provider>/<model>'
@@ -98,4 +103,25 @@ export const NO_SKILLS_TEXT = '没有可用的 skills。'
 export const SKILLS_HEADER = '可用 skills：'
 export const SHOW_TOOLS_USAGE = '用法：/show-tools <正则> <行数>'
 export const SHOW_TOOLS_RESULT_USAGE = '用法：/show-tools-result <正则> <行数>'
-export const SHOW_THINKING_USAGE = '用法：/show-thinking <on|off> [行数]'
+export const SHOW_THINKING_USAGE = '用法：/show-thinking <on|off> [行数 [宽度]]'
+
+// rewind / fork / tree（commands-and-config §3，byte-exact）
+export const NO_SESSION_TEXT = '请先发一条普通消息创建会话。'
+export const REWIND_HEADER_TEXT = '可回退的消息：'
+export const REWIND_EMPTY_TEXT = '还没有可回退的消息。'
+export const REWIND_MORE_TEXT = '更早的消息用 /tree。'
+export const REWIND_USAGE_TEXT = '用法：/rewind <序号>；用 /rewind 查看列表。'
+export const REWIND_RUNNING_TEXT = '当前回合运行中，先 /esc 中断后再 /rewind。'
+export const FIRST_MESSAGE_TEXT = '不能回退到第一条消息之前。'
+export const rewindNotFoundText = (n) => `没有找到该消息：${n}。`
+export const rewindOkText = (id) => `已回退到该消息之前。新会话 ${id}；原会话保留，可用 /resume 切回。`
+export const rewindReplyOkText = (id) => `已回退到该回复之后。新会话 ${id}；原会话保留，可用 /resume 切回。`
+export const rewindFailedText = (reason) => `回退失败：${reason}。`
+export const FORK_RUNNING_TEXT = '回合运行中，无法分叉会话。'
+export const forkOkText = (id) => `已分叉（${id}）——仍在原会话中。切换：/resume ${id}`
+export const forkFailedText = (reason) => `分叉失败：${reason}。`
+export const TREE_LIST_USAGE_TEXT = '用法：/tree-list | /tree-list abs <起> <止> | /tree-list <起> <止>'
+export const TREE_RUNNING_TEXT = '当前回合运行中，先 /esc 中断后再 /tree。'
+export const familyTooLargeText = (count) => `会话家族过大（${count} 个会话），暂无法显示。`
+export const TREE_USAGE_TEXT = '用法：/tree <行号>；用 /tree-list 查看树。'
+export const treeNotFoundText = (n) => `没有找到该行：${n}。`

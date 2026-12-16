@@ -1,5 +1,15 @@
 # 输出语义参考（承接旧版《输出状态机、FIFO 与发送链》）
 
+> **〔2026-12-15 起部分被取代〕**：OutputFifo 结构化改造（A/B 入 FIFO 不封口、flush 统一定稿）
+> 的最终设计见 [fifo-restructure.md](fifo-restructure.md)（三方汇总定稿，需求见
+> [output-flow](../requirements/output-flow.md) 当前版）。以下小节**已被取代**，读时以新文档为准：
+> §8.1（统一 finalize 出口——sealed 项保留、A/B 改 flush 渲染）、§8.3（A 关闭条件/`delay=0` 同步关闭/
+> 空 A 判定时点）、§8.4（吸收的 deadline 门控与 `emitClose`）、§8.5（owner 判定/B 回填即关/step-end 处理）、
+> §8.7（隐藏 N 不入 FIFO 的机制描述）、§8.9（空块丢弃时机）、§9（flushFifo 拼接文本、生效 0 的关闭措辞）、
+> §10.1–10.4 的 close 措辞与 hadB 判定域、§15 不变量 #1/#2/#7/#8/#12/#14（由 fifo-restructure §5 的
+> 13 条取代）。§5（指标）、§6 目标与零间隔原理（§7.1 原因集合仍有效）、§11–§13（切换/reset/close 细则）、
+> §14.1（N 来源）、§18（备选决策记录）仍然有效。
+>
 > 本文是**机制承接文档**：旧版设计（git `e6838fe^` 的 docs/design/output-flow.md，
 > 1417 行）中状态机语义核心的逐节归档，外加逐节迁移标注（实现载体 + 测试锚点）。
 > 架构基线（事件队列/loop/send actor）见 [design/output-flow.md](../design/output-flow.md)；

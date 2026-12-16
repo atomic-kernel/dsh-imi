@@ -60,7 +60,7 @@ test('makeAssistant keeps reasoning/text blocks and given thinkingMs', () => {
   assert.equal(block.thinkingMs, 1234)
   assert.deepEqual(block.metrics, { ttft: 5, tps: 6 })
   assert.deepEqual(block.segments, [])
-  assert.equal(block.closed, false)
+  assert.equal(block.done, false)
 })
 
 test('makeToolResult keeps error name/code/reason and meta', () => {

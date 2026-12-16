@@ -146,9 +146,9 @@ test('B12 write strips the host envelope', () => {
   assert.equal(render(block, prefs()), '[write] /w.txt\nUpdated file');
 });
 
-test('B13 empty write result uses the no-output placeholder', () => {
+test('B13 empty write result has no confirmation', () => {
   const block = tool('write', '{"file_path":"/w.txt"}', { text: '', isError: false });
-  assert.equal(render(block, prefs()), '[write] /w.txt\n(no output)');
+  assert.equal(render(block, prefs()), '[write] /w.txt');
 });
 
 test('B14 edit result is plain text', () => {
@@ -162,17 +162,18 @@ test('B14 edit result is plain text', () => {
   );
 });
 
-test('B14b edit also strips a synthetic host envelope', () => {
+test('B14b edit does not parse a synthetic host envelope', () => {
   const block = tool('edit', '{"file_path":"/e.txt"}', {
     text: EDIT_ENVELOPE,
     isError: false,
   });
-  assert.equal(render(block, prefs()), '[edit] /e.txt\nchanged');
+  // edit 的结果不是信封（edit.md §1）：文件名取参数，整段宿主正文作为成功句。
+  assert.equal(render(block, prefs()), `[edit] /e.txt\n${EDIT_ENVELOPE}`);
 });
 
-test('B15 empty edit result uses the no-output placeholder', () => {
+test('B15 empty edit result has no success sentence', () => {
   const block = tool('edit', '{"file_path":"/e.txt"}', { text: '', isError: false });
-  assert.equal(render(block, prefs()), '[edit] /e.txt\n(no output)');
+  assert.equal(render(block, prefs()), '[edit] /e.txt');
 });
 
 test('B16 file path is truncated by argsLineWidth', () => {
@@ -228,7 +229,7 @@ test('B20 generic error uses the normal header plus the error marker', () => {
   });
   assert.equal(
     render(block, prefs()),
-    '[foo] ({"x":1})\n[dsh错误：工具失败]\nToolError: EACCES — denied',
+    '[foo] ({"x":1})\n[工具执行失败]\nToolError: EACCES — denied',
   );
 });
 
@@ -238,17 +239,17 @@ test('B20b error reason is optional', () => {
     isError: true,
     error: { name: 'ToolError', code: 'EACCES' },
   });
-  assert.equal(render(block, prefs()), '[foo] ({"x":1})\n[dsh错误：工具失败]\nToolError: EACCES');
+  assert.equal(render(block, prefs()), '[foo] ({"x":1})\n[工具执行失败]\nToolError: EACCES');
 });
 
 test('B21 missing error fields fall back to result text', () => {
   const block = tool('foo', '{"x":1}', { text: 'boom', isError: true, error: { name: 'X' } });
-  assert.equal(render(block, prefs()), '[foo] ({"x":1})\n[dsh错误：工具失败]\nboom');
+  assert.equal(render(block, prefs()), '[foo] ({"x":1})\n[工具执行失败]\nboom');
 });
 
 test('B22 empty error result uses the unknown-error placeholder', () => {
   const block = tool('foo', '{"x":1}', { text: '', isError: true });
-  assert.equal(render(block, prefs()), '[foo] ({"x":1})\n[dsh错误：工具失败]\n（未知错误）');
+  assert.equal(render(block, prefs()), '[foo] ({"x":1})\n[工具执行失败]\n（未知错误）');
 });
 
 test('B23 generic success with empty output shows only the header', () => {
@@ -407,17 +408,17 @@ test('B37 bash errors do not split stderr or strip status lines', () => {
   };
   assert.equal(
     render(tool('bash', '{"command":"c"}', result), prefs()),
-    '[bash] (c)\n[dsh错误：工具失败]\nout\n[stderr]\nerr\n[exit code: 1]',
+    '[bash] (c)\n[工具执行失败]\nout\n[stderr]\nerr\n[exit code: 1]',
   );
 });
 
-test('B38 read/write/edit diff lines use -/+ and oldText null only adds +', () => {
+test('B38 write/edit diff lines use -/+ before the confirmation; oldText null only adds +', () => {
   const write = tool('write', '{"file_path":"/w"}', {
     text: WRITE_ENVELOPE,
     isError: false,
     meta: { path: '/w', diffs: [{ path: '/w', oldText: 'old', newText: 'new' }] },
   });
-  assert.equal(render(write, prefs()), '[write] /w\nUpdated file\n- old\n+ new');
+  assert.equal(render(write, prefs()), '[write] /w\n-old\n+new\nUpdated file');
 
   const edit = tool('edit', '{"file_path":"/e"}', {
     text: 'The file /e has been updated successfully.',
@@ -426,7 +427,7 @@ test('B38 read/write/edit diff lines use -/+ and oldText null only adds +', () =
   });
   assert.equal(
     render(edit, prefs()),
-    '[edit] /e\nThe file /e has been updated successfully.\n+ a\n+ b',
+    '[edit] /e\n+a\n+b\nThe file /e has been updated successfully.',
   );
 });
 
@@ -439,7 +440,7 @@ test('B39 write create with empty diffs shows the host text only', () => {
   assert.equal(render(block, prefs()), '[write] /w\nCreated file');
 });
 
-test('B40 diff budget limits diff lines only', () => {
+test('B40 diff budget limits diff lines only; the success sentence stays', () => {
   const block = tool('edit', '{"file_path":"/e"}', {
     text: 'updated',
     isError: false,
@@ -447,7 +448,7 @@ test('B40 diff budget limits diff lines only', () => {
   });
   assert.equal(
     render(block, prefs({ showToolsResult: { maxResultLines: 2 } })),
-    '[edit] /e\nupdated\n- a\n- b\n...',
+    '[edit] /e\n-a\n-b\n...\nupdated',
   );
 });
 
@@ -474,7 +475,7 @@ test('B42 multiple diffs are concatenated in order', () => {
       ],
     },
   });
-  assert.equal(render(block, prefs()), '[edit] /e\nupdated\n- a\n+ b\n+ c');
+  assert.equal(render(block, prefs()), '[edit] /e\n-a\n+b\n+c\nupdated');
 });
 
 test('B43 markdown call/result/rules', () => {
@@ -536,13 +537,13 @@ test('B46 markdown read/write/edit/error fences', () => {
   });
   assert.equal(
     render(write, p),
-    '**write**(`/w`)\n\nUpdated file\n\n````diff\n- old\n+ new\n````',
+    '**write**(`/w`)\n\n````diff\n-old\n+new\n````\n\n`Updated file`',
   );
 
   const error = tool('foo', '{"x":1}', { text: 'boom', isError: true });
   assert.equal(
     render(error, p),
-    '**foo**(`{"x":1}`)\n\n**dsh错误：工具失败**\n\n````text\nboom\n````',
+    '**foo**(`{"x":1}`)\n\n**工具执行失败**\n\n````text\nboom\n````',
   );
 });
 
@@ -561,7 +562,7 @@ test('B48 markdown diff budget keeps the ellipsis inside the diff fence', () => 
   });
   assert.equal(
     render(block, prefs({ markdown: true, showToolsResult: { maxResultLines: 2 } })),
-    '**edit**(`/e`)\n\nupdated\n\n````diff\n- a\n- b\n...\n````',
+    '**edit**(`/e`)\n\n````diff\n-a\n-b\n...\n````\n\n`updated`',
   );
 });
 
@@ -580,7 +581,7 @@ test('B50 error zero result lines keeps the header and marker only', () => {
   });
   assert.equal(
     render(block, prefs({ showToolsResult: { maxResultLines: 0 } })),
-    '[foo] ({"x":1})\n[dsh错误：工具失败]',
+    '[foo] ({"x":1})\n[工具执行失败]',
   );
 });
 
@@ -615,7 +616,7 @@ test('B53 diff empty lines are skipped, including whitespace-only texts', () => 
       ],
     },
   });
-  assert.equal(render(block, prefs()), '[edit] /e\nupdated\n- a\n- b\n+ c\n+ d');
+  assert.equal(render(block, prefs()), '[edit] /e\n-a\n-b\n+c\n+d\nupdated');
 });
 
 test('B54 error detection also accepts result.error without isError', () => {
@@ -626,7 +627,7 @@ test('B54 error detection also accepts result.error without isError', () => {
   });
   assert.equal(
     render(block, prefs()),
-    '[foo] ({"x":1})\n[dsh错误：工具失败]\nToolError: EACCES — denied',
+    '[foo] ({"x":1})\n[工具执行失败]\nToolError: EACCES — denied',
   );
 });
 
@@ -911,6 +912,353 @@ test('B71 markdown status lines use inline code one per line', () => {
   );
 });
 
+// todo_write / apply_patch（docs/requirements/tools/todo_write.md、apply_patch.md）：
+// 清单 / patch 行是输入内容，受 /show-tools-result 的正则与行数控制、每行截断 toolResultsLineWidth；
+// 调用头受 /show-tools 控制（路径截断 argsLineWidth）。并入成功后的形状见 render-tools-content-a。
+// 本文件基础偏好的 maxResultLines 是 20，钉住行数的断言都显式给出。
+
+const TODOS = JSON.stringify({
+  todos: [
+    { content: '写测试', status: 'completed' },
+    { content: '实现功能', status: 'in_progress' },
+    { content: '更新文档', status: 'pending' },
+  ],
+});
+const TODOS_ALL = '[todo_write] 3 项\n✓ 写测试\n● 实现功能\n○ 更新文档';
+
+const PATCH = [
+  '*** Begin Patch',
+  '*** Update File: src/a.ts',
+  '*** Move to: src/b.ts',
+  '@@ class A {',
+  ' context',
+  '-old',
+  '+new',
+  '*** Add File: src/c.ts',
+  '+created',
+  '*** End Patch',
+  '',
+].join('\n');
+const patchArgs = (input) => JSON.stringify({ input });
+const PATCH_HEADER = '[apply_patch] src/a.ts, src/c.ts';
+const PATCH_ALL = `${PATCH_HEADER}\nM src/a.ts\n context\n-old\n+new\nA src/c.ts\n+created`;
+
+test('T1 todo_write header counts the raw todos and the list is line-limited by /show-tools-result', () => {
+  assert.equal(
+    render(tool('todo_write', TODOS, undefined), prefs({ showToolsResult: { maxResultLines: 1 } })),
+    '[todo_write] 3 项\n✓ 写测试\n...',
+  );
+  assert.equal(
+    render(tool('todo_write', TODOS, undefined), prefs({ showToolsResult: { maxResultLines: 2 } })),
+    '[todo_write] 3 项\n✓ 写测试\n● 实现功能\n...',
+  );
+  assert.equal(render(tool('todo_write', TODOS, undefined), prefs({ showToolsResult: { maxResultLines: -1 } })), TODOS_ALL);
+  assert.equal(render(tool('todo_write', TODOS, undefined), prefs({ showToolsResult: { maxResultLines: 0 } })), '[todo_write] 3 项');
+  // 命令默认值 3 行：4 项时保留 3 行并追加 `...`。
+  const four = JSON.stringify({ todos: ['a', 'b', 'c', 'd'].map(content => ({ content, status: 'pending' })) });
+  assert.equal(
+    render(tool('todo_write', four, undefined), prefs({ showToolsResult: { maxResultLines: 3 } })),
+    '[todo_write] 4 项\n○ a\n○ b\n○ c\n...',
+  );
+  // /show-tools 的行数不再影响清单。
+  assert.equal(
+    render(tool('todo_write', TODOS, undefined), prefs({ showTools: { maxArgLines: 0 }, showToolsResult: { maxResultLines: -1 } })),
+    TODOS_ALL,
+  );
+});
+
+test('T2 todo_write skips invalid items but still counts them in the header', () => {
+  const mixed = JSON.stringify({
+    todos: [
+      { content: 'a', status: 'pending' },
+      { content: 1, status: 'pending' },
+      { content: 'b', status: 'unknown' },
+      { content: 'c' },
+      { status: 'completed' },
+      'junk',
+      null,
+    ],
+  });
+  assert.equal(
+    render(tool('todo_write', mixed, undefined), prefs({ showToolsResult: { maxResultLines: -1 } })),
+    '[todo_write] 7 项\n○ a',
+  );
+});
+
+test('T3 todo_write with no renderable item shows only its header', () => {
+  assert.equal(render(tool('todo_write', '{"todos":[]}', undefined), prefs()), '[todo_write] 0 项');
+  assert.equal(render(tool('todo_write', '{"todos":[{"content":"a","status":"x"}]}', undefined), prefs()), '[todo_write] 1 项');
+  assert.equal(render(tool('todo_write', '{"todos":[]}', undefined), prefs({ markdown: true })), '**todo_write**(0 项)');
+});
+
+test('T4 todo_write lines are truncated by toolResultsLineWidth, not argsLineWidth', () => {
+  const long = JSON.stringify({ todos: [{ content: 'x'.repeat(11), status: 'pending' }] });
+  assert.equal(
+    render(tool('todo_write', long, undefined), prefs({ toolResultsLineWidth: 10 })),
+    `[todo_write] 1 项\n○ ${'x'.repeat(8)}...`,
+  );
+  assert.equal(
+    render(tool('todo_write', long, undefined), prefs({ argsLineWidth: 10 })),
+    `[todo_write] 1 项\n○ ${'x'.repeat(11)}`,
+  );
+});
+
+test('T5 todo_write without a todos array falls back to the generic args', () => {
+  assert.equal(render(tool('todo_write', '{"todos":"x"}', undefined), prefs()), '[todo_write] ({"todos":"x"})');
+  assert.equal(render(tool('todo_write', '{oops', undefined), prefs()), '[todo_write] ({oops)');
+  assert.equal(render(tool('todo_write', '', undefined), prefs()), '[todo_write] ()');
+  assert.equal(
+    render(tool('todo_write', '{"todos":"x"}', undefined), prefs({ markdown: true })),
+    '**todo_write**(`{"todos":"x"}`)',
+  );
+});
+
+test('T6 todo_write markdown puts the list in a text fence', () => {
+  assert.equal(
+    render(tool('todo_write', TODOS, undefined), prefs({ markdown: true, showToolsResult: { maxResultLines: 1 } })),
+    '**todo_write**(3 项)\n\n````text\n✓ 写测试\n...\n````',
+  );
+  assert.equal(
+    render(tool('todo_write', TODOS, undefined), prefs({ markdown: true, showToolsResult: { maxResultLines: -1 } })),
+    '**todo_write**(3 项)\n\n````text\n✓ 写测试\n● 实现功能\n○ 更新文档\n````',
+  );
+  assert.equal(
+    render(tool('todo_write', TODOS, undefined), prefs({ markdown: true, showToolsResult: { maxResultLines: 0 } })),
+    '**todo_write**(3 项)',
+  );
+});
+
+test('T7 todo_write merged success puts the confirmation in the header; visibility follows /show-tools*', () => {
+  const result = { text: 'Updated todo list: 1 pending, 1 in_progress, 1 completed.', isError: false };
+  const merged = '[todo_write] Updated todo list: 1 pending, 1 in_progress, 1 completed.';
+  // 并入成功：确认句进入调用头，不单独显示；清单受 /show-tools-result 的行数控制，调用头不受正则控制。
+  assert.equal(
+    render(tool('todo_write', TODOS, result), prefs({ showToolsResult: { maxResultLines: 0 } })),
+    merged,
+  );
+  assert.equal(render(tool('todo_write', TODOS, result), prefs()), `${merged}\n✓ 写测试\n● 实现功能\n○ 更新文档`);
+  assert.equal(render(tool('todo_write', TODOS, result), prefs({ showTools: { pattern: /^bash$/ } })), '');
+  assert.equal(
+    render(tool('todo_write', TODOS, result), prefs({ showToolsResult: { pattern: /^bash$/ } })),
+    merged,
+  );
+  const error = { text: 'ignored', isError: true, error: { name: 'ToolError', code: 'EFAIL', reason: 'denied' } };
+  // 并入失败：调用头是「N 项」、不显示清单；错误文本 = `name: code — reason` + 宿主正文各行（tools-and-rendering 失败规则）。
+  assert.equal(
+    render(tool('todo_write', TODOS, error), prefs()),
+    '[todo_write] 3 项\n[工具执行失败]\nToolError: EFAIL — denied\nignored',
+  );
+});
+
+test('T8 todo_write callId label and unexpected-call notice keep the list', () => {
+  const block = { kind: 'tool', callId: 'c-7', name: 'todo_write', argsRaw: TODOS };
+  assert.equal(render(block, prefs()), `[todo_write(callId: c-7)] ${TODOS_ALL.slice('[todo_write] '.length)}`);
+  assert.equal(
+    render(block, prefs({ markdown: true })),
+    '**todo_write(callId: c-7)**(3 项)\n\n````text\n✓ 写测试\n● 实现功能\n○ 更新文档\n````',
+  );
+  const unexpected = { kind: 'unexpected', variant: 'call', callId: 'c-7', name: 'todo_write', argsRaw: TODOS };
+  assert.equal(
+    render(unexpected, prefs()),
+    `[WARNING：非预期工具调用] todo_write(callId: c-7) ${TODOS_ALL.slice('[todo_write] '.length)}`,
+  );
+  // 非预期调用的正文不受 /show-tools-result 正则影响（行数仍取它）：正则不匹配时正文照常显示。
+  assert.equal(
+    render(unexpected, prefs({ showToolsResult: { pattern: /^bash$/ } })),
+    `[WARNING：非预期工具调用] todo_write(callId: c-7) ${TODOS_ALL.slice('[todo_write] '.length)}`,
+  );
+  // 诊断文本 plain 与 markdown 同形。
+  assert.equal(
+    render(unexpected, prefs({ showToolsResult: { maxResultLines: -1 }, markdown: true })),
+    `[WARNING：非预期工具调用] todo_write(callId: c-7) ${TODOS_ALL.slice('[todo_write] '.length)}`,
+  );
+});
+
+test('P1 apply_patch header lists the targets; each file is a file line plus its diff lines, line-limited by /show-tools-result', () => {
+  assert.equal(
+    render(tool('apply_patch', patchArgs(PATCH), undefined), prefs({ showToolsResult: { maxResultLines: 1 } })),
+    `${PATCH_HEADER}\nM src/a.ts\n...`,
+  );
+  assert.equal(render(tool('apply_patch', patchArgs(PATCH), undefined), prefs({ showToolsResult: { maxResultLines: -1 } })), PATCH_ALL);
+  assert.equal(
+    render(tool('apply_patch', patchArgs(PATCH), undefined), prefs({ showToolsResult: { maxResultLines: 0 } })),
+    PATCH_HEADER,
+  );
+});
+
+test('P2 apply_patch with more than three targets shows the file count', () => {
+  const input = [
+    '*** Begin Patch',
+    '*** Add File: a.ts',
+    '*** Delete File: b.ts',
+    '*** Update File: c.ts',
+    '*** Update File: d.ts',
+    '@@',
+    '+x',
+    '*** End Patch',
+  ].join('\n');
+  assert.equal(render(tool('apply_patch', patchArgs(input), undefined), prefs()), '[apply_patch] 4 个文件\nA a.ts\nD b.ts\nM c.ts\nM d.ts\n+x');
+  assert.equal(
+    render(tool('apply_patch', patchArgs(input), undefined), prefs({ markdown: true })),
+    '**apply_patch**(4 个文件)\n\n`A a.ts`\n\n`D b.ts`\n\n`M c.ts`\n\n`M d.ts`\n\n````diff\n+x\n````',
+  );
+});
+
+test('P3 apply_patch needs no Begin/End Patch and stops listing targets at End Patch', () => {
+  assert.equal(
+    render(tool('apply_patch', patchArgs('*** Update File: a.ts\n+x'), undefined), prefs()),
+    '[apply_patch] a.ts\nM a.ts\n+x',
+  );
+  const afterEnd = '*** Update File: a.ts\n+x\n*** End Patch\n*** Update File: b.ts';
+  assert.equal(
+    render(tool('apply_patch', patchArgs(afterEnd), undefined), prefs({ showToolsResult: { maxResultLines: 0 } })),
+    '[apply_patch] a.ts',
+  );
+});
+
+test('P4 apply_patch without diff lines shows the file line only', () => {
+  const input = '*** Begin Patch\n*** Add File: a.ts\n*** End Patch\n';
+  assert.equal(render(tool('apply_patch', patchArgs(input), undefined), prefs()), '[apply_patch] a.ts\nA a.ts');
+  assert.equal(
+    render(tool('apply_patch', patchArgs(input), undefined), prefs({ markdown: true })),
+    '**apply_patch**(`a.ts`)\n\n`A a.ts`',
+  );
+});
+
+test('P5 apply_patch paths are truncated by argsLineWidth and body lines by toolResultsLineWidth', () => {
+  const path = `src/${'a'.repeat(20)}.ts`;
+  const input = `*** Update File: ${path}\n-${'x'.repeat(20)}`;
+  // 调用头里的路径仍按 argsLineWidth；patch 行按结果宽度，不再受 argsLineWidth 影响。
+  assert.equal(
+    render(tool('apply_patch', patchArgs(input), undefined), prefs({ argsLineWidth: 10 })),
+    `[apply_patch] src/aaaaaa...\nM src/${'a'.repeat(20)}.ts\n-${'x'.repeat(20)}`,
+  );
+  assert.equal(
+    render(tool('apply_patch', patchArgs(input), undefined), prefs({ argsLineWidth: 10, toolResultsLineWidth: 10 })),
+    '[apply_patch] src/aaaaaa...\nM src/aaaa...\n-xxxxxxxxx...',
+  );
+});
+
+test('P6 apply_patch with a non-string input or no file header falls back to the generic args', () => {
+  assert.equal(render(tool('apply_patch', '{"input":5}', undefined), prefs()), '[apply_patch] ({"input":5})');
+  assert.equal(
+    render(tool('apply_patch', patchArgs('*** Begin Patch\n*** End Patch'), undefined), prefs()),
+    '[apply_patch] ({"input":"*** Begin Patch\\n*** End Patch"})',
+  );
+  assert.equal(render(tool('apply_patch', '{oops', undefined), prefs()), '[apply_patch] ({oops)');
+  assert.equal(
+    render(tool('apply_patch', '{"input":5}', undefined), prefs({ markdown: true })),
+    '**apply_patch**(`{"input":5}`)',
+  );
+});
+
+test('P7 apply_patch markdown puts each file in its own diff fence and CRLF input is normalized', () => {
+  assert.equal(
+    render(tool('apply_patch', patchArgs(PATCH), undefined), prefs({ markdown: true, showToolsResult: { maxResultLines: 1 } })),
+    '**apply_patch**(`src/a.ts, src/c.ts`)\n\n`M src/a.ts`\n\n...',
+  );
+  assert.equal(
+    render(tool('apply_patch', patchArgs(PATCH.replace(/\n/gu, '\r\n')), undefined), prefs({ showToolsResult: { maxResultLines: -1 } })),
+    PATCH_ALL,
+  );
+});
+
+test('P8 apply_patch merged success drops the Success line and the host file lines; visibility follows /show-tools*', () => {
+  const result = { text: 'Success. Updated the following files:\nM src/a.ts\nA src/c.ts', isError: false };
+  // 首行 Success 省略；宿主文件行与 patch 路径相同，丢弃（状态字母以 patch 为准）：只剩调用头 + 内容。
+  assert.equal(render(tool('apply_patch', patchArgs(PATCH), result), prefs()), PATCH_ALL);
+  // 内容受 /show-tools-result 控制：行数 0 或正则不匹配时都只剩调用头。
+  assert.equal(
+    render(tool('apply_patch', patchArgs(PATCH), result), prefs({ showToolsResult: { maxResultLines: 0 } })),
+    PATCH_HEADER,
+  );
+  assert.equal(render(tool('apply_patch', patchArgs(PATCH), result), prefs({ showTools: { pattern: /^bash$/ } })), '');
+  assert.equal(
+    render(tool('apply_patch', patchArgs(PATCH), result), prefs({ showToolsResult: { pattern: /^bash$/ } })),
+    PATCH_HEADER,
+  );
+  const error = { text: 'ignored', isError: true, error: { name: 'ToolError', code: 'EPATCH', reason: 'bad hunk' } };
+  // 并入失败：不显示文件行和 diff。
+  assert.equal(
+    render(tool('apply_patch', patchArgs(PATCH), error), prefs({ showToolsResult: { maxResultLines: -1 } })),
+    `${PATCH_HEADER}\n[工具执行失败]\nToolError: EPATCH — bad hunk\nignored`,
+  );
+});
+
+test('P9 apply_patch callId label and the unexpected-call notice may span lines', () => {
+  const block = { kind: 'tool', callId: 'c-7', name: 'apply_patch', argsRaw: patchArgs(PATCH) };
+  const all = prefs({ showToolsResult: { maxResultLines: -1 } });
+  assert.equal(render(block, all), `[apply_patch(callId: c-7)] ${PATCH_ALL.slice('[apply_patch] '.length)}`);
+  assert.equal(
+    render(block, { ...all, markdown: true }),
+    '**apply_patch(callId: c-7)**(`src/a.ts, src/c.ts`)\n\n`M src/a.ts`\n\n````diff\n context\n-old\n+new\n````\n\n`A src/c.ts`\n\n````diff\n+created\n````',
+  );
+  const unexpected = { kind: 'unexpected', variant: 'call', callId: 'c-7', name: 'apply_patch', argsRaw: patchArgs(PATCH) };
+  // 正文跟随 /show-tools-result 的行数：命令默认 3 行 + `...`。
+  assert.equal(
+    render(unexpected, prefs({ showToolsResult: { maxResultLines: 3 } })),
+    '[WARNING：非预期工具调用] apply_patch(callId: c-7) src/a.ts, src/c.ts\nM src/a.ts\n context\n-old\n...',
+  );
+  // 正则不匹配时正文照常显示（行数仍取 /show-tools-result）。
+  assert.equal(
+    render(unexpected, prefs({ showToolsResult: { pattern: /^bash$/ } })),
+    `[WARNING：非预期工具调用] apply_patch(callId: c-7) ${PATCH_ALL.slice('[apply_patch] '.length)}`,
+  );
+  assert.equal(
+    render(unexpected, prefs({ showToolsResult: { maxResultLines: -1 }, markdown: true })),
+    `[WARNING：非预期工具调用] apply_patch(callId: c-7) ${PATCH_ALL.slice('[apply_patch] '.length)}`,
+  );
+});
+
+test('T9 todo_write content with line breaks or repeated spaces stays on one line', () => {
+  const args = JSON.stringify({ todos: [{ content: 'a\n   b', status: 'pending' }, { content: ' \n ', status: 'done' }] });
+  assert.equal(render(tool('todo_write', args, undefined), prefs({ showToolsResult: { maxResultLines: -1 } })), '[todo_write] 2 项\n○ a b');
+});
+
+test('P10 apply_patch without any file path falls back to the generic call', () => {
+  const args = JSON.stringify({ input: '*** Begin Patch\n*** Update File: \n+x\n*** End Patch' });
+  assert.ok(render(tool('apply_patch', args, undefined), prefs()).startsWith('[apply_patch] ({"input":'));
+});
+
+test('S1 todo_write and apply_patch render inside absorbed assistant segments', () => {
+  const block = {
+    kind: 'assistant',
+    reasoningText: '',
+    thinkingMs: undefined,
+    text: '',
+    segments: [
+      { callId: 'c1', name: 'todo_write', argsRaw: JSON.stringify({ todos: [{ content: '写测试', status: 'completed' }] }) },
+      { callId: 'c2', name: 'apply_patch', argsRaw: JSON.stringify({ input: '*** Begin Patch\n*** Update File: src/a.ts\n@@\n-x\n+y\n*** End Patch' }) },
+    ],
+  };
+  const text = render(block, prefs({ showToolsResult: { maxResultLines: -1 } }));
+  // Segments without a result carry the callId label (tools-and-rendering §1).
+  assert.equal(text, '[todo_write(callId: c1)] 1 项\n✓ 写测试\n' + SEP + '\n[apply_patch(callId: c2)] src/a.ts\nM src/a.ts\n-x\n+y');
+  const md = render(block, prefs({ showToolsResult: { maxResultLines: -1 }, markdown: true }));
+  assert.ok(md.includes('**todo_write(callId: c1)**(1 项)\n\n````text\n✓ 写测试\n````'), md);
+  assert.ok(md.includes('**apply_patch(callId: c2)**(`src/a.ts`)\n\n`M src/a.ts`\n\n````diff\n-x\n+y\n````'), md);
+});
+
+test('NB1 markdown N wraps the notification text in a text fence', () => {
+  const p = prefs({ markdown: true });
+  assert.equal(render({ kind: 'async', source: 'tool-jobs', text: 'done' }, p), '**[任务]**\n\n````text\ndone\n````');
+  // 子 agent 结论按原文显示；反引号串更长时 fence 加长。
+  assert.equal(
+    render({ kind: 'async', source: 'subagent-settled', text: '**raw** _src_' }, p),
+    '**[子 agent]**\n\n````text\n**raw** _src_\n````',
+  );
+  assert.equal(render({ kind: 'async', source: 'webhook', text: 'x ```` y' }, p), '**[webhook]**\n\n`````text\nx ```` y\n`````');
+  // 20 行上限不变，`...` 在 fence 内。
+  const text = Array.from({ length: 21 }, (_, index) => `l${index + 1}`).join('\n');
+  const body = Array.from({ length: 20 }, (_, index) => `l${index + 1}`).join('\n');
+  assert.equal(
+    render({ kind: 'async', source: 'tool-jobs', text }, p),
+    `**[任务]**\n\n` + '````text\n' + `${body}\n...\n` + '````',
+  );
+  // plain 不变。
+  assert.equal(render({ kind: 'async', source: 'tool-jobs', text: 'x ```` y' }, prefs()), '[任务]\nx ```` y');
+});
+
 test('C1 independent result', () => {
   assert.equal(render(resultBlock('foo', { text: 'out', isError: false }), prefs()), '[工具结果] foo\nout');
 });
@@ -926,7 +1274,7 @@ test('C3 independent error result uses the marker', () => {
       isError: true,
       error: { name: 'ToolError', code: 'EACCES', reason: 'denied' },
     }), prefs()),
-    '[工具结果] foo\n[dsh错误：工具失败]\nToolError: EACCES — denied',
+    '[工具结果] foo\n[工具执行失败]\nToolError: EACCES — denied',
   );
 });
 
@@ -971,7 +1319,7 @@ test('C9 C markdown header and body use a blank line, never a thematic break', (
   );
 });
 
-test('C10 C read/write use the file formats', () => {
+test('C10 C read keeps the file format; a write C holds only the confirmation', () => {
   assert.equal(
     render(resultBlock('read', { text: READ_ENVELOPE, isError: false }), prefs()),
     '[工具结果] read\n1: hi',
@@ -981,7 +1329,7 @@ test('C10 C read/write use the file formats', () => {
     isError: false,
     meta: { diffs: [{ path: '/w', oldText: 'old', newText: 'new' }] },
   });
-  assert.equal(render(write, prefs()), '[工具结果] write\nUpdated file\n- old\n+ new');
+  assert.equal(render(write, prefs()), '[工具结果] write\nUpdated file');
 });
 
 test('C11 C zero results keep status/host/marker', () => {
@@ -996,7 +1344,7 @@ test('C11 C zero results keep status/host/marker', () => {
   );
   assert.equal(
     render(resultBlock('foo', { text: 'out', isError: true }), p),
-    '[工具结果] foo\n[dsh错误：工具失败]',
+    '[工具结果] foo\n[工具执行失败]',
   );
 });
 
@@ -1007,11 +1355,11 @@ test('questionnaire result is never rendered', () => {
   );
 });
 
-test('C12 C markdown error/read/write use fences without a thematic break', () => {
+test('C12 C markdown error/read/write do not use a thematic break', () => {
   const p = prefs({ markdown: true });
   assert.equal(
     render(resultBlock('foo', { text: 'boom', isError: true }), p),
-    '**[工具结果]** foo\n\n**dsh错误：工具失败**\n\n````text\nboom\n````',
+    '**[工具结果]** foo\n\n**工具执行失败**\n\n````text\nboom\n````',
   );
   assert.equal(
     render(resultBlock('read', { text: READ_ENVELOPE, isError: false }), p),
@@ -1024,7 +1372,7 @@ test('C12 C markdown error/read/write use fences without a thematic break', () =
   });
   assert.equal(
     render(write, p),
-    '**[工具结果]** write\n\nUpdated file\n\n````diff\n- old\n+ new\n````',
+    '**[工具结果]** write\n\n`Updated file`',
   );
 });
 

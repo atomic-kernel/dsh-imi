@@ -12,11 +12,16 @@ import { MruStore, recentSessions, mruPath, type RecentSession } from '../window
 import { createDisplayPrefs, type DisplayPrefs } from '../window/display-prefs.js'
 import {
   error, invalidDir, loadFailed, notFound, ok, precheckFailed,
-  running, same, usage, WARN,
+  running, same, usage, createFailed, firstMessage, familyTooLarge, noSession, WARN,
   type SessionResult,
 } from './results.js'
 import { precheckResumable, type PersistenceLike } from './precheck.js'
-import type { Agent, AgentHandle, HostContext, Logger, ModelSelection } from '../host.js'
+import {
+  buildSeed, buildTree, computeFamily, fullCopyTarget, recordedPresetOf, rewindCandidates, rewindTarget,
+  type FamilyEvent, type FamilyMember, type TreeModel, type TreeWindowSpec,
+} from './family.js'
+import { digestTitle, sessionName } from './title.js'
+import type { Agent, AgentHandle, HostContext, Logger, ModelSelection, SessionReadHandle } from '../host.js'
 import type { Core } from '../output/machine.js'
 import type { RenderPrefs } from '../output/render.js'
 
@@ -65,6 +70,8 @@ export interface PresetControllerLike {
   reload?(): Promise<void>
   createOptions?(): Promise<{ agentPreset?: unknown; setup?: unknown }>
   resumeOptions?(id: string): Promise<{ setup?: unknown }>
+  /** rewind/fork/tree 新分支：挂来源会话记录的 preset。 */
+  seededCreateOptions?(recorded: string | undefined): Promise<{ agentPreset?: unknown; setup?: unknown }>
   list(): Array<{ id: string }>
   current(agent: Agent | null): string | null | undefined
   available(): boolean
@@ -78,6 +85,16 @@ export interface SessionControllerDirs {
   home?: string
 }
 
+/**
+ * /sessions 窗口切片（input 层 `parseSessionsWindow` 产出、controller 消费）：
+ * 0 基、左闭右开；`to = Infinity` 表示全部（`-1`）。类型在 session 层定义，
+ * input 层 `import type` 消费（与 TreeWindowSpec 放 family.ts 同向）。
+ */
+export interface SessionsWindow {
+  from: number
+  to: number
+}
+
 export interface SessionController {
   init(): Promise<void>
   statusFields(): StatusFields
@@ -86,7 +103,7 @@ export interface SessionController {
   ensureSession(): Promise<Agent>
   prepareNew(rawPath: string | undefined): Promise<SessionResult>
   resume(rawTarget: string): Promise<SessionResult>
-  listSessions(): Promise<SessionResult>
+  listSessions(window: SessionsWindow): Promise<SessionResult>
   presetList(): Promise<Array<{ id: string }>>
   presetCurrent(): string | null | undefined
   presetAvailable(): boolean
@@ -98,9 +115,14 @@ export interface SessionController {
   prefsSnapshot(): RenderPrefs
   setShowTools(pattern: RegExp, maxArgLines: number): Promise<void>
   setShowToolsResult(pattern: RegExp, maxResultLines: number): Promise<void>
-  setShowThinking(enabled: boolean, maxLines: number): Promise<void>
+  setShowThinking(enabled: boolean, maxLines: number, maxWidth: number): Promise<void>
   setShowCompactSummary(maxLines: number): Promise<void>
   setShowSubagentResult(on: unknown): Promise<void>
+  listRewind(): Promise<SessionResult>
+  rewind(index: number): Promise<SessionResult>
+  forkSession(): Promise<SessionResult>
+  treeList(spec: TreeWindowSpec): Promise<SessionResult>
+  treeRewind(lineNo: number): Promise<SessionResult>
   release(): Promise<void>
 }
 
@@ -431,16 +453,18 @@ export function createSessionController(
 
     let id: string
     if (/^\d+$/.test(target)) {
-      const listed = await listSessions()
-      if (listed.code !== 'ok') {
-        return precheckFailed(safeString((listed as { reason?: unknown }).reason) ?? '列表读取失败')
+      let full: RecentSession[]
+      try {
+        full = await sortedSessions()
+      } catch (error_) {
+        warn(`dsh-imi: list sessions for resume failed: ${reasonOf(error_)}`)
+        return precheckFailed(safeString(reasonOf(error_)) ?? '列表读取失败')
       }
       const index = Number(target)
-      const items = (listed as { items?: RecentSession[] }).items ?? []
-      if (!Number.isSafeInteger(index) || index < 1 || index > items.length) {
+      if (!Number.isSafeInteger(index) || index < 1 || index > full.length) {
         return notFound(rawTarget)
       }
-      id = items[index - 1]!.id
+      id = full[index - 1]!.id
     } else {
       id = target // 完整 id，不支持前缀
     }
@@ -512,21 +536,66 @@ export function createSessionController(
     })
   }
 
-  async function listSessions(): Promise<SessionResult> {
-    let snapshots: import('../window/mru.js').MruSnapshot[]
+  /**
+   * 全量排序（无窗口、无名称）：listSessions 与 resume 序号路径共用的全局坐标基座。
+   * `list()` 抛错原样上抛由调用方映射；`mru.read()` 永不抛。
+   */
+  async function sortedSessions(): Promise<RecentSession[]> {
+    const snapshots: import('../window/mru.js').MruSnapshot[] = await ctx.sessionPersistence.list()
+    const stamps = await mru.read()
+    return recentSessions(snapshots, stamps, state.active?.id)
+  }
+
+  /** 单行日志事件：current 行 live 快照优先（免持久化 IO），失败/其余行持久化读；
+   *  null = 日志不可得（按缺失处理，走回退链）。 */
+  async function eventsOfRow(row: RecentSession): Promise<readonly FamilyEvent[] | null> {
+    if (row.current === true && state.active !== null) {
+      try {
+        return snapshotLiveEvents('sessions name')
+      } catch (error_) {
+        warn(`dsh-imi: live log for "${row.id}" name failed: ${reasonOf(error_)}`)
+      }
+    }
     try {
-      snapshots = await ctx.sessionPersistence.list()
+      return (await readPersistedSession(row.id)).events
+    } catch (error_) {
+      warn(`dsh-imi: read session "${row.id}" log for name failed: ${reasonOf(error_)}`)
+      return null
+    }
+  }
+
+  /** 单行名称：eventsOfRow → digestTitle → sessionName（cwd 目录名兜底）。 */
+  async function nameOfRow(row: RecentSession): Promise<string> {
+    const events = await eventsOfRow(row)
+    return sessionName(events === null ? null : digestTitle(events), row.cwd)
+  }
+
+  /**
+   * /sessions：全量排序 → 窗口裁剪（越界自然收拢）→ 逐行名称消化。
+   * 只对窗口内显示行读日志（默认 10 → 最多 10 次；`-1` 才读全部）；
+   * `index` = 全局 1-based 序号（窗口不改行号）。
+   */
+  async function listSessions(window: SessionsWindow): Promise<SessionResult> {
+    let full: RecentSession[]
+    try {
+      full = await sortedSessions()
     } catch (error_) {
       warn(`dsh-imi: list sessions failed: ${reasonOf(error_)}`)
       return error(reasonOf(error_))
     }
-    try {
-      const stamps = await mru.read()
-      return ok({ items: recentSessions(snapshots, stamps, state.active?.id) })
-    } catch (error_) {
-      warn(`dsh-imi: format sessions failed: ${reasonOf(error_)}`)
-      return error(reasonOf(error_))
+    const rows = full.slice(window.from, window.to)
+    const items: Array<{ index: number; id: string; cwd: string | null; name: string; current: boolean }> = []
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = rows[i]!
+      items.push({
+        index: window.from + i + 1,
+        id: row.id,
+        cwd: row.cwd,
+        name: await nameOfRow(row),
+        current: row.current,
+      })
     }
+    return ok({ items })
   }
 
   async function presetList(): Promise<Array<{ id: string }>> {
@@ -628,6 +697,490 @@ export function createSessionController(
     return ok({ name })
   }
 
+  // ---------------------------------------------------------------- 会话家族 / rewind / fork / tree
+
+  function currentSessionId(): string | null {
+    if (state.active === null) return null
+    return state.active.id ?? safeString(safe(() => state.active!.agent.session.id, null))
+  }
+
+  /** live 事件快照（含继承前缀）：snapshotEvents() 优先、events 兜底（TUI 同款探测），
+   * 校验 seq = 下标的宿主合同。 */
+  function snapshotLiveEvents(label: string): FamilyEvent[] {
+    if (state.active === null) throw new Error(`${label}: no active session`)
+    const session = state.active.agent.session as unknown as {
+      snapshotEvents?: () => unknown
+      events?: unknown
+    }
+    let raw: unknown
+    if (typeof session.snapshotEvents === 'function') {
+      raw = safe(() => session.snapshotEvents?.(), undefined)
+    }
+    if (!Array.isArray(raw)) raw = session.events
+    if (!Array.isArray(raw)) throw new Error(`${label}: live session log unavailable`)
+    return toFamilyEvents(raw, `${label}: live log`)
+  }
+
+  function toFamilyEvents(events: readonly unknown[], label: string): FamilyEvent[] {
+    const result: FamilyEvent[] = []
+    for (const [index, event] of events.entries()) {
+      const view = event as { type?: unknown; seq?: unknown; time?: unknown } | null | undefined
+      if (view === null || view === undefined || typeof view.type !== 'string'
+          || typeof view.seq !== 'number' || view.seq !== index
+          || typeof view.time !== 'number' || !Number.isSafeInteger(view.time)) {
+        throw new Error(`${label} violates the contiguous seq = index contract at ${index}`)
+      }
+      result.push(event as FamilyEvent)
+    }
+    return result
+  }
+
+  function liveCutOf(agent: Agent): number {
+    const value = (agent.session as { inheritedEventCount?: unknown }).inheritedEventCount
+    return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0
+  }
+
+  /** 读一条持久化会话（open('read') → read → close）；失败抛错由调用方映射文案。 */
+  async function readPersistedSession(id: string): Promise<{
+    events: FamilyEvent[]
+    cut: number
+    member: FamilyMember
+  }> {
+    if (typeof ctx.sessionPersistence.open !== 'function') {
+      throw new Error('session persistence has no read API')
+    }
+    const handle: SessionReadHandle = await ctx.sessionPersistence.open(id, 'read')
+    try {
+      const read = await handle.read()
+      const events = toFamilyEvents(
+        Array.isArray(read?.events) ? read.events : [],
+        `session "${id}" log`,
+      )
+      const cut = typeof handle.inheritedEventCount === 'number'
+        && Number.isSafeInteger(handle.inheritedEventCount) && handle.inheritedEventCount >= 0
+        ? handle.inheritedEventCount
+        : 0
+      const header = handle.header ?? {}
+      return {
+        events,
+        cut,
+        member: {
+          id,
+          cwd: safeString(header.cwd) ?? undefined,
+          createdAt: header.createdAt,
+          parentSession: safeString(header.parentSession) ?? undefined,
+          origin: safeString(header.origin) ?? undefined,
+          delegationDepth: header.delegationDepth,
+          agentPreset: safeString(header.agentPreset) ?? undefined,
+        },
+      }
+    } finally {
+      await handle.close().catch(() => {})
+    }
+  }
+
+  interface FamilyLoad {
+    currentId: string
+    members: readonly FamilyMember[]
+    memberOf: (id: string) => FamilyMember | undefined
+    family: ReturnType<typeof computeFamily>
+    eventsById: Map<string, FamilyEvent[]>
+    cutById: Map<string, number>
+    headerOf: (id: string) => { agentPreset?: unknown } | undefined
+  }
+
+  /** 家族 + 全量日志。list 失败/读取失败抛错；家族超限时不读日志（ids 仍完整，
+   * 调用方先查 family.tooLarge）。 */
+  async function loadFamilyTree(liveEvents: FamilyEvent[]): Promise<FamilyLoad> {
+    const currentId = currentSessionId()
+    if (currentId === null) throw new Error('no active session')
+
+    let snapshots: import('../host.js').SessionSnapshot[] = []
+    try {
+      snapshots = await ctx.sessionPersistence.list()
+    } catch (error_) {
+      warn(`dsh-imi: list sessions for family failed: ${reasonOf(error_)}`)
+      throw error_
+    }
+
+    const memberById = new Map<string, FamilyMember>()
+    const remember = (member: FamilyMember): void => {
+      if (member.id === '' || memberById.has(member.id)) return
+      memberById.set(member.id, member)
+    }
+    for (const snapshot of Array.isArray(snapshots) ? snapshots : []) {
+      const header = snapshot?.header
+      const id = safeString(header?.id)
+      if (id === null) continue
+      remember({
+        id,
+        cwd: safeString(header?.cwd) ?? undefined,
+        createdAt: header?.createdAt,
+        parentSession: safeString(header?.parentSession) ?? undefined,
+        origin: safeString(header?.origin) ?? undefined,
+        delegationDepth: header?.delegationDepth,
+        agentPreset: safeString(header?.agentPreset) ?? undefined,
+      })
+    }
+    // 当前会话可能未物化（jsonl 首次 append 才落盘）：overlay live header。
+    if (!memberById.has(currentId) && state.active !== null) {
+      const header = state.active.agent.session.header
+      remember({
+        id: currentId,
+        cwd: displayCwd() ?? undefined,
+        createdAt: header?.createdAt,
+        parentSession: safeString(header?.parentSession) ?? undefined,
+        origin: safeString(header?.origin) ?? undefined,
+        delegationDepth: header?.delegationDepth,
+        agentPreset: safeString(header?.agentPreset) ?? undefined,
+      })
+    }
+
+    const family = computeFamily([...memberById.values()], currentId)
+    const eventsById = new Map<string, FamilyEvent[]>()
+    const cutById = new Map<string, number>()
+    const headers = new Map<string, { agentPreset?: unknown } | undefined>()
+    eventsById.set(currentId, liveEvents)
+    cutById.set(currentId, state.active !== null ? liveCutOf(state.active.agent) : 0)
+    headers.set(currentId, state.active !== null ? state.active.agent.session.header : undefined)
+    if (!family.tooLarge) {
+      for (const id of family.ids) {
+        if (id === currentId) continue
+        const loaded = await readPersistedSession(id)
+        eventsById.set(id, loaded.events)
+        cutById.set(id, loaded.cut)
+        headers.set(id, loaded.member)
+        remember(loaded.member)
+      }
+    }
+    return {
+      currentId,
+      members: [...memberById.values()],
+      memberOf: id => memberById.get(id),
+      family,
+      eventsById,
+      cutById,
+      headerOf: id => headers.get(id),
+    }
+  }
+
+  /** 当前会话 live 路由（effectiveEffort 校验；取不到回退 settings 由调用方处理）。 */
+  async function liveRouteOptions(): Promise<{ provider: string; model: string; reasoningEffort?: string } | null> {
+    if (state.active === null) return null
+    const selection = safe(() => state.active!.agent.model.current(), null)
+    const provider = safeString(selection?.provider)
+    const model = safeString(selection?.model)
+    if (provider === null || model === null) return null
+    const effort = await effectiveEffort({ provider, model }, safeString(selection?.reasoningEffort))
+    return { provider, model, ...(effort ? { reasoningEffort: effort } : {}) }
+  }
+
+  /** 来源会话记录的 preset → 新分支的 create options。 */
+  async function presetOptionsFor(recorded: string | undefined): Promise<{
+    agentPreset?: unknown
+    setup?: unknown
+  }> {
+    if (presets === null || typeof presets.seededCreateOptions !== 'function') return {}
+    try {
+      return await presets.seededCreateOptions(recorded)
+    } catch (error_) {
+      warn(`dsh-imi: seeded preset options failed: ${reasonOf(error_)}`)
+      return {}
+    }
+  }
+
+  /**
+   * rewind/tree 的执行序（与 /resume 的差别：create 前置）：
+   * 计算 seed/路由/preset → 复核 running → ctx.agents.create（失败保留旧会话，
+   * 需求红线）→ 同步切换段（reset → cancel → 释放）→ attach 新 → cwd/mru。
+   * 旧会话 dispose 失败仅 warn：切换已发生，成功回执照发（对 resume 的
+   * warnings→ERROR 约定的有意偏离——报错会与可见状态自相矛盾）。
+   */
+  async function executeBranchCreate(args: {
+    sourceEvents: FamilyEvent[]
+    sourceId: string
+    sourceCwd: string
+    target: { boundary: number; closeTurn?: number }
+    presetId: string | undefined
+    receipt: 'message' | 'reply'
+    restoreText: string | undefined
+  }): Promise<SessionResult> {
+    let seedPlan: { seed: FamilyEvent[]; inheritedEventCount: number }
+    try {
+      seedPlan = buildSeed(args.sourceEvents, args.target)
+    } catch (error_) {
+      warn(`dsh-imi: build branch seed failed: ${reasonOf(error_)}`)
+      return createFailed(reasonOf(error_))
+    }
+    const route = await liveRouteOptions()
+    const agentOptions = route !== null ? route : await buildAgentOptions(state.settings)
+    if (isRunning()) return running()
+    const presetOptions = await presetOptionsFor(args.presetId)
+    if (isRunning()) return running()
+    const presetSetup = typeof presetOptions.setup === 'function'
+      ? presetOptions.setup as (agentCtx: unknown, agent: unknown) => Promise<void> | void
+      : undefined
+
+    const childId = randomUUID()
+    const setup = async (agentCtx: unknown, agentView: unknown): Promise<void> => {
+      const agent = agentView as Agent
+      // 1) 钉当前会话的模型路由：seed 前缀里的 model 记录可能早于切口（TUI 同款）。
+      if (route !== null) {
+        try {
+          agent.model.select(route)
+        } catch (error_) {
+          warn(`dsh-imi: re-pin route on branch failed: ${reasonOf(error_)}`)
+        }
+      }
+      // 2) rewind 语义：清掉继承 inbox fold 恢复的 pending 输入（/fork 不走这里）。
+      try {
+        ;(agent as { inbox?: { clear?: () => void } }).inbox?.clear?.()
+      } catch (error_) {
+        warn(`dsh-imi: clear branch inbox failed: ${reasonOf(error_)}`)
+      }
+      // 3) 挂来源会话的 preset。
+      if (presetSetup !== undefined) await presetSetup(agentCtx, agentView)
+    }
+
+    let handle: AgentHandle
+    try {
+      handle = await ctx.agents.create({
+        sessionId: childId,
+        seed: seedPlan.seed,
+        inheritedEventCount: seedPlan.inheritedEventCount,
+        meta: {
+          cwd: args.sourceCwd,
+          parentSession: args.sourceId,
+          isSeeded: true,
+          ...(presetOptions.agentPreset !== undefined ? { agentPreset: presetOptions.agentPreset } : {}),
+        },
+        agentOptions,
+        setup,
+      })
+    } catch (error_) {
+      warn(`dsh-imi: create branch session failed: ${reasonOf(error_)}`)
+      return createFailed(reasonOf(error_))
+    }
+
+    const active = state.active
+    if (active !== null) {
+      switchSyncSegment(active.agent)
+      state.active = null
+      await disposeActive(active)
+    }
+
+    try {
+      output.attachMainAgent(handle.agent)
+    } catch (error_) {
+      warn(`dsh-imi: attach branch agent failed: ${reasonOf(error_)}`)
+      try {
+        await handle.dispose?.()
+      } catch (disposeError) {
+        warn(`dsh-imi: dispose branch agent failed: ${reasonOf(disposeError)}`)
+      }
+      state.active = null
+      return createFailed(reasonOf(error_))
+    }
+
+    // 新分支应用窗口 permissionPreset（同新会话创建；/fork 不设——副本未激活）。
+    if (state.settings.permission) {
+      try {
+        ctx.permissionPresets.set(handle.agent.session, state.settings.permission)
+      } catch (error_) {
+        warn(`dsh-imi: seed permission failed: ${reasonOf(error_)}`)
+      }
+    }
+
+    const newId = safe(() => safeString(handle.agent.id) ?? safeString(handle.agent.session?.id), null) ?? childId
+    state.active = { id: newId, handle, agent: handle.agent }
+    state.cwd = safeString(safe(() => handle.agent.session.header.cwd, null)) ?? args.sourceCwd
+    await mru.touch(newId).catch(() => {})
+    return ok({
+      id: newId,
+      receipt: args.receipt,
+      ...(args.restoreText !== undefined ? { restoreText: args.restoreText } : {}),
+    })
+  }
+
+  async function listRewind(): Promise<SessionResult> {
+    if (state.active === null) return noSession()
+    let events: FamilyEvent[]
+    try {
+      events = snapshotLiveEvents('listRewind')
+    } catch (error_) {
+      warn(`dsh-imi: snapshot live log failed: ${reasonOf(error_)}`)
+      return error(reasonOf(error_))
+    }
+    const { items, more } = rewindCandidates(events)
+    return ok({ items: items.map(item => item.preview), more })
+  }
+
+  async function rewind(index: number): Promise<SessionResult> {
+    if (state.active === null) return noSession()
+    if (!Number.isSafeInteger(index) || index < 1) return notFound(String(index))
+    if (isRunning()) return running()
+    const sourceId = currentSessionId()
+    if (sourceId === null) return createFailed(CREATE_FAILED)
+    let events: FamilyEvent[]
+    try {
+      events = snapshotLiveEvents('rewind')
+    } catch (error_) {
+      warn(`dsh-imi: snapshot live log failed: ${reasonOf(error_)}`)
+      return createFailed(reasonOf(error_))
+    }
+    const { items } = rewindCandidates(events)
+    const candidate = items[index - 1]
+    if (candidate === undefined) return notFound(String(index))
+    const target = rewindTarget(events, candidate.seq)
+    if (target.boundary < 0) return firstMessage()
+    return executeBranchCreate({
+      sourceEvents: events,
+      sourceId,
+      sourceCwd: displayCwd() ?? state.cwd,
+      target,
+      presetId: recordedPresetOf(state.active.agent.session.header, events),
+      receipt: 'message',
+      restoreText: candidate.fullText !== '' ? candidate.fullText : undefined,
+    })
+  }
+
+  async function forkSession(): Promise<SessionResult> {
+    if (state.active === null) return noSession()
+    if (isRunning()) return running()
+    const sourceId = currentSessionId()
+    if (sourceId === null) return createFailed(CREATE_FAILED)
+    let events: FamilyEvent[]
+    try {
+      events = snapshotLiveEvents('fork')
+    } catch (error_) {
+      warn(`dsh-imi: snapshot live log failed: ${reasonOf(error_)}`)
+      return createFailed(reasonOf(error_))
+    }
+    const sourceCwd = displayCwd() ?? state.cwd
+    const presetId = recordedPresetOf(state.active.agent.session.header, events)
+    const route = await liveRouteOptions()
+    const agentOptions = route !== null ? route : await buildAgentOptions(state.settings)
+    if (isRunning()) return running()
+    const presetOptions = await presetOptionsFor(presetId)
+    if (isRunning()) return running()
+    const presetSetup = typeof presetOptions.setup === 'function'
+      ? presetOptions.setup as (agentCtx: unknown, agent: unknown) => Promise<void> | void
+      : undefined
+    const childId = randomUUID()
+    const seedPlan = events.length > 0 ? buildSeed(events, fullCopyTarget(events)) : null
+    let handle: AgentHandle
+    try {
+      handle = await ctx.agents.create(
+        seedPlan === null
+          ? {
+              sessionId: childId,
+              meta: {
+                cwd: sourceCwd,
+                parentSession: sourceId,
+                ...(presetOptions.agentPreset !== undefined ? { agentPreset: presetOptions.agentPreset } : {}),
+              },
+              agentOptions,
+              ...(presetSetup !== undefined ? { setup: presetSetup } : {}),
+            }
+          : {
+              sessionId: childId,
+              seed: seedPlan.seed,
+              inheritedEventCount: seedPlan.inheritedEventCount,
+              meta: {
+                cwd: sourceCwd,
+                parentSession: sourceId,
+                isSeeded: true,
+                ...(presetOptions.agentPreset !== undefined ? { agentPreset: presetOptions.agentPreset } : {}),
+              },
+              agentOptions,
+              ...(presetSetup !== undefined ? { setup: presetSetup } : {}),
+            },
+      )
+    } catch (error_) {
+      warn(`dsh-imi: fork session failed: ${reasonOf(error_)}`)
+      return createFailed(reasonOf(error_))
+    }
+    // 快照语义：立即释放句柄，会话留存持久化；不切换前台、不动 cwd、不 touch
+    // MRU（副本从未被使用，createdAt 排序已让它出现在 /sessions 顶部附近）。
+    try {
+      await handle.dispose()
+    } catch (error_) {
+      warn(`dsh-imi: dispose fork copy failed: ${reasonOf(error_)}`)
+    }
+    return ok({ id: childId })
+  }
+
+  async function treeList(spec: TreeWindowSpec): Promise<SessionResult> {
+    if (state.active === null) return noSession()
+    let liveEvents: FamilyEvent[]
+    try {
+      liveEvents = snapshotLiveEvents('treeList')
+    } catch (error_) {
+      warn(`dsh-imi: snapshot live log failed: ${reasonOf(error_)}`)
+      return error(reasonOf(error_))
+    }
+    let load: FamilyLoad
+    try {
+      load = await loadFamilyTree(liveEvents)
+    } catch (error_) {
+      return error(reasonOf(error_))
+    }
+    if (load.family.tooLarge) return familyTooLarge(load.family.count)
+    const model = buildTreeOf(load)
+    return ok({ tree: model })
+  }
+
+  function buildTreeOf(load: FamilyLoad): TreeModel {
+    return buildTree({
+      family: load.family,
+      memberOf: load.memberOf,
+      eventsOf: id => load.eventsById.get(id) ?? [],
+      cutOf: id => load.cutById.get(id) ?? 0,
+      currentId: load.currentId,
+    })
+  }
+
+  async function treeRewind(lineNo: number): Promise<SessionResult> {
+    if (state.active === null) return noSession()
+    if (!Number.isSafeInteger(lineNo) || lineNo < 1) return notFound(String(lineNo))
+    if (isRunning()) return running()
+    let liveEvents: FamilyEvent[]
+    try {
+      liveEvents = snapshotLiveEvents('treeRewind')
+    } catch (error_) {
+      warn(`dsh-imi: snapshot live log failed: ${reasonOf(error_)}`)
+      return createFailed(reasonOf(error_))
+    }
+    let load: FamilyLoad
+    try {
+      load = await loadFamilyTree(liveEvents)
+    } catch (error_) {
+      warn(`dsh-imi: load family tree failed: ${reasonOf(error_)}`)
+      return createFailed(reasonOf(error_))
+    }
+    // 家族超限：不拦截命令，但行号来源不可用 → 寻址失败。
+    if (load.family.tooLarge) return notFound(String(lineNo))
+    const model = buildTreeOf(load)
+    const row = model.rows[lineNo - 1]
+    if (row === undefined || row.line !== lineNo) return notFound(String(lineNo))
+    const sourceEvents = load.eventsById.get(row.session)
+    if (sourceEvents === undefined) return createFailed(CREATE_FAILED)
+    const target = rewindTarget(sourceEvents, row.seq)
+    if (target.boundary < 0) return firstMessage()
+    const sourceCwd = row.session === load.currentId
+      ? displayCwd() ?? state.cwd
+      : safeString(load.memberOf(row.session)?.cwd) ?? state.cwd
+    return executeBranchCreate({
+      sourceEvents,
+      sourceId: row.session,
+      sourceCwd,
+      target,
+      presetId: recordedPresetOf(load.headerOf(row.session), sourceEvents),
+      receipt: row.kind === 'u' ? 'message' : 'reply',
+      restoreText: row.kind === 'u' && row.fullText !== '' ? row.fullText : undefined,
+    })
+  }
+
   async function release(): Promise<void> {
     if (state.active === null) return
     const active = state.active
@@ -673,8 +1226,8 @@ export function createSessionController(
       display.setShowToolsResult(pattern, maxResultLines)
       await persistWindow()
     },
-    async setShowThinking(enabled: boolean, maxLines: number) {
-      display.setShowThinking(enabled, maxLines)
+    async setShowThinking(enabled: boolean, maxLines: number, maxWidth: number) {
+      display.setShowThinking(enabled, maxLines, maxWidth)
       await persistWindow()
     },
     async setShowCompactSummary(maxLines: number) {
@@ -685,6 +1238,11 @@ export function createSessionController(
       display.setShowSubagentResult(on)
       await persistWindow()
     },
+    listRewind,
+    rewind,
+    forkSession,
+    treeList,
+    treeRewind,
     release,
   }
 }

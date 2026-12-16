@@ -7,10 +7,11 @@ const COMMANDS = [
   ['new', ''], ['resume', '1'], ['model', ''], ['effort', ''], ['permission', ''], ['preset', ''],
   ['output-interval', '1'], ['show-tools', ''], ['show-tools-result', ''],
   ['show-thinking', ''], ['show-compact-summary', ''], ['show-subagent-result', ''],
+  ['rewind', ''], ['fork', ''], ['tree-list', ''], ['tree', '1'],
   ['goal', ''], ['compact', ''],
 ]
 
-test('all 19 core commands are recognized and never delivered as user messages', async () => {
+test('all 23 core commands are recognized and never delivered as user messages', async () => {
   const host = createHost()
   for (const [name, args] of COMMANDS) {
     await host.controller.handleInput(`/${name}${args === '' ? '' : ` ${args}`}`)
@@ -84,6 +85,85 @@ test('manual compaction gate rejects /new, /resume, /goal, /compact until /esc c
   resolveExecute({ commandId: 'c', result: { kind: 'success', text: '迟到的结果' } })
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(host.sends().filter(text => text === '迟到的结果').length, 0)
+})
+
+test('running gate rejects /rewind, /fork and /tree with their own texts', async () => {
+  const host = createHost()
+  host.setRunning(true)
+  await host.controller.handleInput('/rewind')
+  await host.controller.handleInput('/fork')
+  await host.controller.handleInput('/tree 1')
+  assert.deepEqual(host.sends(), [
+    '当前回合运行中，先 /esc 中断后再 /rewind。',
+    '回合运行中，无法分叉会话。',
+    '当前回合运行中，先 /esc 中断后再 /tree。',
+  ])
+  assert.equal(host.calls.filter(call => call.type === 'rewind').length, 0)
+  assert.equal(host.calls.filter(call => call.type === 'forkSession').length, 0)
+  assert.equal(host.calls.filter(call => call.type === 'treeRewind').length, 0)
+
+  // /tree-list 只读：运行中可用（走 session.treeList）
+  await host.controller.handleInput('/tree-list')
+  assert.equal(host.calls.filter(call => call.type === 'treeList').length, 1)
+})
+
+test('manual compaction gate rejects /rewind, /fork and /tree; /tree-list stays available', async () => {
+  const host = createHost()
+  let resolveExecute
+  host.ctx.commands.execute = (...args) => {
+    host.calls.push({ type: 'execute', args })
+    return new Promise((resolve) => { resolveExecute = resolve })
+  }
+  await host.controller.handleInput('/compact')
+
+  await host.controller.handleInput('/rewind')
+  await host.controller.handleInput('/fork')
+  await host.controller.handleInput('/tree 1')
+  assert.deepEqual(host.sends(), [
+    '压缩进行中，先 /esc 取消压缩。',
+    '压缩进行中，先 /esc 取消压缩。',
+    '压缩进行中，先 /esc 取消压缩。',
+  ])
+  await host.controller.handleInput('/tree-list')
+  assert.equal(host.calls.filter(call => call.type === 'treeList').length, 1)
+  assert.equal(host.sends().length, 4)
+  assert.deepEqual(host.sends().at(-1), '会话树（1 个会话）：\n    s-1 · /work · 当前')
+  resolveExecute({ commandId: 'c', result: { kind: 'success', text: '' } })
+  await new Promise(resolve => setImmediate(resolve))
+})
+
+test('no session: rewind/fork/tree/tree-list reply with the no-session text', async () => {
+  const host = createHost()
+  host.setNoSession()
+  for (const line of ['/rewind', '/rewind 1', '/fork', '/tree-list', '/tree 1']) {
+    await host.controller.handleInput(line)
+  }
+  assert.deepEqual(host.sends(), Array.from({ length: 5 }, () => '请先发一条普通消息创建会话。'))
+})
+
+test('rewind argument validation: non-numeric, zero and unsafe integers are usage errors', async () => {
+  const host = createHost()
+  host.state.results.listRewind = { code: 'no-session' }
+  await host.controller.handleInput('/rewind abc')
+  await host.controller.handleInput('/rewind 0')
+  await host.controller.handleInput('/rewind 999999999999999999999')
+  await host.controller.handleInput('/tree x')
+  await host.controller.handleInput('/tree 0')
+  await host.controller.handleInput('/tree 1e23')
+  await host.controller.handleInput('/tree 99999999999999999999')
+  await host.controller.handleInput('/tree-list -10')
+  await host.controller.handleInput('/tree-list abs 0')
+  assert.deepEqual(host.sends(), [
+    '用法：/rewind <序号>；用 /rewind 查看列表。',
+    '用法：/rewind <序号>；用 /rewind 查看列表。',
+    '用法：/rewind <序号>；用 /rewind 查看列表。',
+    '用法：/tree <行号>；用 /tree-list 查看树。',
+    '用法：/tree <行号>；用 /tree-list 查看树。',
+    '用法：/tree <行号>；用 /tree-list 查看树。',
+    '用法：/tree <行号>；用 /tree-list 查看树。',
+    '用法：/tree-list | /tree-list abs <起> <止> | /tree-list <起> <止>',
+    '用法：/tree-list | /tree-list abs <起> <止> | /tree-list <起> <止>',
+  ])
 })
 
 test('interaction active routes everything to interactions; commands are not executed', async () => {

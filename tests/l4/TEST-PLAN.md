@@ -264,14 +264,30 @@
   - `setSendHandler` 挂起/失败；按 manual README 行为断言；若实现与需求冲突，报告。
 - **P0-4 `/new`：回执、`/status` 的 `session: none` + next、下一条输入创建新会话**
 - **P1-5 `/new <path>`：相对/`~`/不存在目录创建；`/status` cwd 更新**
-- **P1-6 `/sessions`：格式 `序号. id · cwd`、当前 `*`；`/resume` 当前/切换**
+- **P1-6 `/sessions`：格式 `序号. 名称 · id · cwd`、当前 `*`；参数窗口；`/resume` 当前/切换**
   - 先创建两个会话（`/new` + say），再 `/sessions`，`/resume` 序号/完整 id；
     断言成功/找不到/占用文案（占用难造可跳过）。
+  - 名称回退链（title → 首条用户消息 → cwd 目录名）与参数形式
+    （`/sessions <数量>`、`/sessions -1`、`/sessions <开始> <结束>`、用法错误、
+    窗口空 `没有可恢复的会话。`）由 L2 `tests/acceptance/sessions-window.test.mjs`
+    覆盖；L4 只验证真实宿主日志下的行格式与 `/resume` 序号语义。
 - **P1-7 running gate：`/new` 运行中拒绝；`/resume` 运行中先中断再切换**
   - `hold()` + `/new` / `/resume`；断言文案与顺序；`/resume` 的旧 turn abort。
 - **P2-8 `/status`/`/help`/`/sessions` 无 footer；`/status` 字段与缺失 `--`**
 - **P2-9 `/set-window-here` 在审批/问卷模态期间仍有效（backend 例外）**
   - 审批提示后 `/set-window-here`；断言回执、审批仍等待、下一次答案仍生效。
+
+### F9 `tree-fork-rewind.test.mjs`（会话家族：/rewind、/fork、/tree-list、/tree）
+
+- **P0-1 `/rewind` 列表 + 执行：回执 + 输入框编辑气泡；模型请求历史不含被丢轮**
+  - 两轮对话后 `/rewind`（真实宿主首轮前有内部上下文，两条都可回退）；
+    `/rewind 1` 后续聊断言 `chatAt(2).messages` 含第一轮、不含第二轮。
+- **P0-2 源会话保留：`/sessions` 可见、`/resume` 切回后历史完整**
+- **P0-3 `/tree-list abs 0 -1`：根全行 + 分支行、`从 #N 后分叉`、`◀` 当前行**
+- **P0-4 `/tree` a 行：`已回退到该回复之后` 回执、无编辑气泡、历史保留该轮**
+- **P0-5 `/fork`：不切换（下一条仍进原会话）；副本 `/resume` 可恢复且历史只到分叉点**
+- 说明：`不能回退到第一条消息之前` 在真实宿主不可达（内部上下文先于首轮
+  turn/start），由 L1/L2 的 0 起最小日志覆盖。
 
 ## 6. 分工（并行度 ≤ 4）
 

@@ -73,10 +73,10 @@ test('N8 unknown async source is empty', () => {
   assert.equal(render({ kind: 'async', source: 'unknown', text: 'x' }, prefs()), '');
 });
 
-test('N9 markdown async label is bold and followed by a blank line', () => {
+test('N9 markdown async label is bold and the text sits in a text fence', () => {
   assert.equal(
     render({ kind: 'async', source: 'tool-jobs', text: 'done' }, prefs({ markdown: true })),
-    '**[任务]**\n\ndone',
+    '**[任务]**\n\n````text\ndone\n````',
   );
 });
 

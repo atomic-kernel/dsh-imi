@@ -1,9 +1,9 @@
 # DSH 压缩、inbox 通知与错误事件
 
 > 适用范围：本机 `@deepseek-ai/dsh@0.2.2-rc.5`，session format v4。
-> **版本适用**：以下内容对 DSH 0.3.0-rc.1 也适用（2026-12-13 复核，session format 仍为 v4）。唯一的实质变化是
+> **版本适用**：以下内容对 DSH 0.3.0-rc.2 也适用（2026-12-15 复核，session format 仍为 v4）。相对基线唯一的实质变化是
 > **`agent/request` 不再是自动压缩入口**（§2.4 / §2.5 入口表已就地标注）；其余只是行号漂移或 `Session.append` 搬到
-> `dsh-session-store`，只列在文末 [§6 版本差异](#6-版本差异030-rc1)。
+> `dsh-session-store`，只列在文末 [§6 版本差异](#6-版本差异030-rc2)。
 > 本文只记录 DSH 行为事实，dsh-imi 的展示取舍写在
 > [输出流控需求](../requirements/output-flow.md)、[状态显示与转变时序](../requirements/status-flow.md) 和 [输出状态机设计](../design/output-flow.md)。
 
@@ -79,7 +79,7 @@ compaction/end            // 仅日志，释放锁
 ### 2.4 自动压缩时机
 
 - 自动压缩注册在 `agent/pre-step`、`agent/request` 和 `agent/request-error` 钩子里，await 完成后才继续（`dsh-compaction-basic/src/index.ts:151-250`）。
-   0.3.0-rc.1 起 `compaction-basic` 只挂 `agent/pre-step`（`:191-228`）与 `agent/request-error`（`:240-284`），`agent/request` hook 仍在但已 `@deprecated`（`dsh-agent/src/runtime-types.ts:363-374`）；旁证 `dsh-compaction-basic/README.zh.md:121`「模型切换检查在 `agent/pre-step` listener 内运行…因此不需要 `agent/request` listener」。
+   0.3.0-rc.2 的 `compaction-basic` 只挂 `agent/pre-step`（`:191-228`）与 `agent/request-error`（`:240-284`），`agent/request` hook 仍在但已 `@deprecated`（`dsh-agent/src/runtime-types.ts:363-374`）；旁证 `dsh-compaction-basic/README.zh.md:121`「模型切换检查在 `agent/pre-step` listener 内运行…因此不需要 `agent/request` listener」。
 - 手动 `/compact` 的 `compactNow` 走 `agent.runMaintenance()`（idle，见 §2.3）。
 - 因此 `compaction/start..end` 不会跨 `turn/start`：新 turn 的自动压缩发生在其 `turn/start` 之后；`turn/start` 时仍 active 的压缩只可能是缺失 end 的异常状态。更强的结论见 §2.5：start 与 end 之间没有任何 step/turn 事件和状态翻转。
 
@@ -114,7 +114,7 @@ compaction/end            // 仅日志，释放锁
   |---|---|---|
   | 手动 `/compact` | `compactNow` → `runMaintenance(job)`（`agent.ts:204-225`） | 进入要求 idle（`:205`）；maintenance 期间 `wakeDriver` 只锁存唤醒、不启动 driver（`:237-246`）；回 idle（`:219`）与随后的唤醒（`:221`）都在 `await job()` 之后 |
   | `agent/pre-step` | `preStep()` 的 waterfall（`:302`），被 `turn()` await（`:353`） | `turn/start` 之后、`step/start`（`:367`）之前 |
-  | `agent/request` | `prepareRequest()` 的 waterfall（`:636`），被 `step()` await（`:451`）。**0.3.0-rc.1 已无压缩入口**（hook 在 `:612-615`，被 `step()` await 于 `:432`） | `step/start` 之后、`user/message` 与模型请求之前 |
+  | `agent/request` | `prepareRequest()` 的 waterfall（`:636`），被 `step()` await（`:451`）。**0.3.0-rc.2 已无压缩入口**（hook 在 `:612-615`，被 `step()` await 于 `:432`） | `step/start` 之后、`user/message` 与模型请求之前 |
   | `agent/request-error` | `step()` 的 waterfall（`:554`） | 失败的 `assistant/attempt` 之后、重试之前 |
 
 - 中断不破坏：`cancel()` 只是 abort signal；`compactSurfaceRegion` 先补 `end { error }` 再抛出，钩子返回后循环才继续走 `step/end`、`turn/end`、idle。摘要器即使不响应 abort，循环也只是继续等。
@@ -140,7 +140,7 @@ payload 见 `dsh-agent/src/runtime-types.ts:329,337`：
 
 发射点见 `dsh-agent-loop/src/inbox.ts:111`（claimed）和 `:225`（discarded）。
 
-- 2026-12-13 按已安装的 0.3.0-rc.1 复核（上文行号对应 0.2.2-rc.5；下列为 0.3.0-rc.1）：
+- 2026-12-15 按已安装的 0.3.0-rc.2 复核（上文行号对应 0.2.2-rc.5；下列为 0.3.0-rc.2）：
   - `Agent.inbox` 是公开的持久待办访问面（`dsh-agent/src/runtime-types.ts:198-199`）；
     `Inbox.remove(messageId)` 删除一条仍在待办的消息并返回它是否仍在待办
     （`dsh-agent-loop/src/inbox.ts:240-250`），经 splice 同步 emit `agent/inbox/discarded`。
@@ -199,7 +199,7 @@ payload 见 `dsh-agent/src/runtime-types.ts:329,337`：
 
 ---
 
-## 6. 版本差异（0.3.0-rc.1）
+## 6. 版本差异（0.3.0-rc.2）
 
 > 第 1-5 节除 §2.4 / §2.5 的 `agent/request` 入口外全部成立；本节只列有实质变化或搬家的条目，
 > 其余行号漂移见 §6.3 对照表，正文不重写。
@@ -210,15 +210,15 @@ payload 见 `dsh-agent/src/runtime-types.ts:329,337`：
   `agent/pre-step`（`:191-228`：`:202` 模型切换压力，`:217` 步前压力）和 `agent/request-error`（`:240-284`：`:255` `compactIfNeeded(agent, 'context-overflow', …)`）；
   `agent/status`（`:229`）与 `session/event`（`:234`）监听只重试计数。全仓 `ctx.on('agent/request')` 只剩 `dsh-timeline`。
   对 §2.5 的影响：入口集合变小，结论更强；重试路径（`agent/request-error` 返回 retry → `agent.ts:545` `continue`）不经过 `agent/pre-step`，
-  重试前只可能由 `agent/request-error` 监听器压缩（`dsh-agent-loop/README.zh.md:101`）。
-- **`Session.append` 与 `session/event` 广播搬到 `dsh-session-store`**（v0.2.3-alpha.3 `session-store-package`）：
+  重试前只可能由 `agent/request-error` 监听器压缩（`dsh-agent-loop/README.zh.md:111`）。
+- **`Session.append` 与 `session/event` 广播搬到 `dsh-session-store`**（`session-store-package`）：
   `dsh-session-store/src/index.ts:367-380`（`append`）、`:461-473`（`publicationEntry` 重入保护）、`:481-501`（`commit`）、`:61-79`（`invokeContainedSessionObservers`）。
   语义不变：五类抛错条件都在（不在 SessionStore `:464`、`session/created` 未完成 `:467`、发布期重入 `:470`、载荷/surface 校验 `:201,482`、`log.push`/`data.append` 失败 `:490-491`）；
   广播仍是 push 之后同步逐监听器调用、异常隔离到 `logger.warn`；细节：监听器快照改为 push 前收集（`:487-489`）。
-- **空 seed 不再追加 `session/end-seed`**（v0.2.3-alpha.3）对 §2.5「直到出现更晚的 `session/end-seed`」**无影响**：
+- **空 seed 不再追加 `session/end-seed`** 对 §2.5「直到出现更晚的 `session/end-seed`」**无影响**：
   解锁条件本身没变（`dsh-compaction-basic/src/region.ts:314-316`），`mode: 'restore'`（`ctx.agents.resume()`）仍在日志尾追加 end-seed（`dsh-session-store/src/index.ts:279-280`），
   而空 seed 新会话 seq 0 的标记本来就不可能晚于任何 start。
-- Cordis `ctx.emit()` 改抛 `AggregateError`（v0.2.3-alpha.3）不影响本文：agent 通知（`dsh-agent/src/dispatch.ts:120-137`）与 session 观察者都绕过它自行隔离。
+- Cordis `ctx.emit()` 改抛 `AggregateError` 不影响本文：agent 通知（`dsh-agent/src/dispatch.ts:120-137`）与 session 观察者都绕过它自行隔离。
 - `dsh-agent-loop/README.zh.md` 整体重写：inbox 通知段从 `:71` 移到 `:48`，文字等价。
 
 ### 6.2 精度备注
@@ -229,7 +229,7 @@ payload 见 `dsh-agent/src/runtime-types.ts:329,337`：
 
 ### 6.3 行号漂移对照
 
-| 文档位置 | 原引用 | 0.3.0-rc.1 |
+| 文档位置 | 原引用 | 0.3.0-rc.2 |
 |---|---|---|
 | §2.1 payload | `dsh-compaction/src/types.ts:21-75` | `:24-89`（start `:24`、summary `:34-67`、end `:72`、prune `:82-89`） |
 | §2.2 `compact-checkpoint` 构造 | `dsh-compaction-basic/src/region.ts:412` | `:418` |

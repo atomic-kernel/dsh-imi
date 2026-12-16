@@ -333,7 +333,7 @@ test('ensureSession drops unsupported effort from agentOptions', async (t) => {
   assert.equal('reasoningEffort' in createEvent.options.agentOptions, false)
 })
 
-test('listSessions returns filtered/sorted items and maps read failure to error', async (t) => {
+test('listSessions returns filtered/sorted items with cwd-dir names when logs are unreadable', async (t) => {
   const env = await makeEnv(t)
   await env.controller.init()
   env.ctx.sessionPersistence.list = async () => [
@@ -341,16 +341,18 @@ test('listSessions returns filtered/sorted items and maps read failure to error'
     { header: { id: 'a', createdAt: 1, cwd: '/a' } },
     { header: { id: 'b', createdAt: 2 } },
   ]
-  assert.deepEqual(await env.controller.listSessions(), {
+  // open 失败（默认 fake 即抛 NotFound）→ 名称按缺失处理：回退 cwd 目录名
+  assert.deepEqual(await env.controller.listSessions({ from: 0, to: 10 }), {
     code: 'ok',
     items: [
-      { id: 'b', cwd: null, current: false },
-      { id: 'a', cwd: '/a', current: false },
+      { index: 1, id: 'b', cwd: null, name: '', current: false },
+      { index: 2, id: 'a', cwd: '/a', name: 'a', current: false },
     ],
   })
+  assert.ok(env.ctx.warnings.some(message => /read session "b" log for name failed/.test(message)))
 
   env.ctx.sessionPersistence.list = async () => { throw new Error('backend down') }
-  assert.deepEqual(await env.controller.listSessions(), { code: 'error', reason: 'backend down' })
+  assert.deepEqual(await env.controller.listSessions({ from: 0, to: 10 }), { code: 'error', reason: 'backend down' })
 })
 
 test('listSessions marks the active session current', async (t) => {
@@ -360,8 +362,157 @@ test('listSessions marks the active session current', async (t) => {
   env.ctx.sessionPersistence.list = async () => [
     { header: { id: 'active', createdAt: 1, cwd: env.startCwd } },
   ]
-  const listed = await env.controller.listSessions()
+  const listed = await env.controller.listSessions({ from: 0, to: 10 })
   assert.equal(listed.items[0].current, true)
+})
+
+const ev = (seq, type, data) => ({ type, seq, time: seq + 1, data })
+
+test('listSessions digests title, prompt and cwd fallbacks per row', async (t) => {
+  const env = await makeEnv(t)
+  await env.controller.init()
+  env.ctx.sessionPersistence.list = async () => [
+    { header: { id: 't', createdAt: 5, cwd: '/work' } }, // title last-wins
+    { header: { id: 'p', createdAt: 4, cwd: '/work' } }, // 首条人类消息回退
+    { header: { id: 'c', createdAt: 3, cwd: '/work' } }, // 日志可读但空 → cwd 目录名
+    { header: { id: 'n', createdAt: 2 } }, // 日志不可得 + cwd 缺失 → ''
+    { header: { id: 'sub', createdAt: 9, origin: 'subagent' } },
+  ]
+  const logs = new Map([
+    ['t', [
+      ev(0, 'session', {}),
+      ev(1, 'session/title', { title: '第一个标题' }),
+      ev(2, 'session/title', { title: '  ' }), // 空白 title：视为缺失，不覆盖已见
+      ev(3, 'user/message', { source: { kind: 'plugin' }, content: [{ type: 'text', text: '注入消息' }] }),
+      ev(4, 'session/title', { title: '最后标题' }),
+    ]],
+    ['p', [
+      ev(0, 'user/message', { source: { kind: 'assistant-summary' }, content: [{ type: 'text', text: '注入' }] }),
+      ev(1, 'user/message', { content: [{ type: 'text', text: '' }] }), // 人类（source 缺失）但无文本 → 越过
+      ev(2, 'user/message', { source: { kind: 'user' }, content: [
+        { type: 'text', text: '第一行\n第二行' },
+        { type: 'text', text: '尾随' },
+      ] }),
+    ]],
+    ['c', []],
+  ])
+  env.ctx.sessionPersistence.open = async (id) => {
+    const events = logs.get(id)
+    if (events === undefined) throw Object.assign(new Error('not found'), { name: 'SessionPersistenceNotFoundError' })
+    return { read: async () => ({ events }), close: async () => {} }
+  }
+  const listed = await env.controller.listSessions({ from: 0, to: 10 })
+  assert.equal(listed.code, 'ok')
+  assert.deepEqual(listed.items, [
+    { index: 1, id: 't', cwd: '/work', name: '最后标题', current: false },
+    { index: 2, id: 'p', cwd: '/work', name: '第一行', current: false },
+    { index: 3, id: 'c', cwd: '/work', name: 'work', current: false },
+    { index: 4, id: 'n', cwd: null, name: '', current: false },
+  ])
+})
+
+test('listSessions windows rows by global index and only digests displayed rows', async (t) => {
+  const env = await makeEnv(t)
+  await env.controller.init()
+  const snapshots = []
+  for (let i = 0; i < 12; i += 1) snapshots.push({ header: { id: `s${i}`, createdAt: i + 1, cwd: `/w${i}` } })
+  env.ctx.sessionPersistence.list = async () => snapshots
+  const opened = []
+  env.ctx.sessionPersistence.open = async (id) => {
+    opened.push(id)
+    if (id === 's11') {
+      return { read: async () => ({ events: [ev(0, 'session/title', { title: '第 12 个' })] }), close: async () => {} }
+    }
+    throw Object.assign(new Error('not found'), { name: 'SessionPersistenceNotFoundError' })
+  }
+
+  // 无参默认窗口 {0, 10}：只读 10 个日志
+  const first = await env.controller.listSessions({ from: 0, to: 10 })
+  assert.equal(first.code, 'ok')
+  assert.deepEqual(first.items.map(item => item.index), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+  assert.deepEqual(first.items.map(item => item.id), ['s11', 's10', 's9', 's8', 's7', 's6', 's5', 's4', 's3', 's2'])
+  assert.equal(first.items[0].name, '第 12 个')
+  assert.equal(first.items[1].name, 'w10')
+  assert.deepEqual(opened, ['s11', 's10', 's9', 's8', 's7', 's6', 's5', 's4', 's3', 's2'])
+
+  // /sessions 3 5 → 全局序号 3..5（窗口不改行号）
+  opened.length = 0
+  const range = await env.controller.listSessions({ from: 2, to: 5 })
+  assert.deepEqual(range.items.map(item => [item.index, item.id]), [[3, 's9'], [4, 's8'], [5, 's7']])
+  assert.deepEqual(opened, ['s9', 's8', 's7'])
+
+  // /sessions -1 → 全部（读全部日志）
+  opened.length = 0
+  const all = await env.controller.listSessions({ from: 0, to: Infinity })
+  assert.equal(all.items.length, 12)
+  assert.equal(opened.length, 12)
+
+  // 窗口越界收拢 / 窗口空
+  opened.length = 0
+  const beyond = await env.controller.listSessions({ from: 12, to: 20 })
+  assert.deepEqual(beyond.items, [])
+  assert.deepEqual(opened, [])
+})
+
+test('listSessions uses the live snapshot for the current row without persisted IO', async (t) => {
+  const env = await makeEnv(t)
+  await env.controller.init()
+  await env.controller.ensureSession()
+  env.agent.session.events = [
+    ev(0, 'session', {}),
+    ev(1, 'session/title', { title: 'live 标题' }),
+  ]
+  env.ctx.sessionPersistence.list = async () => [{ header: { id: 'active', createdAt: 1, cwd: env.startCwd } }]
+  const opened = []
+  env.ctx.sessionPersistence.open = async (id) => {
+    opened.push(id)
+    throw new Error('should not read the persisted log')
+  }
+  const listed = await env.controller.listSessions({ from: 0, to: 10 })
+  assert.equal(listed.code, 'ok')
+  assert.equal(listed.items[0].name, 'live 标题')
+  assert.equal(listed.items[0].current, true)
+  assert.deepEqual(opened, [])
+})
+
+test('resume resolves numeric indexes against the full sorted list (beyond 10)', async (t) => {
+  const env = await makeEnv(t)
+  await env.controller.init()
+  const snapshots = []
+  for (let i = 0; i < 12; i += 1) snapshots.push({ header: { id: `s${i}`, createdAt: i + 1 } })
+  env.ctx.sessionPersistence.list = async () => snapshots
+  const opened = []
+  env.ctx.sessionPersistence.open = async (id) => { opened.push(id); return { close: async () => {} } }
+  // 越界在 precheck 之前短路：零 open 调用（/resume 序号路径零日志读取，设计 §8 不变量 2）
+  assert.deepEqual(await env.controller.resume('13'), { code: 'not-found', arg: '13' })
+  assert.deepEqual(opened, [])
+  // createdAt desc → 第 12 个 = s0；/resume 12 从“没有找到”变为有效目标
+  const result = await env.controller.resume('12')
+  assert.equal(result.code, 'ok')
+  assert.equal(env.events.find(event => event.type === 'resume').options.resumeSessionId, 's0')
+  // 只有 precheck 的一次 open（write），没有名称消化的读取
+  assert.deepEqual(opened, ['s0'])
+})
+
+test('listSessions falls back to the persisted log when the live snapshot is unavailable', async (t) => {
+  const env = await makeEnv(t)
+  await env.controller.init()
+  await env.controller.ensureSession()
+  // live 不可得：snapshotEvents 无函数面、events 非数组（两面均不可用）
+  env.agent.session.events = null
+  env.ctx.sessionPersistence.list = async () => [{ header: { id: 'active', createdAt: 1, cwd: env.startCwd } }]
+  env.ctx.sessionPersistence.open = async () => ({
+    read: async () => ({ events: [
+      ev(0, 'session', {}),
+      ev(1, 'session/title', { title: '持久化标题' }),
+    ] }),
+    close: async () => {},
+  })
+  const listed = await env.controller.listSessions({ from: 0, to: 10 })
+  assert.equal(listed.code, 'ok')
+  assert.equal(listed.items[0].name, '持久化标题')
+  assert.equal(listed.items[0].current, true)
+  assert.ok(env.ctx.warnings.some(message => /live log for "active" name failed/.test(message)))
 })
 
 test('statusFields nulls unreadable active fields and keeps header cwd fallback', async (t) => {

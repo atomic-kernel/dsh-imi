@@ -1,7 +1,7 @@
 # dsh-tui 思考显示与计时研究
 
 > 研究记录，基于 DSH 0.2.2-rc.5 / dsh-tui 0.20.2。路径缩写见 [README](README.md)。
-> **版本适用**：以下内容对 dsh-tui 0.21.2 也适用（2026-12-13 复核，行为结论全部成立）。
+> **版本适用**：以下内容对 dsh-tui 0.21.3 也适用（2026-12-15 复核，行为结论全部成立）。
 > 文中 TUI 路径是 0.20.2 的 `lib/types/*.js`；0.21.x 已打包为 `lib/bundle/chunks/*.js`，对应位置只列在文末「版本差异」。
 > 本文只描述 DSH/dsh-tui 的行为，不是 dsh-imi 的设计；最终设计见 [design](../design/README.md)。
 
@@ -48,20 +48,20 @@ dsh-tui 的 translator 用 `deltaOf` 只保留 `kind/text`，丢掉 block index�
 
 ---
 
-## 版本差异（dsh-tui 0.21.2）
+## 版本差异（dsh-tui 0.21.3）
 
-> 结论不变，不重写正文。`projection.js` 的实现在 `TUI/lib/bundle/chunks/chunk-BROQAF2F.js`，
-> `AssistantThinkingMessage.js` 在 `chunks/chunk-6BW6ZVPB.js`，`settings/definitions.js` 在 `chunks/chunk-PQKH6H3W.js`。
+> 结论不变，不重写正文。`projection.js` 的实现在 `TUI/lib/bundle/chunks/chunk-IGTC5ICZ.js`，
+> `AssistantThinkingMessage.js` 在 `chunks/chunk-W5WWQMDH.js`，`settings/definitions.js` 在 `chunks/chunk-VCSHXAQI.js`。
 
-| 原引用 | 0.21.2 | 行为 |
+| 原引用 | 0.21.3 | 行为 |
 |---|---|---|
-| `projection.js:26-31`（`reasoningStart`） | `chunk-BROQAF2F.js:5770` | 不变 |
+| `projection.js:26-31`（`reasoningStart`） | `chunk-IGTC5ICZ.js:5770` | 不变 |
 | `projection.js:235-263`（`ensureReasoning`，复活回填） | `:5901-5914` | `reasoningStart = Date.now() - (reasoning.durationMs ?? 0)`（`:5910`）；新建行 `Date.now()`（`:5914`） |
 | `projection.js:403-410`（`settleLiveReasoning` / `settleStreaming`） | `:5925-5928` / `:5936` | `durationMs = Math.max(0, Date.now() - reasoningStart)` |
 | `projection.js:503-545`（live 边界：首个 text / tool call） | `:6027`（`"first text token"`）、`:6296`、`:6337`（`"tool call"`） | 不变 |
 | `projection.js:598-611`（`assistant/message` backstop） | `:6167-6172` | 封口后 “expanded until turn/end” |
 | `projection.js:962-972`（`turn/end` → `settleStreaming`） | `:6406` | 不变；**不是靠 `idle`** 仍成立 |
-| `AssistantThinkingMessage.js:30,49-56`（`>= 1000ms` 才显示） | `chunk-6BW6ZVPB.js:1576` | `durationMs >= 1e3 ? \` · ${formatDuration(durationMs)}\` : ""` |
-| `settings/definitions.js:505-518`（`thinkingFold`） | `chunk-PQKH6H3W.js:570,818` | `Schema.union(["preview", "full"]).default("preview")`；`:5930,6169` `thinkingOpen = thinkingFold === "full"` |
+| `AssistantThinkingMessage.js:30,49-56`（`>= 1000ms` 才显示） | `chunk-W5WWQMDH.js:1576` | `durationMs >= 1e3 ? \` · ${formatDuration(durationMs)}\` : ""` |
+| `settings/definitions.js:505-518`（`thinkingFold`） | `chunk-VCSHXAQI.js:570,818` | `Schema.union(["preview", "full"]).default("preview")`；`:5930,6169` `thinkingOpen = thinkingFold === "full"` |
 
 新增（不影响本文结论）：live `reasoning-delta` 旁多了 `reasoning-tokens` delta，写入 `row.reasoningTokens`（`:6062-6065`）。

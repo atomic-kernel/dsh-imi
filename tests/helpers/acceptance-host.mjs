@@ -53,6 +53,12 @@ function makeAgent({ session, host, selection }) {
       nextStep: [],
       nextTurn: [],
       byId: new Map(),
+      cleared: 0,
+      clear() {
+        agent.inbox.cleared += 1
+        const queued = [...agent.inbox.nextStep.splice(0), ...agent.inbox.nextTurn.splice(0)]
+        for (const message of queued) agent.inbox.byId.delete(message.id)
+      },
       // 与真实 DSH 同形：remove 只删仍未领取的消息，并同步 emit discarded（status-flow §3.3）。
       remove(id) {
         const message = agent.inbox.byId.get(id)
@@ -385,6 +391,7 @@ function createHostServices({ clock, config, dirs, skills, projection, tokenMete
     executeCalls: [],
     openCalls: [],
     disposeCalls: [],
+    setupCalls: [],
     goalResult: { kind: 'success', text: 'Goal set.' },
     goalError: null,
     compactMode: 'auto',
@@ -411,8 +418,21 @@ function createHostServices({ clock, config, dirs, skills, projection, tokenMete
     return session
   }
 
-  function createAgent({ id, cwd, agentOptions = {}, origin = 'main' }) {
-    const session = createFakeSession({ id, cwd, origin, clock })
+  function createAgent({ id, cwd, agentOptions = {}, origin = 'main', meta = {}, seed, inheritedEventCount }) {
+    // seed/meta 与宿主合同同形：复制 seed 为初始事件、记 inheritedEventCount、
+    // header 带 parentSession/agentPreset（家族树可见）。
+    const session = createFakeSession({
+      id,
+      cwd,
+      origin,
+      clock,
+      events: Array.isArray(seed) ? seed.map(event => ({ ...event })) : undefined,
+      header: {
+        ...(meta.parentSession !== undefined ? { parentSession: meta.parentSession } : {}),
+        ...(meta.agentPreset !== undefined ? { agentPreset: meta.agentPreset } : {}),
+      },
+      inheritedEventCount: inheritedEventCount ?? 0,
+    })
     session.onEvent = (current, event) => state.host.ctx.dispatch('session/event', current, event)
     const selection = {
       provider: agentOptions.provider ?? config.provider,
@@ -423,7 +443,7 @@ function createHostServices({ clock, config, dirs, skills, projection, tokenMete
     state.sessions.set(id, session)
     state.agents.set(id, agent)
     if (!state.snapshots.some(snapshot => snapshot.id === id)) {
-      state.snapshots.push({ id, header: session.header })
+      state.snapshots.push({ id, header: { ...session.header } })
     }
     return agent
   }
@@ -482,7 +502,18 @@ function createHostServices({ clock, config, dirs, skills, projection, tokenMete
         if (state.createError !== null) throw state.createError
         const id = args.sessionId ?? `session-${state.agents.size + 1}`
         const cwd = args.meta?.cwd ?? dirs.startCwd
-        const agent = createAgent({ id, cwd, agentOptions: args.agentOptions })
+        const agent = createAgent({
+          id,
+          cwd,
+          agentOptions: args.agentOptions,
+          meta: args.meta ?? {},
+          seed: args.seed,
+          inheritedEventCount: args.inheritedEventCount,
+        })
+        if (typeof args.setup === 'function') {
+          state.setupCalls.push(id)
+          await args.setup({}, agent)
+        }
         let disposed = false
         return {
           agent,
@@ -525,13 +556,22 @@ function createHostServices({ clock, config, dirs, skills, projection, tokenMete
         const snapshot = state.snapshots.find(item => item.id === id)
         return snapshot === undefined ? undefined : { id, header: { ...snapshot.header } }
       },
-      async open(id) {
+      async open(id, access = 'read') {
         state.openCalls.push(id)
         if (state.openError !== null) throw state.openError
         if (!state.snapshots.some(item => item.id === id) && !state.sessions.has(id)) {
           const error = new Error(`session not found: ${id}`)
           error.name = 'SessionPersistenceNotFoundError'
           throw error
+        }
+        const session = state.sessions.get(id)
+        if (session !== undefined && access === 'read') {
+          return {
+            header: { ...session.header },
+            inheritedEventCount: session.inheritedEventCount ?? 0,
+            async read() { return { events: session.events.map(event => ({ ...event })) } },
+            close: async () => {},
+          }
         }
         return { close: async () => {} }
       },
@@ -598,5 +638,6 @@ function createHostServices({ clock, config, dirs, skills, projection, tokenMete
     set snapshots(value) { state.snapshots = value },
     get executeCalls() { return state.executeCalls },
     get disposeCalls() { return state.disposeCalls },
+    get setupCalls() { return state.setupCalls },
   }
 }

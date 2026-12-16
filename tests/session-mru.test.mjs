@@ -30,7 +30,7 @@ test('MruStore read/touch is best-effort and atomic', async (t) => {
   assert.deepEqual([...(await store.read()).entries()], [['s2', 123]])
 })
 
-test('recentSessions filters subagent sessions, sorts by MRU then createdAt, slices 10', () => {
+test('recentSessions filters subagent sessions, sorts by MRU then createdAt, returns the full list', () => {
   const mru = new Map([['a', 500]])
   const snapshots = [
     snapshot('a', 100, { cwd: '/a' }),
@@ -41,12 +41,15 @@ test('recentSessions filters subagent sessions, sorts by MRU then createdAt, sli
   ]
   for (let i = 0; i < 12; i += 1) snapshots.push(snapshot(`x${i}`, 10 + i))
   const items = recentSessions(snapshots, mru, 'c')
-  assert.equal(items.length, 10)
+  // 全量排序（全局坐标基座）：窗口裁剪由 controller 应用，这里不再截断 10
+  assert.equal(items.length, 16)
   assert.deepEqual(items[0], { id: 'a', cwd: '/a', current: false })
   // b/d same createdAt 300：id asc
   assert.deepEqual(items.slice(1, 3).map(item => item.id), ['b', 'd'])
   assert.ok(!items.some(item => item.id === 'sub'))
   assert.equal(items.find(item => item.id === 'c').current, true)
+  // x0..x11 createdAt 10..21，升序倒排（stamp=createdAt）
+  assert.deepEqual(items.slice(4).map(item => item.id), Array.from({ length: 12 }, (_, i) => `x${11 - i}`))
   assert.equal(recentSessions([snapshot('n')], new Map(), null)[0].cwd, null)
 })
 

@@ -167,8 +167,9 @@ test('/sessions lists numbered sessions with a current marker; /resume current a
     const listing = await h.bubbles.waitFor(startsWith('* 1. '))
     const lines = listing.split('\n')
     assert.equal(lines.length, 2)
-    assert.match(lines[0], new RegExp(`^\\* 1\\. ${secondSession} · .+$`, 'u'))
-    assert.match(lines[1], new RegExp(`^  2\\. ${firstSession} · .+$`, 'u'))
+    // 行格式 `序号. 名称 · 完整 id · cwd`（名称 = 首条用户消息回退，l4 无 title 事件）
+    assert.match(lines[0], new RegExp(`^\\* 1\\. .+ · ${secondSession} · .+$`, 'u'))
+    assert.match(lines[1], new RegExp(`^  2\\. .+ · ${firstSession} · .+$`, 'u'))
     assert.equal(lines[1].startsWith('*'), false)
 
     const chatsBeforeResume = h.model.chats().length

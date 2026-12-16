@@ -18,7 +18,7 @@ test('a tool call after step/end is unexpected: no B block, no window, one realt
   h.toolCall({ turn: 1, step: 1, callId: 'c1', name: 'bash', args: '{"command":"x"}' })
   await h.settle()
   assert.deepEqual(h.sent.slice(before), ['unexpected-call:bash'])
-  assert.equal(h.inspect().openBlocks.length, 0)
+  assert.equal(h.inspect().window.length, 0)
   assert.equal(h.inspect().fifo.length, 0)
 })
 
@@ -33,7 +33,7 @@ test('a tool result after turn/end is unexpected, keeps the tool name, and never
   h.toolResult({ turn: 1, step: 1, callId: 'c1', text: 'late' })
   await h.settle()
   assert.deepEqual(h.sent.slice(before), ['unexpected-result:bash'])
-  assert.equal(h.inspect().openBlocks[0].hasResult, false) // the open B did not take it
+  assert.equal(h.inspect().window[0].hasResult, false) // the open B did not take it
 })
 
 test('a result without any call, or a duplicate one, is unexpected and shows the callId', async () => {
@@ -116,7 +116,8 @@ test('a new turn/start reopens normal handling; questionnaire events stay silent
   h.stepEnd(2, 1)
   h.toolResult({ turn: 2, step: 1, callId: 'q1', text: 'answer' }) // sentinel: silent even after step/end
   await h.settle()
-  assert.deepEqual(firstLines(h.sent.slice(before)), ['[tool] bash'])
+  // step/end 时 c2 仍无结果而它的调用块此前已发出：另起一条未结束工具调用的实时警告。
+  assert.deepEqual(firstLines(h.sent.slice(before)), ['[tool] bash', 'unfinished-tool:bash'])
 })
 
 test('without observed progress, or without turn/step on the event, nothing is judged as ended', async () => {

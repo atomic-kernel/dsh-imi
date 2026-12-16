@@ -2,6 +2,11 @@
 // 零 DSH import：ctx 由 wire 注入，render/footer/stream/metrics/send/pushEvent/clock/prefsSnapshot
 // 全部由 core 注入。
 //
+// 结构化 FIFO（fifo-restructure.md）：A/B 以块引用入 FIFO（window→queued 两段），
+// flush 定稿（flush.ts 定稿管道）；C/E/N/回合结束提示创建时经 finalize 定稿。
+// 块生命周期 = 容器成员资格 + done 标志（无 closed 标志、无 deadline 门控）；迁移
+// 调用点一律以 window 成员资格为卫；calls 登记块引用。
+//
 // 事件驱动（M3，design output-flow §1-§3）：wire 的 host 监听与内部 timer 只入队
 // （pushEvent），不改状态；状态变更只发生在消费方法 handleHostEvent/handleTick 内
 // （由事件循环串行调用，与 lifecycle dispatchEvent 的分发一致）。handler 全同步，
@@ -28,13 +33,14 @@ import type { HostContext, Agent, Logger } from '../host.js'
 import {
   makeAssistant, makeAttempt, makeAsync, makeCompactAbort, makeCompactEnd, makeCompactStart,
   makeResult, makeTool, makeToolResult, makeTurnEnd, finalize,
-  type Block, type FifoItem, type BlockMetrics, type ToolResult,
+  isLiveItem,
+  type Block, type FifoItem, type LiveBlock, type BlockMetrics,
   type AssistantMessageData, type AssistantMessageEvent,
   type ToolCallData, type ToolResultData, type Usage,
-  type AssistantBlock, type CompleteBlock, type ContentPart, type ToolBlock, type UserMessageData,
+  type AssistantBlock, type CompleteBlock, type ContentPart, type UserMessageData,
 } from './blocks.js'
-import { cancelTimer, ensureTimer, isEmpty as fifoEmpty, push as fifoPush, spliceAll, type FifoState } from './fifo.js'
-import { footerSeparator, joinSections } from './format.js'
+import { cancelTimer, push as fifoPush, type FifoState } from './fifo.js'
+import { drainWindow, enterFifo, flush, flushFifo, pump, restart, type FlushView } from './flush.js'
 import {
   claim, clearSteer, createLedger, discard, failAll as ledgerFailAll,
   failClaimed as ledgerFailClaimed, firstPendingId, hasPending, markVisible,
@@ -42,8 +48,8 @@ import {
   type Ledger,
 } from './delivery.js'
 import {
-  adoptTargets as zeroAdoptTargets, clearAll as zeroClearAll, clearEmptyTarget as zeroClearEmptyTarget,
-  clearSentTargets, effectiveSec as zeroEffectiveSec, endInteraction as zeroEndInteraction,
+  adoptTargets as zeroAdoptTargets, clearAll as zeroClearAll,
+  effectiveSec as zeroEffectiveSec, endInteraction as zeroEndInteraction,
   noteTurn, noteUser, setCompaction, settleUser as zeroSettleUser, startInteraction,
   type InteractionToken, type ZeroState,
 } from './zero.js'
@@ -136,7 +142,8 @@ export interface MachineState {
   directWake: string | null
   delivery: Ledger
   zero: ZeroState
-  openBlocks: CompleteBlock[]
+  /** 工具窗口中的 A/B（fifo-restructure §2.2：append 序 = 创建序；每块一个待决 tick）。 */
+  window: LiveBlock[]
   fifo: FifoState
   configuredSec: number
   toolSettleDelayMs: number
@@ -277,7 +284,7 @@ export function createMachine(deps: MachineDeps): Core {
     directWake: null,
     delivery: createLedger(),
     zero: zeroClearAll(),
-    openBlocks: [],
+    window: [],
     fifo: { items: [], timer: null },
     configuredSec: outputIntervalSec,
     toolSettleDelayMs,
@@ -396,67 +403,54 @@ function latestSnapshot(machine: MachineState): BlockMetrics {
   return latest === null ? {} : { ...latest }
 }
 
-function startWindow(machine: MachineState, block: AssistantBlock | ToolBlock) {
+/** flush.ts 窄视图（fifo-restructure §8）：状态经 machine 引用活读（zero/status/configuredSec 会被重赋值）。 */
+function flushView(machine: MachineState): FlushView {
+  return {
+    state: machine,
+    deps: machine.deps,
+    deliveryEmpty: () => ledgerSize(machine.delivery) === 0,
+    currentCtx: () => currentCtx(machine),
+    enqueue: (text) => { enqueue(machine, text) },
+  }
+}
+
+/**
+ * 工具窗口（fifo-restructure §3.1）：窗口 tick 驱动入 FIFO 时机，window 成员资格
+ * 同时是 A 的 call 并入资格；result 回填资格不看窗口（判 owner done）。
+ * toolSettleDelayMs=0 时同步迁移（不能等 0ms timer：随后同 step 的 tool/call 查不到
+ * window 中的 A，建独立 B）；timer 只入队（design §1 纪律 1），迟到 tick 在 handleTick
+ * 消费时按 window 成员资格 no-op。
+ */
+function startWindow(machine: MachineState, block: LiveBlock) {
   if (machine.toolSettleDelayMs === 0) {
-    emitClose(machine, block)
+    enterFifo(flushView(machine), block)
     return
   }
-  block.deadline = machine.deps.clock.now() + machine.toolSettleDelayMs
-  // timer 只入队（design §1 纪律 1）：到点 pushEvent tick；块是否已 closed 的
-  // 判定挪到 handleTick 消费时（迟到 tick no-op）。
   block.timer = machine.deps.clock.setTimeout(
     () => machine.deps.pushEvent({ type: 'tick', kind: 'tool', id: block.id }),
     machine.toolSettleDelayMs,
   )
 }
 
-function closeBlock(machine: MachineState, block: CompleteBlock): FifoItem | null {
-  if ((block as AssistantBlock).closed) return null
-  ;(block as AssistantBlock).closed = true
-  machine.deps.clock.clearTimeout((block as AssistantBlock).timer)
-  const index = machine.openBlocks.indexOf(block)
-  if (index !== -1) machine.openBlocks.splice(index, 1)
-  const item = finalize(block, machine.deps)
-  if (item === null && block.kind === 'assistant') clearEmptyTarget(machine, block.id)
-  return item
-}
-
 /**
- * C/E/N/回合结束提示：创建即入 FIFO。先关闭仍开放的 A/B（保序规则，output-flow §1），
- * FIFO 顺序才是块的创建顺序。A/B 自己的关闭走 emitClose/startWindow，不经过这里，
- * 所以不会连带关闭并行的 A/B。
+ * C/E/N/回合结束提示：创建时定稿（sealed 项，fifo-restructure §3.2 规则 2）。
+ * finalize 空早退在 drainWindow 之前——空块不入 FIFO、不触发保序收入（0 间隔等价：
+ * 空 C/N 不会提前封口窗口中的 A）。非空时先静默迁移窗口块再入队，FIFO 顺序 = 创建序。
  */
 function emit(machine: MachineState, block: CompleteBlock) {
   const item = finalize(block, machine.deps)
   if (item === null) return
-  drainOpenBlocks(machine)
+  drainWindow(flushView(machine))
   pushItem(machine, item)
 }
 
-function emitClose(machine: MachineState, block: CompleteBlock) {
-  const item = closeBlock(machine, block)
-  if (item !== null) pushItem(machine, item)
-}
-
-/**
- * 按创建顺序关闭开放块并入 FIFO（不 pump）。`count` 省略或等于开放块数 = 全部关闭；
- * 传某个块的下标 = 只关闭比它更早创建的块（保序规则的唯一例外，见 onToolResult）。
- */
-function drainOpenBlocks(machine: MachineState, count = machine.openBlocks.length) {
-  for (const block of machine.openBlocks.slice(0, count)) {
-    const item = closeBlock(machine, block)
-    if (item !== null) machine.fifo.items.push(item)
-  }
-}
-
 function pushItem(machine: MachineState, item: FifoItem) {
-  if (item === null) return
   fifoPush(machine.fifo, item)
-  pump(machine)
+  pump(flushView(machine))
 }
 
 function warnIfOpenB(machine: MachineState) {
-  if (machine.openBlocks.some(block => block.kind === 'tool')) {
+  if (machine.window.some(block => block.kind === 'tool')) {
     machine.deps.logger.warn('tool block still open at boundary')
   }
 }
@@ -479,10 +473,10 @@ function renderRealtime(machine: MachineState, block: Block): void {
   enqueue(machine, String(text))
 }
 
-/** 非预期 tool/call：不建 B、不开窗口；登记名字只为给随后到达的结果用（ownerId -1 = 不属于任何块）。 */
+/** 非预期 tool/call：不建 B、不开窗口；登记名字与参数只为给随后到达的结果用（block 缺省 = 无 owner，迟到结果按 C）。 */
 function unexpectedCall(machine: MachineState, call: ToolCallData): void {
   machine.deps.logger.warn('unexpected tool/call: its step/turn already ended', { callId: call.callId, turn: call.turn, step: call.step })
-  setTool(machine.calls, call.callId, call.name, -1)
+  setTool(machine.calls, call.callId, call.name, undefined, call.arguments)
   renderRealtime(machine, {
     kind: 'unexpected', variant: 'call', name: call.name, argsRaw: call.arguments, callId: call.callId,
   })
@@ -498,6 +492,7 @@ function unexpectedResult(machine: MachineState, callId: string | undefined, dat
     variant: 'result',
     name: record !== undefined && record !== null ? record.name : `callId ${callId ?? '?'}`,
     callId,
+    argsRaw: record !== undefined && record !== null ? record.argsRaw : undefined,
     result: makeToolResult(data),
   })
 }
@@ -512,10 +507,8 @@ function adoptTargets(machine: MachineState, assistant: AssistantBlock) {
   zeroAdoptTargets(machine.zero, assistant.id, ledgerSize(machine.delivery) === 0)
 }
 
-function clearEmptyTarget(machine: MachineState, assistantId: number) {
-  const result = zeroClearEmptyTarget(machine.zero, assistantId)
-  if (result.userCleared) settleUser(machine)
-}
+// 空目标 A 的清因（clearEmptyTarget + settleUser）移入 flush.ts 的 flushFifo
+// （fifo-restructure §3.3：空 A 在 flush render 后判定并清因）。
 
 /**
  * claimed 未可见一律 WARN：claimed 的条目要么是唤醒锚点（没发成功气泡，格留给 idle 标记），
@@ -595,7 +588,7 @@ function onAssistantMessage(machine: MachineState, event: SessionEventEnvelope) 
   failClaimed(machine)
   settleUser(machine)
   adoptTargets(machine, assistant)
-  machine.openBlocks.push(assistant)
+  machine.window.push(assistant)
   startWindow(machine, assistant)
 }
 
@@ -607,6 +600,18 @@ function onAssistantAttempt(machine: MachineState, event: SessionEventEnvelope) 
   emit(machine, makeAttempt(nextId(machine), records, latestSnapshot(machine)))
 }
 
+/**
+ * call 并入查找（fifo-restructure §3.1）：同 turn/step、仍在工具窗口的 A。
+ * 查找域仅 window——A 入 FIFO 即截止 call 并入（窗口到期与保序收入同效），此后同
+ * step call 建独立 B（块序与事件到达序一致）。!done 对 window 成员结构性恒真
+ * （flushFifo 先出队再置 done、reset 置 done 后即清容器），保留作防御。
+ */
+function findWindowAssistant(machine: MachineState, turn: number | undefined, step: number | undefined): AssistantBlock | undefined {
+  const match = (block: LiveBlock): block is AssistantBlock =>
+    block.kind === 'assistant' && !block.done && turn === block.turn && step === block.step
+  return machine.window.find(match)
+}
+
 function onToolCall(machine: MachineState, event: SessionEventEnvelope) {
   // 宿主边界收窄：tool/call 载荷。
   const call = event.data as ToolCallData
@@ -615,25 +620,22 @@ function onToolCall(machine: MachineState, event: SessionEventEnvelope) {
     return
   }
   if (stepEnded(machine, call.turn, call.step)) return unexpectedCall(machine, call)
-  const now = machine.deps.clock.now()
-  const assistant = machine.openBlocks.find(block => block.kind === 'assistant') as AssistantBlock | undefined
-  if (assistant !== undefined
-      && call.turn === assistant.turn
-      && call.step === assistant.step
-      && now < assistant.deadline) {
+  const assistant = findWindowAssistant(machine, call.turn, call.step)
+  if (assistant !== undefined) {
+    // 仅 window 命中（A 入 FIFO 即截止 call 并入；无 deadline 检查——deadline
+    // 已过、迁移 tick 未消费时 A 仍在 window，照常并入，见 §6 #15 已声明边界）。
     assistant.segments.push({ callId: call.callId, name: call.name, argsRaw: call.arguments })
-    setTool(machine.calls, call.callId, call.name, assistant.id)
+    setTool(machine.calls, call.callId, call.name, assistant, call.arguments)
     return
   }
-  if (assistant !== undefined) {
-    if (now < assistant.deadline) {
-      machine.deps.logger.warn('tool/call outside A turn/step window')
-    }
-    emitClose(machine, assistant)
+  const windowAssistant = machine.window.find(block => block.kind === 'assistant') as AssistantBlock | undefined
+  if (windowAssistant !== undefined && (call.turn !== windowAssistant.turn || call.step !== windowAssistant.step)) {
+    // call 与窗口 A 的 turn/step 不匹配（异常乱序）：A 居留不迁移，仅 warn。
+    machine.deps.logger.warn('tool/call outside A turn/step window')
   }
   const tool = makeTool(nextId(machine), call, latestSnapshot(machine))
-  setTool(machine.calls, call.callId, call.name, tool.id)
-  machine.openBlocks.push(tool)
+  setTool(machine.calls, call.callId, call.name, tool, call.arguments)
+  machine.window.push(tool)
   startWindow(machine, tool)
 }
 
@@ -655,18 +657,14 @@ function onToolResult(machine: MachineState, event: SessionEventEnvelope) {
   const emitResult = () => {
     emit(machine, makeResult(nextId(machine), record, result, latestSnapshot(machine), callId))
   }
-  const block = machine.openBlocks.find(candidate => candidate.id === record.ownerId)
-  if (block === undefined) {
+  const block = record.block
+  if (block === undefined || block.done) {
+    // 无 owner（非预期调用只登记名）或 owner 已随某次 flush 定稿：按 C 输出。
     emitResult()
     return
   }
-  const now = machine.deps.clock.now()
   if (block.kind === 'assistant') {
-    if (now >= block.deadline) {
-      emitClose(machine, block)
-      emitResult()
-      return
-    }
+    // A 回填不迁移：A 留在原容器等自己的窗口（fifo-restructure §3.1）。
     const segment = block.segments.find(candidate => candidate.callId === callId)
     if (segment === undefined) {
       machine.deps.logger.warn('tool result without segment', { callId })
@@ -676,21 +674,13 @@ function onToolResult(machine: MachineState, event: SessionEventEnvelope) {
     segment.result = result
     return
   }
-  // B（ownerId 命中的块必为工具块；原实现无运行时检查，此处仅类型收窄）
-  const toolBlock = block as ToolBlock
-  if (now < toolBlock.deadline) {
-    toolBlock.result = result
-    // 保序规则的唯一例外（output-flow §1）：B 因 tool/result 关闭时，可能还有更早创建、
-    // 仍开放的 B——先把它们按创建顺序关闭入 FIFO，再关闭自己。A 关闭时不会有其它开放的
-    // A/B，B 关闭时不会有开放的 A，所以只有这一处需要处理。
-    // 当前 DSH 走不到这里：结果按模型调用顺序提交、后建的 B 窗口更晚到期，更早的 B 总是
-    // 先关闭；保留为宿主行为变化时的兜底，正常流程下是空操作。
-    drainOpenBlocks(machine, machine.openBlocks.indexOf(toolBlock))
-    emitClose(machine, toolBlock)
-    return
+  // B 收到 result 立即入 FIFO（0 间隔「结果到达即发」锚点）；已在 FIFO 则仅回填（防重复入队）。
+  block.result = result
+  if (machine.window.includes(block)) {
+    // 乱序兜底（fifo-restructure §3.2 规则 4）：先迁移创建序更早的窗口块。
+    drainWindow(flushView(machine), block)
+    enterFifo(flushView(machine), block)
   }
-  emitClose(machine, toolBlock)
-  emitResult()
 }
 
 function onStepStart(machine: MachineState, event: SessionEventEnvelope) {
@@ -698,9 +688,9 @@ function onStepStart(machine: MachineState, event: SessionEventEnvelope) {
   const data = event.data as StepEventData
   machine.progress = { turn: data.turn, step: data.step, ended: false }
   warnIfOpenB(machine)
-  drainOpenBlocks(machine)
-  if (zeroEffectiveSec(machine.zero, machine.configuredSec) === 0) flush(machine, 'running')
-  else pump(machine)
+  drainWindow(flushView(machine))
+  if (zeroEffectiveSec(machine.zero, machine.configuredSec) === 0) flush(flushView(machine), 'running')
+  else pump(flushView(machine))
   beginStep(machine, event.time ?? machine.deps.clock.now())
 }
 
@@ -712,16 +702,58 @@ function onStepEnd(machine: MachineState, event: SessionEventEnvelope) {
 }
 
 /**
- * step/end 时仍开放的 B 始终没有结果（output-flow §2.2 异常）：关闭成完整块，
- * 内容由 renderer 输出为固定的未结束工具调用提示；窗口 timer 在 closeBlock 内清除。
+ * step/end 时该 step 无结果的 B（fifo-restructure §3.5 双容器扫描）：
+ * window 者标记 unfinished 后逐块迁移（逐块结算——现行行为，step/end 不在合并边界清单）；
+ * FIFO 居留者（窗口到期已入队、可并入 result）仅标记，随其后的 flush 定稿为警告行。
+ * 两条容器之外按调用登记再补两条（tool-renderers §4.6）：调用块此前已发出的另起一条实时警告；
+ * 已并入 A 但 A 尚未发出的调用段标为未结束，由 renderAssistant 用警告行替换。
  */
 function closeUnfinishedTools(machine: MachineState): void {
-  for (const block of [...machine.openBlocks]) {
+  for (const block of [...machine.window]) {
     if (block.kind !== 'tool') continue
     machine.deps.logger.warn('tool block still open at step/end: no result', { id: block.id, name: block.name })
     block.unfinished = true
-    emitClose(machine, block)
+    enterFifo(flushView(machine), block)
   }
+  for (const item of machine.fifo.items) {
+    if (!isLiveItem(item) || item.block.kind !== 'tool') continue
+    const block = item.block
+    if (block.unfinished === true || block.result !== undefined) continue
+    if (block.turn === machine.progress.turn && block.step === machine.progress.step) {
+      machine.deps.logger.warn('tool block still unfinished in fifo at step/end', { id: block.id, name: block.name })
+      block.unfinished = true
+    }
+  }
+  closeUnfinishedCalls(machine)
+}
+
+/**
+ * 未结束工具调用的两条补充（tool-renderers §4.6），按调用登记扫描（仍登记 = 仍无结果）：
+ * ① owner 已 done（调用块或所在 A 此前已发出）：另起一条实时警告；
+ * ② owner 是未发出的 A：把该调用段标为未结束。
+ * window / FIFO 里未 done 的 B 已由 closeUnfinishedTools 的两段容器扫描处理。已标记者不重复提示。
+ */
+function closeUnfinishedCalls(machine: MachineState): void {
+  for (const [callId, record] of machine.calls) {
+    if (record === null || record.block === undefined) continue
+    const block = record.block
+    if (block.kind === 'assistant') {
+      const segment = block.segments.find(candidate => candidate.callId === callId)
+      if (segment === undefined || segment.unfinished === true) continue
+      segment.unfinished = true
+      if (block.done) warnUnfinishedCall(machine, callId, record)
+    } else if (block.done && block.unfinished !== true) {
+      block.unfinished = true
+      warnUnfinishedCall(machine, callId, record)
+    }
+  }
+}
+
+/** 调用块此前已发出的未结束调用：另起一条实时警告——复用 B 未结束的渲染路径与文案，不入 FIFO、无 footer。 */
+function warnUnfinishedCall(machine: MachineState, callId: string, record: { name: string; argsRaw?: string }): void {
+  const notice = makeTool(nextId(machine), { callId, name: record.name, arguments: record.argsRaw ?? '' }, {})
+  notice.unfinished = true
+  renderRealtime(machine, notice)
 }
 
 function onTurnStart(machine: MachineState, event: SessionEventEnvelope) {
@@ -731,8 +763,8 @@ function onTurnStart(machine: MachineState, event: SessionEventEnvelope) {
   machine.compactSummary = undefined
   noteTurn(machine.zero)
   warnIfOpenB(machine)
-  drainOpenBlocks(machine)
-  flush(machine, 'running')
+  drainWindow(flushView(machine))
+  flush(flushView(machine), 'running')
 }
 
 function onTurnEnd(machine: MachineState, event: SessionEventEnvelope) {
@@ -787,7 +819,7 @@ function onRequestContext(machine: MachineState, event: SessionEventEnvelope) {
 function onCompactionStart(machine: MachineState, event: SessionEventEnvelope) {
   machine.compactSummary = undefined // 上一轮 summary 没等到 end（异常）：丢弃
   setCompaction(machine.zero, true)
-  restart(machine)
+  restart(flushView(machine))
   renderRealtime(machine, makeCompactStart(currentCtx(machine)))
 }
 
@@ -797,7 +829,7 @@ function onCompactionSummary(machine: MachineState, event: SessionEventEnvelope)
   const data = event.data as CompactionSummaryData
   machine.compactSummary = data.summary
   setCompaction(machine.zero, false)
-  restart(machine)
+  restart(flushView(machine))
 }
 
 function onCompactionEnd(machine: MachineState, event: SessionEventEnvelope) {
@@ -809,7 +841,7 @@ function onCompactionEnd(machine: MachineState, event: SessionEventEnvelope) {
   }
   if (machine.zero.compaction !== true) return // 压缩未打开：迟到的 end
   setCompaction(machine.zero, false)
-  restart(machine)
+  restart(flushView(machine))
   renderRealtime(machine, makeCompactAbort())
 }
 
@@ -858,20 +890,21 @@ function handleHostEvent(machine: MachineState, event: HostEvent) {
 
 /**
  * tick 事件消费（design §2 Tick）：timer 到点结果的语义执行。
- * tool：块仍开（openBlocks 可见）才 close——迟到 tick（已 close/reset）no-op，
- * closeBlock 内的 closed 标志防御保留。flush：走原 flush 主体（footerStatus
- * 取消费时 machine.status，入队序保证与 fire 时一致）。
+ * tool：块仍在 window 才迁移——迟到 tick（已迁移/已 reset）no-op，
+ * window 成员资格是 closed 删除后的唯一防线（fifo-restructure 不变量 4）。
+ * flush：走 flushFifo 主体（不动窗口；footerStatus 取消费时 machine.status，
+ * 入队序保证与 fire 时一致）。
  */
 function handleTick(machine: MachineState, event: TickEvent) {
   switch (event.kind) {
     case 'tool': {
-      const block = machine.openBlocks.find(candidate => candidate.id === event.id)
-      if (block === undefined) return undefined // 块已 closed：迟到 tick，no-op
-      return emitClose(machine, block)
+      const block = machine.window.find(candidate => candidate.id === event.id)
+      if (block === undefined) return undefined // 块已迁移：迟到 tick，no-op
+      return enterFifo(flushView(machine), block)
     }
     case 'flush':
-      // interval 定时器到点：只发 FIFO 里已有的块，不关闭仍在工具窗口里的 A/B。
-      return flushFifo(machine)
+      // interval 定时器到点：只定稿 FIFO 里已有的块，不迁移仍在工具窗口里的 A/B。
+      return flushFifo(flushView(machine))
     default:
       return undefined
   }
@@ -915,14 +948,14 @@ function onStatus(machine: MachineState, next: string, wake: string | null = nul
   machine.directWake = null
   machine.zero = zeroClearAll()
   machine.compactSummary = undefined
-  const hadB = machine.openBlocks.some(block => block.kind === 'tool')
+  const hadB = machine.window.some(block => block.kind === 'tool')
   if (hadB) machine.deps.logger.warn('tool block still open at idle')
-  drainOpenBlocks(machine)
+  drainWindow(flushView(machine))
   clearCalls(machine.calls)
   if (hadB) {
-    flush(machine, 'running') // 空 FIFO：取消 timer 后 no-op
+    flush(flushView(machine), 'running') // 窗口 B 迁移后随 FIFO 既有块一起以 running footer 定稿，再发 D
     enqueue(machine, IDLE_TEXT)
-  } else if (!flush(machine, 'idle')) {
+  } else if (!flush(flushView(machine), 'idle')) {
     enqueue(machine, IDLE_TEXT)
   }
 }
@@ -1009,59 +1042,8 @@ function currentCtx(machine: MachineState): FooterCtx {
 }
 
 // ---------------------------------------------------------------- fifo / flush
-
-/**
- * 有块入 FIFO 后的处理。生效 0 时只发 FIFO 里已有的块（flushFifo）：这里不关闭
- * A/B——A/B 自己关闭后也会走到这里，一刀切会连带关掉并行的 B；其它块入 FIFO 前
- * 已在 emit 里关闭过开放的 A/B。
- */
-function pump(machine: MachineState) {
-  const sec = zeroEffectiveSec(machine.zero, machine.configuredSec)
-  if (sec === 0) {
-    cancelTimer(machine)
-    if (!fifoEmpty(machine.fifo)) flushFifo(machine)
-    return
-  }
-  if (!fifoEmpty(machine.fifo)) {
-    // 到点回调在 fifo.ts 内入队 {type:'tick',kind:'flush'}，消费走 handleTick。
-    ensureTimer(machine, sec)
-  }
-}
-
-/** 原因/配置变化后的处理：生效 0 做完整 flush（含开放的 A/B）；否则只维护定时器。 */
-function restart(machine: MachineState) {
-  cancelTimer(machine)
-  const sec = zeroEffectiveSec(machine.zero, machine.configuredSec)
-  if (sec === 0) {
-    flush(machine)
-    return
-  }
-  if (!fifoEmpty(machine.fifo)) ensureTimer(machine, sec)
-}
-
-/**
- * 完整 flush（output-flow 保序规则）：先关闭仍开放的 A/B 入 FIFO，再把 FIFO 合成一个
- * 气泡发出。除 interval 定时器到点外的 flush 都走这里。
- */
-function flush(machine: MachineState, footerStatus: 'running' | 'idle' = machine.status): boolean {
-  drainOpenBlocks(machine)
-  return flushFifo(machine, footerStatus)
-}
-
-/** 只发送 FIFO 里已有的块，不关闭仍在工具窗口里的 A/B。 */
-function flushFifo(machine: MachineState, footerStatus: 'running' | 'idle' = machine.status): boolean {
-  cancelTimer(machine)
-  if (fifoEmpty(machine.fifo)) return false
-  const batch = spliceAll(machine.fifo)
-  const last = batch[batch.length - 1] as FifoItem
-  const prefs = machine.deps.prefsSnapshot()
-  const text = joinSections(batch.map(item => item.text), prefs)
-    + footerSeparator(prefs)
-    + machine.deps.footer(footerStatus, currentCtx(machine), last.metrics)
-  enqueue(machine, text)
-  clearSentTargets(machine.zero, new Set(batch.map(item => item.id)))
-  return true
-}
+// pump / restart / flush / flushFifo / drainWindow / enterFifo 移入 flush.ts
+// （fifo-restructure §8 定稿管道，窄视图注入）；machine 侧统一经 flushView(machine) 调用。
 
 /**
  * 入 send actor 并返回 { seq, promise }（seq 与 sendRealtime 同一序号空间）。
@@ -1093,7 +1075,7 @@ function inputBegin(machine: MachineState, id: string, options: { steer?: boolea
     steer: Boolean(options.steer) && machine.status === 'running',
   })
   noteUser(machine.zero)
-  restart(machine)
+  restart(flushView(machine))
   return true
 }
 
@@ -1112,19 +1094,19 @@ function onInteractionStart(machine: MachineState): InteractionToken {
     machine.deps.logger.warn('interaction already active')
   }
   startInteraction(machine.zero, token)
-  restart(machine)
+  restart(flushView(machine))
   return token
 }
 
 function onInteractionEnd(machine: MachineState, token: InteractionToken): boolean {
   if (!zeroEndInteraction(machine.zero, token)) return false
-  restart(machine)
+  restart(flushView(machine))
   return true
 }
 
 function setOutputInterval(machine: MachineState, sec: number) {
   machine.configuredSec = sec
-  restart(machine)
+  restart(flushView(machine))
 }
 
 function attachMainAgent(machine: MachineState, agent: Agent) {
@@ -1141,11 +1123,15 @@ function attachMainAgent(machine: MachineState, agent: Agent) {
 function resetOutputState(machine: MachineState) {
   machine.runAnchor = null
   machine.directWake = null
-  for (const block of [...machine.openBlocks]) {
-    (block as AssistantBlock).closed = true
-    machine.deps.clock.clearTimeout((block as AssistantBlock).timer)
+  // 两容器块置 done（fifo-restructure §3.6）：此后无任何路径可再渲染/回填它们。
+  for (const block of machine.window) {
+    block.done = true
+    machine.deps.clock.clearTimeout(block.timer)
   }
-  machine.openBlocks.length = 0
+  machine.window.length = 0
+  for (const item of machine.fifo.items) {
+    if (isLiveItem(item)) item.block.done = true
+  }
   machine.fifo.items.length = 0
   cancelTimer(machine)
   machine.zero = zeroClearAll()
@@ -1192,15 +1178,26 @@ function inspect(machine: MachineState) {
       interaction: machine.zero.interaction,
       compaction: machine.zero.compaction,
     },
-    openBlocks: machine.openBlocks.map(block => ({
+    window: machine.window.map(block => ({
       id: block.id,
       kind: block.kind,
-      closed: (block as AssistantBlock).closed,
-      deadline: (block as AssistantBlock).deadline,
+      done: block.done,
       segments: block.kind === 'assistant' ? block.segments.length : undefined,
       hasResult: block.kind === 'tool' ? block.result !== undefined : undefined,
+      unfinished: block.kind === 'tool' ? block.unfinished === true : undefined,
     })),
-    fifo: machine.fifo.items.map(item => ({ id: item.id, text: item.text, metrics: { ...item.metrics } })),
+    fifo: machine.fifo.items.map(item => isLiveItem(item)
+      ? {
+          id: item.block.id,
+          kind: item.block.kind,
+          live: true,
+          done: item.block.done,
+          segments: item.block.kind === 'assistant' ? item.block.segments.length : undefined,
+          hasResult: item.block.kind === 'tool' ? item.block.result !== undefined : undefined,
+          unfinished: item.block.kind === 'tool' ? item.block.unfinished === true : undefined,
+          metrics: { ...item.block.metrics },
+        }
+      : { id: item.id, text: item.text, metrics: { ...item.metrics } }),
     timer: machine.fifo.timer,
     metrics: {
       ctxWindow: machine.metrics.ctxWindow,

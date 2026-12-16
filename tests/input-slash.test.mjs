@@ -1,7 +1,25 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { parseSlash } from '../dist/input/slash.js'
+import { parseSessionsWindow, parseSlash } from '../dist/input/slash.js'
 import { createHost } from './input-helpers.mjs'
+
+test('parseSessionsWindow maps argument grammar to a 0-based half-open slice', () => {
+  assert.deepEqual(parseSessionsWindow(''), { from: 0, to: 10 })
+  assert.deepEqual(parseSessionsWindow('   '), { from: 0, to: 10 })
+  assert.deepEqual(parseSessionsWindow('5'), { from: 0, to: 5 })
+  assert.deepEqual(parseSessionsWindow(' 12 '), { from: 0, to: 12 })
+  assert.deepEqual(parseSessionsWindow('-1'), { from: 0, to: Infinity })
+  assert.deepEqual(parseSessionsWindow('3 7'), { from: 2, to: 7 })
+  assert.deepEqual(parseSessionsWindow('1 2'), { from: 0, to: 2 })
+  assert.deepEqual(parseSessionsWindow(' 4  9 '), { from: 3, to: 9 })
+})
+
+test('parseSessionsWindow rejects illegal forms as usage errors', () => {
+  for (const args of ['1 1', '7 3', '1 -1', '-1 5', '0', '00 3', '0 3', '-2', '1.5', 'abc', '3 x',
+    '1 2 3', '1 2 extra', '-1 -1', '999999999999999999999', '1 999999999999999999999', '5,']) {
+    assert.equal(parseSessionsWindow(args), null, `args=${JSON.stringify(args)}`)
+  }
+})
 
 test('parseSlash matches dsh-tui grammar without trimming', () => {
   assert.deepEqual(parseSlash('/status'), { name: 'status', rawInput: '' })

@@ -65,21 +65,26 @@ export function createFakeSession({
   cwd = '/tmp/dsh-imi-acceptance',
   origin = 'main',
   clock,
+  events: initialEvents,
+  header: headerOverrides = {},
+  inheritedEventCount = 0,
 } = {}) {
-  const events = []
-  let seq = 0
+  // 事件 seq 与真实宿主同口径：从 0 连续（seq = 数组下标）。
+  // initialEvents（seed 复制）自带 seq，追加从 events.length 续编。
+  const events = initialEvents !== undefined ? [...initialEvents] : []
   let appending = false
 
   const session = {
-    header: { id, cwd, origin, createdAt: clock?.now?.() ?? 0 },
+    header: { id, cwd, origin, createdAt: clock?.now?.() ?? 0, ...headerOverrides },
     get id() { return id },
     events,
+    inheritedEventCount,
     onEvent: null,
     append(type, data, { time } = {}) {
       if (appending) throw new Error('fake session: append reentered')
       appending = true
       try {
-        const event = { seq: ++seq, type, time: time ?? clock.now(), data }
+        const event = { seq: events.length, type, time: time ?? clock.now(), data }
         events.push(event)
         session.onEvent?.(session, event)
         return event
@@ -87,6 +92,7 @@ export function createFakeSession({
         appending = false
       }
     },
+    snapshotEvents() { return [...events] },
   }
   return session
 }

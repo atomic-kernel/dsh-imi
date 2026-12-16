@@ -13,6 +13,10 @@ export const RESULT_CODES = Object.freeze({
   SAME: 'same',
   ERROR: 'error',
   USAGE: 'usage',
+  NO_SESSION: 'no-session',
+  CREATE_FAILED: 'create-failed',
+  FIRST_MESSAGE: 'first-message',
+  FAMILY_TOO_LARGE: 'family-too-large',
 })
 
 export const WARN = Object.freeze({
@@ -31,6 +35,10 @@ export type SessionResult =
   | { code: 'load-failed'; id: string; error: string; interrupted: boolean; warnings?: string[] }
   | { code: 'same'; id: string }
   | { code: 'error'; reason: string }
+  | { code: 'no-session' }
+  | { code: 'create-failed'; reason: string }
+  | { code: 'first-message' }
+  | { code: 'family-too-large'; count: number }
   | { code: 'unavailable' }
   | { code: 'invalid'; [key: string]: unknown }
 
@@ -83,4 +91,24 @@ export function same(id: string): SessionResult {
 
 export function error(reason: string): SessionResult {
   return { code: RESULT_CODES.ERROR, reason }
+}
+
+/** rewind/fork/tree：无会话（input 层另有本地 gate，此为 controller 侧防御）。 */
+export function noSession(): SessionResult {
+  return { code: RESULT_CODES.NO_SESSION }
+}
+
+/** rewind/fork/tree：复制历史创建新分支失败（含读取/构造/attach 失败）。 */
+export function createFailed(reason: string): SessionResult {
+  return { code: RESULT_CODES.CREATE_FAILED, reason }
+}
+
+/** /tree：根会话首条消息所在轮不可回退。 */
+export function firstMessage(): SessionResult {
+  return { code: RESULT_CODES.FIRST_MESSAGE }
+}
+
+/** /tree-list：家族超过 24 个会话，报错不显示。 */
+export function familyTooLarge(count: number): SessionResult {
+  return { code: RESULT_CODES.FAMILY_TOO_LARGE, count }
 }

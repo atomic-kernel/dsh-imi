@@ -208,8 +208,12 @@ test('/show-* display and usage replies are user-visible and non-persistent', as
   const h = await host()
   try {
     await h.inputText('/show-thinking on 5')
-    assert.deepEqual(h.texts.slice(-1), ['思考：on，最多 5 行。'])
+    assert.deepEqual(h.texts.slice(-1), ['思考：on，最多 5 行，每行 60 字符。'])
+    await h.inputText('/show-thinking on 5 80')
+    assert.deepEqual(h.texts.slice(-1), ['思考：on，最多 5 行，每行 80 字符。'])
     await h.inputText('/show-thinking bad')
+    assert.deepEqual(h.texts.slice(-1), [SHOW_THINKING_USAGE])
+    await h.inputText('/show-thinking on 5 0')
     assert.deepEqual(h.texts.slice(-1), [SHOW_THINKING_USAGE])
     await h.inputText('/show-tools')
     assert.deepEqual(h.texts.slice(-1), ['工具调用过滤：/.*/，命令行最多 1 行。'])

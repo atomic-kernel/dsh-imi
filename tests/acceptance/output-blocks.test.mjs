@@ -176,7 +176,7 @@ test('a tool call or result arriving after its step ended is unexpected: realtim
     `${UNEXPECTED_RESULT_TAG} bash(callId: late-call)\nlate body`,
   ])
   for (const text of h.texts()) assertNoFooter(text)
-  assert.equal(h.inspect().openBlocks.length, 0)
+  assert.equal(h.inspect().window.length, 0)
 })
 
 test('a B still open at step/end is closed as an unfinished-tool block: one WARNING line, in the FIFO with a footer', async () => {
@@ -190,7 +190,7 @@ test('a B still open at step/end is closed as an unfinished-tool block: one WARN
 
   assertSendTexts(h.texts(), [`${UNFINISHED_CALL_TAG} bash(callId: c1)\nctx --/-- (--%) · running · -- tps · ttft --`])
   assertFooter(h.texts()[0], { status: 'running' })
-  assert.equal(h.inspect().openBlocks.length, 0)
+  assert.equal(h.inspect().window.length, 0)
   assert.ok(h.warnings.some(line => line.includes('step/end')))
 })
 
@@ -203,7 +203,7 @@ test('a result after turn/end keeps its tool name; the still-open B does not abs
   await h.settle()
 
   assertSendTexts(h.texts(), [`${UNEXPECTED_RESULT_TAG} bash(callId: c1)\ntoo late`])
-  assert.equal(h.inspect().openBlocks[0].hasResult, false)
+  assert.equal(h.inspect().window[0].hasResult, false)
 })
 
 test('attempt block renders thinking/body and the warning, then idle closes with D', async () => {

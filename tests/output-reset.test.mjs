@@ -13,7 +13,7 @@ test('resetOutputState drops open blocks/FIFO/timers/ledger and sends one DISCAR
   const state = h.inspect()
   assert.equal(state.mainAgent, null)
   assert.equal(state.status, 'idle')
-  assert.equal(state.openBlocks.length, 0)
+  assert.equal(state.window.length, 0)
   assert.equal(state.fifo.length, 0)
   assert.equal(state.delivery.size, 0)
   assert.deepEqual(state.zero, { user: undefined, turn: undefined, interaction: undefined, compaction: false })

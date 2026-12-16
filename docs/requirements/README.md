@@ -16,7 +16,8 @@
 - [完整块与输出顺序](output-flow.md)：正文/工具/尝试/异步通知/回合结束提示块的生成、压缩块 K 的实时输出、FIFO/flush、临时零间隔（含压缩）与目标 A、实时旁路、N 白名单的边界。
 - [状态显示与转变时序](status-flow.md)：计数规则、idle 标记、running→idle / idle→running、未结算用户消息/可见 N/自动唤醒标记证据、D/N/自动标记顺序一致性。
 - [状态与底栏](status-footer.md)：footer、tps/ttft/ctx、idle 提示与 N 指标。
-- [工具与渲染](tools-and-rendering.md)：bash/read/write/edit/问卷/子 agent/通用 fallback。
+- [工具与渲染](tools-and-rendering.md)：术语、总则（三部分与控制开关、并入结果的判断、结果文本、格式、预算分配）、分隔与拼接、通用工具兜底、错误、结果气泡、问卷、`/show-*` 的渲染效果。
+- [专用工具渲染](tools/)：`tools/` 下一工具一文件，共 16 个（bash、read、write、edit、glob、grep、present、job_output、job_kill、job_list、todo_write、apply_patch、subagent、send_message、create_goal、update_goal）的调用头、内容、结果文本、各情形的渲染与退回通用渲染的情形。
 - [命令与配置](commands-and-config.md)：命令表、running gate、参数、输出、profile/偏好。
 - [需求定义记录](definitions.md)：本轮定义、明确不做、审核重点。
 
@@ -25,7 +26,7 @@
 - [完整块与输出顺序](output-flow.md)：块生成/flush/临时零间隔/实时旁路/回合结束提示；不写 footer 格式、渲染文本、命令语法、idle 标记/状态显示/顺序。
 - [状态显示与转变时序](status-flow.md)：计数/状态证据、idle 标记、running/idle 转变时序、D/N/自动标记/用户消息顺序；依赖 output-flow，不重复定义块/FIFO/flush。
 - [状态与底栏](status-footer.md)：footer 格式、状态显示、指标取值；发送时机关联 output-flow，idle 标记/状态证据关联 status-flow。
-- [工具与渲染](tools-and-rendering.md)：渲染文本、截断、`/show-*` 的渲染效果；可见性/顺序/FIFO 关联 output-flow。
+- [工具与渲染](tools-and-rendering.md)（含 [专用工具渲染](tools/)）：通用渲染规则（三部分与控制开关、并入结果的判断、预算分配、分隔、错误、结果气泡、通用工具兜底）、各专用工具的细节（`tools/`）、截断、`/show-*` 的渲染效果；可见性/顺序/FIFO 关联 output-flow。
 - [命令与配置](commands-and-config.md)：命令语法、默认值、回复、配置；输出行为关联 output-flow，渲染效果关联 tools-and-rendering。
 - [Agent presets 与 `/preset`](agent-presets.md)：preset 名册、`/preset` 语法/回复/gate、会话锁定、持久化与 preset-patch 配置。
 
@@ -47,7 +48,7 @@
 
 - **UB 按原因判定，不按“看起来像失败”的文案判定。** 只有非预期错误才算 UB：
   - 发送通道最终失败：`imi_backend_send` 返回 false/抛错（断连、无输出点、平台超时/拒绝、重试耗尽等）。可见标志是 `[发送失败] 消息未送达。`。
-  - core/backend 事件处理未捕获异常，或命中设计明确标注“正常不会发生”的分支/不变量（如 open B 跨 `step/start`/idle、主 agent 事件错配、render 抛错、发送链状态损坏）。可见标志是 `[ERROR] dsh-imi内部异常`。
+  - core/backend 事件处理未捕获异常，或命中设计明确标注“正常不会发生”的分支/不变量（如可并入 result 的 B 跨 `step/start`/idle、主 agent 事件错配、render 抛错、发送链状态损坏）。可见标志是 `[ERROR] dsh-imi内部异常`。
   - 失败气泡自身也发送失败。
   - 其它系统已无法按状态机继续处理的情况。
 - **以下都不是 UB**：命令参数/路径/无会话/找不到/占用/`/model`/`/effort`/`/permission` 无效、skill 执行失败、审批允许/拒绝/取消、问卷指导/翻页/取消、DSH 明确报告的 turn 结果（`completed`/`max-tokens`/`aborted`/`blocked`/`error`）、预期输入丢弃/未送达、非预期工具事件（所属 step/turn 结束后才到达的 `tool/call`/`tool/result`、没有对应调用的结果）、已显式忽略的迟到/重复事件、backend 内部正常重连/重试。

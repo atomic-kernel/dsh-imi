@@ -196,18 +196,18 @@ test('tool window timer enqueues a tick; consumption closes the block', () => {
 
   machine.handleHostEvent(sessionEvent('step/start', { turn: 1, step: 1 }, clock))
   machine.handleHostEvent(sessionEvent('assistant/message', assistantData('hi'), clock))
-  assert.equal(machine.inspect().openBlocks.length, 1)
-  const blockId = machine.inspect().openBlocks[0].id
+  assert.equal(machine.inspect().window.length, 1)
+  const blockId = machine.inspect().window[0].id
 
   clock.advance(100) // deadline 到点：回调只入队
   assert.deepEqual(events, [{ type: 'tick', kind: 'tool', id: blockId }])
-  assert.equal(machine.inspect().openBlocks.length, 1) // 未消费：块仍开
+  assert.equal(machine.inspect().window.length, 1) // 未消费：块仍开
 
   machine.handleTick(events[0])
-  assert.equal(machine.inspect().openBlocks.length, 0)
+  assert.equal(machine.inspect().window.length, 0)
   assert.equal(machine.inspect().fifo.length, 0) // 零间隔：close 即 flush 出 FIFO
 
-  // 迟到 tick（同 id 再到一次）：块已 closed，no-op。
+  // 迟到 tick（同 id 再到一次）：块已迁移，no-op。
   machine.handleTick({ type: 'tick', kind: 'tool', id: blockId })
   assert.equal(machine.inspect().fifo.length, 0)
 })

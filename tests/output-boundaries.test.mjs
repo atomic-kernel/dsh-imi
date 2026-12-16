@@ -14,7 +14,7 @@ test('step/start drains open A and flushes with running footer after boundary', 
   await h.settle()
   assert.equal(h.sent.length, 1)
   assert.match(h.sent[0], /^hello\nfooter:running$/)
-  assert.equal(h.inspect().openBlocks.length, 0)
+  assert.equal(h.inspect().window.length, 0)
 })
 
 test('turn/end does not flush or close A; next turn/start does', async () => {
@@ -25,8 +25,8 @@ test('turn/end does not flush or close A; next turn/start does', async () => {
   h.emitSession({ type: 'turn/end', time: h.clock.now(), data: { turn: 1, reason: { kind: 'completed' } } })
   await h.settle()
   assert.equal(h.sent.length, 0)
-  assert.equal(h.inspect().openBlocks.length, 1)
-  const open = h.inspect().openBlocks[0]
+  assert.equal(h.inspect().window.length, 1)
+  const open = h.inspect().window[0]
   assert.equal(open.kind, 'assistant')
   h.turnStart(2)
   await h.settle()
@@ -68,11 +68,11 @@ test('step/end closes a still-open B as an unfinished-tool block: flushed, timer
   h.turnStart(1)
   h.stepStart(1, 1)
   h.toolCall({ callId: 'c1', name: 'bash' })
-  assert.equal(h.inspect().openBlocks.length, 1)
+  assert.equal(h.inspect().window.length, 1)
   h.stepEnd(1, 1)
   await h.settle()
   assert.deepEqual(h.sent, ['unfinished-tool:bash\nfooter:running'])
-  assert.equal(h.inspect().openBlocks.length, 0)
+  assert.equal(h.inspect().window.length, 0)
   assert.equal(h.clock.pending(), 0) // 窗口 timer 已清
   assert.ok(h.warnings.some(args => String(args[0]).includes('step/end')))
 
@@ -142,7 +142,7 @@ test('non-completed turn/end closes open A first so the notice follows the body'
   h.assistantMessage({ text: 'half' })
   h.emitSession({ type: 'turn/end', time: h.clock.now(), data: { turn: 1, reason: { kind: 'max-tokens' } } })
   await h.settle()
-  assert.equal(h.inspect().openBlocks.length, 0)
+  assert.equal(h.inspect().window.length, 0)
   assert.deepEqual(h.sent, [`half\n\n${TURN_MAX_TOKENS_TEXT}\nfooter:running`])
 })
 
@@ -165,12 +165,12 @@ test('a non-A/B block entering the FIFO closes the open B first: creation order'
   h.toolCall({ callId: 'c1', name: 'read' }) // 被 A 吸收
   h.clock.advance(600) // A 窗口到期：c1 没有结果，A 先发出
   h.toolCall({ callId: 'c2', name: 'bash' }) // A 已关 → B2 开放
-  assert.deepEqual(h.inspect().openBlocks.map(block => block.kind), ['tool'])
+  assert.deepEqual(h.inspect().window.map(block => block.kind), ['tool'])
   await h.settle()
   h.clock.advance(100)
   h.toolResult({ callId: 'c1', text: 'r1' }) // A 已关 → C
   await h.settle()
-  assert.deepEqual(h.inspect().openBlocks, [])
+  assert.deepEqual(h.inspect().window, [])
   // B2 先于 C 入 FIFO，同一个气泡里 B2 在前。
   assert.deepEqual(h.sent, [
     'A[answer]\nfooter:running',
@@ -185,7 +185,7 @@ test('a B closing does not close a parallel B: each keeps waiting for its own re
   h.clock.advance(100)
   h.toolResult({ callId: 'c1', text: 'r1' })
   await h.settle()
-  assert.deepEqual(h.inspect().openBlocks.map(block => block.kind), ['tool'])
+  assert.deepEqual(h.inspect().window.map(block => block.kind), ['tool'])
   h.clock.advance(100)
   h.toolResult({ callId: 'c2', text: 'r2' })
   await h.settle()
@@ -207,8 +207,8 @@ test('a B closed by its result first closes the older B still open (sole excepti
   await h.settle()
   // B1 先入 FIFO（只有调用信息），B2 带结果在后；更晚的 B3 不受影响，继续等自己的结果。
   assert.deepEqual(h.sent, ['B[bash]\n\nB[grep+result]\nfooter:running'])
-  assert.deepEqual(h.inspect().openBlocks.map(block => block.kind), ['tool'])
-  assert.equal(h.inspect().openBlocks[0].hasResult, false)
+  assert.deepEqual(h.inspect().window.map(block => block.kind), ['tool'])
+  assert.equal(h.inspect().window[0].hasResult, false)
   h.clock.advance(100)
   h.toolResult({ callId: 'c3', text: 'r3' })
   await h.settle()
@@ -220,7 +220,7 @@ test('user input inside the tool window closes and flushes the open A', async ()
   h.assistantMessage({ text: 'answer' })
   h.machine.inputBegin('m2', { steer: true })
   await h.settle()
-  assert.deepEqual(h.inspect().openBlocks, [])
+  assert.deepEqual(h.inspect().window, [])
   assert.deepEqual(h.sent, ['A[answer]\nfooter:running'])
 })
 
@@ -229,7 +229,7 @@ test('user input inside the tool window closes and flushes the open B; its late 
   h.toolCall({ callId: 'c1', name: 'bash' })
   h.machine.inputBegin('m2', { steer: true })
   await h.settle()
-  assert.deepEqual(h.inspect().openBlocks, [])
+  assert.deepEqual(h.inspect().window, [])
   assert.deepEqual(h.sent, ['B[bash]\nfooter:running'])
   // 窗口已随用户输入关闭：之后到达的结果没有可回填的 B，按 C 独立输出。
   h.toolResult({ callId: 'c1', text: 'out' })
@@ -290,7 +290,7 @@ test('interval timer tick flushes the FIFO only and leaves an open A inside its 
   h.clock.advance(400) // t=3600：定时器到点
   await h.settle()
   assert.deepEqual(h.sent, ['B[bash]\nfooter:running'])
-  assert.deepEqual(h.inspect().openBlocks.map(block => block.kind), ['assistant'])
+  assert.deepEqual(h.inspect().window.map(block => block.kind), ['assistant'])
 })
 
 const endTurn = (h, turn, reason) => h.emitSession({ type: 'turn/end', time: h.clock.now(), data: { turn, reason } })

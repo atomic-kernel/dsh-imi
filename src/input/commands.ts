@@ -1,14 +1,36 @@
-// 20 条核心命令：gate、参数、session 结果码→文案（design §7、§11、§12）。
+// 24 条核心命令：gate、参数、session 结果码→文案（design §7、§11、§12）。
 // 命令不产生 agent user message；回复一律走 reply（sendRealtime，不 await）。
+// markdown 段落化白名单含 /rewind 列表（走 reply 默认路径）；/tree-list 树文本
+// 与输入框编辑气泡（原消息原文）走 raw，不被段落化改写。
 
 import { COMMANDS } from './command-catalog.js'
 import { runEsc } from './esc.js'
 import { isUserInvocable, renderSkills, skillView } from './skills.js'
-import { parseLineLimit, parseOutputInterval, parseShowRule, parseShowThinking } from './slash.js'
+import { parseLineLimit, parseOutputInterval, parseSessionsWindow, parseShowRule, parseShowThinking } from './slash.js'
 import * as T from './texts.js'
+import {
+  parseTreeWindowSpec, renderTreeText, resolveTreeWindow,
+  type TreeLabels, type TreeModel, type TreeWindowSpec,
+} from '../session/family.js'
 
-const COMPACTION_GATED = new Set(['new', 'resume', 'goal', 'preset'])
-const RUNNING_GATED = new Set(['new', 'model', 'preset'])
+const COMPACTION_GATED = new Set(['new', 'resume', 'goal', 'preset', 'rewind', 'fork', 'tree'])
+const RUNNING_GATED = new Set(['new', 'model', 'preset', 'rewind', 'fork', 'tree'])
+const RUNNING_GATE_TEXTS: Record<string, string> = {
+  new: T.NEW_RUNNING,
+  model: T.MODEL_RUNNING,
+  preset: T.PRESET_RUNNING,
+  rewind: T.REWIND_RUNNING,
+  fork: T.FORK_RUNNING,
+  tree: T.TREE_RUNNING,
+}
+
+/** /tree-list 渲染标签（固定文案单一来源 texts.ts）。 */
+const TREE_LABELS: TreeLabels = {
+  header: T.treeHeader,
+  noBody: T.TREE_NO_BODY,
+  currentMark: T.TREE_CURRENT_MARK,
+  cursor: T.TREE_CURSOR,
+}
 
 const hasWarnings = (res: unknown): boolean => Array.isArray((res as { warnings?: unknown[] } | null | undefined)?.warnings) && ((res as { warnings: unknown[] }).warnings.length > 0)
 
@@ -38,10 +60,26 @@ export function createCommands({ ctx, session, output, compact, presentation, cl
       return true
     }
     if (session.isRunning() && RUNNING_GATED.has(name)) {
-      reply(name === 'model' ? T.MODEL_RUNNING : name === 'preset' ? T.PRESET_RUNNING : T.NEW_RUNNING)
+      reply(RUNNING_GATE_TEXTS[name] ?? T.NEW_RUNNING)
       return true
     }
     return false
+  }
+
+  /** rewind/fork/tree/tree-list 的无会话检查（无会话时不可能 running/压缩中）。 */
+  function replyNoSession(): boolean {
+    if (session.currentAgent() !== null) return false
+    reply(T.NO_SESSION)
+    return true
+  }
+
+  /** /rewind、/tree 的序号/行号：正整数且安全整数（超大数归入用法错误，
+   * 避免 not-found 回显 1e+23 之类的失真）。 */
+  function parsePositiveIndex(arg: string): number | null {
+    if (!/^\d+$/u.test(arg)) return null
+    const value = Number(arg)
+    if (!Number.isSafeInteger(value) || value < 1) return null
+    return value
   }
 
   function logUnexpected(label: string, res: unknown) {
@@ -90,16 +128,18 @@ export function createCommands({ ctx, session, output, compact, presentation, cl
   }
 
   function sessionsText(res: unknown): string {
-    const view = res as { code?: string; items?: Array<{ id: string; cwd?: string | null; current?: boolean }> } | null | undefined
+    const view = res as { code?: string; items?: Array<{ index?: number; id: string; name?: string; cwd?: string | null; current?: boolean }> } | null | undefined
     if (view?.code !== 'ok') {
       logUnexpected('listSessions', res)
       return T.ERROR_COMMAND
     }
     const items = view.items ?? []
     if (items.length === 0) return T.NO_SESSIONS
-    return items.map((item, index) => {
+    return items.map(item => {
       const prefix = item.current === true ? '* ' : '  '
-      return `${prefix}${index + 1}. ${item.id} · ${item.cwd ?? '--'}`
+      // index 是全局排序序号（controller 保证），窗口不重排；名称空/缺失渲染 '--'。
+      const name = typeof item.name === 'string' && item.name !== '' ? item.name : '--'
+      return `${prefix}${item.index}. ${name} · ${item.id} · ${item.cwd ?? '--'}`
     }).join('\n')
   }
 
@@ -158,6 +198,57 @@ export function createCommands({ ctx, session, output, compact, presentation, cl
     }
   }
 
+  /** /rewind 无参列表（markdown 下走 reply 默认段落化——§3 白名单含它）。 */
+  function rewindListText(res: unknown): string {
+    const view = res as { code?: string; items?: string[]; more?: boolean } | null | undefined
+    if (view?.code === 'no-session') return T.NO_SESSION
+    if (view?.code !== 'ok') {
+      logUnexpected('listRewind', res)
+      return T.ERROR_COMMAND
+    }
+    const items = Array.isArray(view.items) ? view.items : []
+    if (items.length === 0) return T.REWIND_EMPTY
+    const lines = [T.REWIND_HEADER, ...items.map((preview, index) => `${index + 1}. ${preview}`)]
+    if (view.more === true) lines.push(T.REWIND_MORE)
+    return lines.join('\n')
+  }
+
+  /** rewind/tree 共用结果映射：回执状态气泡 +（u 行有原文时）紧随的输入框编辑气泡。 */
+  function replyBranchResult(
+    res: unknown,
+    replyOkForReply: (id: string) => string,
+    texts: { notFound: (n: string) => string; running: string },
+  ): void {
+    const view = res as { code?: string; id?: string; arg?: string; reason?: string; receipt?: string; restoreText?: string } | null | undefined
+    switch (view?.code) {
+      case 'ok': {
+        reply(view.receipt === 'reply' ? replyOkForReply(view.id ?? '') : T.rewindOk(view.id ?? ''))
+        if (typeof view.restoreText === 'string' && view.restoreText !== '') {
+          reply(view.restoreText, { raw: true })
+        }
+        return
+      }
+      case 'running':
+        reply(texts.running)
+        return
+      case 'no-session':
+        reply(T.NO_SESSION)
+        return
+      case 'not-found':
+        reply(texts.notFound(view.arg ?? ''))
+        return
+      case 'first-message':
+        reply(T.FIRST_MESSAGE)
+        return
+      case 'create-failed':
+        reply(T.rewindFailed(view.reason ?? ''))
+        return
+      default:
+        logUnexpected('branch create', res)
+        reply(T.ERROR_COMMAND)
+    }
+  }
+
   const handlers: Record<string, (raw: string) => void | Promise<void>> = {
     help() {
       reply(T.HELP)
@@ -177,10 +268,16 @@ export function createCommands({ ctx, session, output, compact, presentation, cl
       reply(renderSkills(items))
     },
 
-    async sessions() {
+    async sessions(raw) {
+      // 参数语法全部在 input 层收敛：controller 只收 {from, to} 切片（语法盲）。
+      const window = parseSessionsWindow(raw.trim())
+      if (window === null) {
+        reply(T.SESSIONS_USAGE)
+        return
+      }
       let res: unknown
       try {
-        res = await session.listSessions()
+        res = await session.listSessions(window)
       } catch (error) {
         logger.warn('[dsh-imi:input] listSessions failed: %o', error)
         res = { code: 'error' }
@@ -514,14 +611,14 @@ export function createCommands({ ctx, session, output, compact, presentation, cl
           reply(T.SHOW_THINKING_USAGE)
           return
         }
-        await session.setShowThinking(rule.enabled, rule.maxLines)
-        reply(T.showThinkingValue(rule.enabled, rule.maxLines))
+        await session.setShowThinking(rule.enabled, rule.maxLines, rule.maxWidth)
+        reply(T.showThinkingValue(rule.enabled, rule.maxLines, rule.maxWidth))
         return
       }
       const prefs = readPrefs()
       if (prefs === null) return
-      const view = prefs as { showThinking: { enabled: boolean; maxLines: number } }
-      reply(T.showThinkingValue(view.showThinking.enabled, view.showThinking.maxLines))
+      const view = prefs as { showThinking: { enabled: boolean; maxLines: number; maxWidth: number } }
+      reply(T.showThinkingValue(view.showThinking.enabled, view.showThinking.maxLines, view.showThinking.maxWidth))
     },
 
     async 'show-compact-summary'(raw) {
@@ -600,6 +697,126 @@ export function createCommands({ ctx, session, output, compact, presentation, cl
 
     compact() {
       compact.start()
+    },
+
+    async rewind(raw) {
+      if (replyNoSession()) return
+      if (gate('rewind')) return
+      const arg = raw.trim()
+      if (arg === '') {
+        let res: unknown
+        try {
+          res = await session.listRewind()
+        } catch (error) {
+          logger.warn('[dsh-imi:input] listRewind failed: %o', error)
+          res = { code: 'error' }
+        }
+        if (isClosed()) return
+        reply(rewindListText(res))
+        return
+      }
+      const index = parsePositiveIndex(arg)
+      if (index === null) {
+        reply(T.REWIND_USAGE)
+        return
+      }
+      let res: unknown
+      try {
+        res = await session.rewind(index)
+      } catch (error) {
+        logger.warn('[dsh-imi:input] rewind failed: %o', error)
+        res = { code: 'create-failed', reason: '未知错误' }
+      }
+      if (isClosed()) return
+      replyBranchResult(res, T.rewindOk, { notFound: T.rewindNotFound, running: T.REWIND_RUNNING })
+    },
+
+    async fork() {
+      if (replyNoSession()) return
+      if (gate('fork')) return
+      let res: unknown
+      try {
+        res = await session.forkSession()
+      } catch (error) {
+        logger.warn('[dsh-imi:input] forkSession failed: %o', error)
+        res = { code: 'create-failed', reason: '未知错误' }
+      }
+      if (isClosed()) return
+      const view = res as { code?: string; id?: string; reason?: string }
+      switch (view?.code) {
+        case 'ok':
+          reply(T.forkOk(view.id ?? ''))
+          return
+        case 'running':
+          reply(T.FORK_RUNNING)
+          return
+        case 'no-session':
+          reply(T.NO_SESSION)
+          return
+        case 'create-failed':
+          reply(T.forkFailed(view.reason ?? ''))
+          return
+        default:
+          logUnexpected('forkSession', res)
+          reply(T.ERROR_COMMAND)
+      }
+    },
+
+    async 'tree-list'(raw) {
+      if (replyNoSession()) return
+      const spec = parseTreeWindowSpec(raw)
+      if (spec === null) {
+        reply(T.TREE_LIST_USAGE)
+        return
+      }
+      let res: unknown
+      try {
+        res = await session.treeList(spec)
+      } catch (error) {
+        logger.warn('[dsh-imi:input] treeList failed: %o', error)
+        res = { code: 'error' }
+      }
+      if (isClosed()) return
+      const view = res as { code?: string; count?: number; tree?: TreeModel }
+      if (view?.code !== 'ok' || view.tree === undefined) {
+        if (view?.code === 'family-too-large') {
+          reply(T.familyTooLarge(view.count ?? 0))
+          return
+        }
+        if (view?.code === 'no-session') {
+          reply(T.NO_SESSION)
+          return
+        }
+        logUnexpected('treeList', res)
+        reply(T.ERROR_COMMAND)
+        return
+      }
+      const tree = view.tree
+      const window = resolveTreeWindow(spec, tree.currentLine, tree.totalRows)
+      if (window === null) {
+        reply(T.TREE_LIST_USAGE)
+        return
+      }
+      reply(renderTreeText(tree, window, TREE_LABELS), { raw: true })
+    },
+
+    async tree(raw) {
+      if (replyNoSession()) return
+      if (gate('tree')) return
+      const lineNo = parsePositiveIndex(raw.trim())
+      if (lineNo === null) {
+        reply(T.TREE_USAGE)
+        return
+      }
+      let res: unknown
+      try {
+        res = await session.treeRewind(lineNo)
+      } catch (error) {
+        logger.warn('[dsh-imi:input] treeRewind failed: %o', error)
+        res = { code: 'create-failed', reason: '未知错误' }
+      }
+      if (isClosed()) return
+      replyBranchResult(res, T.rewindReplyOk, { notFound: T.treeNotFound, running: T.TREE_RUNNING })
     },
   }
 

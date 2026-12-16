@@ -200,7 +200,7 @@ test('A15 generic error uses the normal call header plus the error marker', () =
   });
   assert.equal(
     render(block, prefs()),
-    '[mytool] ({"x":1})\n[dsh错误：工具失败]\nToolError: EACCES — denied',
+    '[mytool] ({"x":1})\n[工具执行失败]\nToolError: EACCES — denied',
   );
 });
 
@@ -216,7 +216,7 @@ test('A16 specialized error in A uses the same marker', () => {
   });
   assert.equal(
     render(block, prefs()),
-    '[bash] (echo hi)\n[dsh错误：工具失败]\nToolError: EACCES — denied',
+    '[bash] (echo hi)\n[工具执行失败]\nToolError: EACCES — denied',
   );
 });
 
@@ -257,7 +257,7 @@ test('A21 text lines are width-truncated and the marker is not budgeted', () => 
 test('A22 markdown thinking blockquote and width exclude the > prefix', () => {
   const block = assistant({ reasoningText: 'x'.repeat(12), thinkingMs: 2000, text: 'body' });
   assert.equal(
-    render(block, prefs({ markdown: true, textResultsLineWidth: 10 })),
+    render(block, prefs({ markdown: true, showThinking: { maxWidth: 10 } })),
     `_思考 · 2s_\n> ${'x'.repeat(10)}...\n\n---\n\nbody`,
   );
 });
@@ -300,12 +300,55 @@ test('A24 markdown A sections use thematic breaks', () => {
 test('A25b line and width truncation keep both markers as ...', () => {
   const block = assistant({ reasoningText: 'abcdef\nsecond', thinkingMs: 5000, text: 't' });
   assert.equal(
-    render(block, prefs({ showThinking: { maxLines: 1 }, textResultsLineWidth: 1 })),
+    render(block, prefs({ showThinking: { maxLines: 1, maxWidth: 1 } })),
     `[思考] · 5s\na...\n...\n${SEP}\nt`,
   );
   assert.equal(
-    render(block, prefs({ showThinking: { maxLines: 1 }, textResultsLineWidth: 2 })),
+    render(block, prefs({ showThinking: { maxLines: 1, maxWidth: 2 } })),
     `[思考] · 5s\nab...\n...\n${SEP}\nt`,
+  );
+});
+
+test('A27 thinking width defaults to 60 per plain line and ignores textResultsLineWidth', () => {
+  const block = assistant({ reasoningText: `${'x'.repeat(61)}\n${'y'.repeat(60)}`, text: 't' });
+  // 缺省宽度 60：超出的行截断加 ...，恰好 60 的行原样。
+  assert.equal(render(block, prefs()), `[思考]\n${'x'.repeat(60)}...\n${'y'.repeat(60)}\n${SEP}\nt`);
+  // textResultsLineWidth 只管正文，不再作用于思考。
+  assert.equal(render(block, prefs({ textResultsLineWidth: 5 })), `[思考]\n${'x'.repeat(60)}...\n${'y'.repeat(60)}\n${SEP}\nt`);
+});
+
+test('A28 thinking width applies per line and never truncates the standalone line marker', () => {
+  const block = assistant({ reasoningText: 'abcdefgh\nijklmnop\nqrstuvwx', text: 't' });
+  assert.equal(
+    render(block, prefs({ showThinking: { maxLines: 2, maxWidth: 4 } })),
+    `[思考]\nabcd...\nijkl...\n...\n${SEP}\nt`,
+  );
+});
+
+test('A29 missing thinking width defaults to 60', () => {
+  const block = assistant({ reasoningText: 'x'.repeat(61), text: 't' });
+  const expected = `[思考]\n${'x'.repeat(60)}...\n${SEP}\nt`;
+  assert.equal(render(block, prefs({ showThinking: { maxWidth: undefined } })), expected);
+});
+
+test('A30 zero thinking lines keeps only the header whatever the width', () => {
+  const block = assistant({ reasoningText: 'x'.repeat(70), thinkingMs: 5000, text: 't' });
+  assert.equal(render(block, prefs({ showThinking: { maxLines: 0, maxWidth: 10 } })), `[思考] · 5s\n${SEP}\nt`);
+});
+
+test('A31 markdown thinking is width-truncated before the > prefix is added', () => {
+  const block = assistant({ reasoningText: 'abcdef\nghijkl', text: 'body' });
+  assert.equal(
+    render(block, prefs({ markdown: true, showThinking: { maxWidth: 3 } })),
+    '_思考_\n> abc...\n> ghi...\n\n---\n\nbody',
+  );
+});
+
+test('A32 body text is still capped by textResultsLineWidth', () => {
+  const block = assistant({ reasoningText: 'r'.repeat(12), text: 'x'.repeat(12) });
+  assert.equal(
+    render(block, prefs({ textResultsLineWidth: 10 })),
+    `[思考]\n${'r'.repeat(12)}\n${SEP}\n${'x'.repeat(10)}...`,
   );
 });
 

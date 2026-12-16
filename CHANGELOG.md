@@ -3,6 +3,68 @@
 记录 dsh-imi 的用户可见变更；格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循语义化版本。
 
+## [Unreleased]
+
+### 新增
+
+- `/show-thinking <on|off> [行数 [宽度]]` 新增第三个位置参数「宽度」：思考段每行最多 N 个
+  字符，超出以 `...` 结尾；默认 60，设置持久化到 `~/.dsh-imi/window.json`。
+- 内容型输入工具专用渲染：`write`、`edit`、`apply_patch`、`todo_write`、`subagent`、
+  `send_message`、`create_goal`、`update_goal` 的渲染分为调用头 / 内容 / 结果文本三部分，
+  输入内容按结果规则显示（默认 3 行，受 `/show-tools-result` 控制，宽度
+  `toolResultsLineWidth`）；并入结果时调用头、内容与确认句合并为一条气泡，没并入时先发
+  调用气泡（带 callId），结果到达后另起 `[工具结果]` 气泡。`todo_write` 清单按 dsh-tui
+  待办面板的符号（`○ ` 待办、`● ` 进行中、`✓ ` 已完成）逐项列出。
+
+- `/sessions` 每行新增会话名称（对齐 dsh-tui 的标题获取方式：`session/title` 事件
+  最后一条生效优先，缺失回退首条用户消息、cwd 目录名；超长截断 50 字符）；新增
+  参数形式 `/sessions <数量>`（`-1` 全部）与 `/sessions <开始> <结束>`（全局序号
+  窗口，`<结束>` > `<开始>`，否则用法错误）；序号保持全局排序坐标，`/resume` 的
+  序号语义不变。
+
+- 输出聚合（`/output-interval` > 0）下，B 完整块进入 FIFO 后到 flush 前仍并入
+  对应的工具结果，A 已有工具段的结果同样回填：聚合气泡中 B 完整呈现调用与
+  结果（不再因工具窗口到期拆成「调用头 + callId」与独立结果 C 两条）；新工具
+  调用只在 A 处于工具窗口时并入（A 进入 FIFO 后建独立 B，输出块顺序与事件
+  到达顺序一致）；独立结果 C 只在对应块已随 flush 发送后出现。
+
+### 变更
+
+- 工具失败标记改为 `[工具执行失败]`（markdown `**工具执行失败**`），对所有工具生效；
+  内容型输入工具失败时不再显示内容，错误文本为 `name: code — reason` 加宿主正文，占行数额度。
+- 非预期工具调用不再受 `/show-tools-result` 正则影响（行数仍取其行数）。
+- `apply_patch` 按补丁顺序显示文件行与修改行；`todo_write` 并入成功时调用头显示宿主确认句；
+  `write` / `edit` 在结果未到达时显示参数内容，新建文件的 `write` 显示写入内容。
+- 未结束工具调用：调用气泡已发出时另起一条警告；调用段已并入助手正文时用警告替换该段。
+- 异步通知 N（`[任务]` / `[子 agent]` 等）在 markdown 模式下用 ` ```text ` 包裹正文；
+  `[子 agent]` 结论因此按原文显示，不再当 markdown 排版。
+- 思考段每行宽度改由 `/show-thinking` 的宽度参数控制（默认 60）；配置键
+  `textResultsLineWidth` 只作用于正文。
+
+- `/show-*` 修改对待发送（已入 FIFO、尚未发送）块的生效时机改为实现定义：A/B 在
+  flush 时取当前设置（聚合等待期修改会改变待发内容）；C/E/N/回合结束提示创建时即
+  定稿，不受影响。生效 interval == 0 时对外行为完全不变。
+
+### 修复
+
+- `/show-tools`、`/show-tools-result`、`/show-thinking`、`/show-compact-summary`
+  的行数参数补安全整数守卫：超出 JS 安全整数范围（±2^53）的失真输入
+  （如 `999999999999999999999` → `1e21`）此前会被静默接受为行数，现回
+  用法错误并保持旧设置（`-1` 已覆盖不限制语义）。
+
+### 内部
+
+- 工具渲染拆分为 `src/output/tools/` 一工具一文件（既有工具原样搬迁，内容型工具经
+  `defineContentTool` 适配）；设计见 [docs/impl/tool-renderers.md](docs/impl/tool-renderers.md)。
+- 思考宽度、N 包裹、`todo_write` / `apply_patch` 渲染的实现设计见
+  [docs/impl/thinking-width-and-tool-rendering.md](docs/impl/thinking-width-and-tool-rendering.md)。
+- OutputFifo 改存结构化块数据，块文本在 flush 时定稿生成；设计见
+  [docs/impl/fifo-restructure.md](docs/impl/fifo-restructure.md)，0 间隔构造性等价
+  由 16 行验收用例逐条锚定。
+- `/sessions` 名称消化与参数化窗口的实现设计见
+  [docs/impl/sessions-name-window.md](docs/impl/sessions-name-window.md)
+  （`recentSessions` 全量排序成为全局坐标基座，`/resume` 序号路径与名称消化解耦）。
+
 ## [0.2.1] - 2026-12-14
 
 ### 变更

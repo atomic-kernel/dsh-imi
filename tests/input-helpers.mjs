@@ -37,7 +37,7 @@ export function createHost(overrides = {}) {
   const prefs = {
     showTools: { pattern: /.*/, maxArgLines: 1 },
     showToolsResult: { pattern: /.*/, maxResultLines: 20 },
-    showThinking: { enabled: true, maxLines: 3 },
+    showThinking: { enabled: true, maxLines: 3, maxWidth: 60 },
     showCompactSummary: { maxLines: 3 },
     showSubagentResult: true,
     argsLineWidth: 150,
@@ -74,7 +74,7 @@ export function createHost(overrides = {}) {
       prepareNew: { code: 'ok', cwd: '/work' },
       setPreset: { code: 'same', id: 'standard', saved: true },
       resume: { code: 'ok', id: 's-2' },
-      listSessions: { code: 'ok', items: [{ id: 's-1', cwd: '/work', current: true }] },
+      listSessions: { code: 'ok', items: [{ index: 1, id: 's-1', name: '工作', cwd: '/work', current: true }] },
       setModel: { code: 'ok', provider: 'deepseek-official', model: 'deepseek-flash' },
       setReasoning: { code: 'ok', effort: 'high' },
       setPermission: { code: 'ok', name: 'workspace-write' },
@@ -101,8 +101,8 @@ export function createHost(overrides = {}) {
       record({ type: 'resume', target })
       return state.results.resume
     },
-    listSessions: async () => {
-      record({ type: 'listSessions' })
+    listSessions: async (window) => {
+      record({ type: 'listSessions', window })
       return state.results.listSessions
     },
     setModel: async (provider, model) => {
@@ -131,9 +131,38 @@ export function createHost(overrides = {}) {
     prefsSnapshot: () => prefs,
     setShowTools: (pattern, maxArgLines) => record({ type: 'setShowTools', pattern, maxArgLines }),
     setShowToolsResult: (pattern, maxResultLines) => record({ type: 'setShowToolsResult', pattern, maxResultLines }),
-    setShowThinking: (enabled, maxLines) => record({ type: 'setShowThinking', enabled, maxLines }),
+    setShowThinking: (enabled, maxLines, maxWidth) => record({ type: 'setShowThinking', enabled, maxLines, maxWidth }),
     setShowCompactSummary: (maxLines) => record({ type: 'setShowCompactSummary', maxLines }),
     setShowSubagentResult: (on) => record({ type: 'setShowSubagentResult', on }),
+    listRewind: async () => {
+      record({ type: 'listRewind' })
+      return state.results.listRewind ?? { code: 'no-session' }
+    },
+    rewind: async (index) => {
+      record({ type: 'rewind', index })
+      return state.results.rewind ?? { code: 'ok', id: 's-rewind', receipt: 'message' }
+    },
+    forkSession: async () => {
+      record({ type: 'forkSession' })
+      return state.results.forkSession ?? { code: 'ok', id: 's-fork' }
+    },
+    treeList: async (spec) => {
+      record({ type: 'treeList', spec })
+      return state.results.treeList ?? { code: 'ok', tree: {
+        currentId: 's-1',
+        count: 1,
+        rootId: 's-1',
+        rootCwd: '/work',
+        totalRows: 0,
+        currentLine: null,
+        rows: [],
+        branches: new Map(),
+      } }
+    },
+    treeRewind: async (lineNo) => {
+      record({ type: 'treeRewind', lineNo })
+      return state.results.treeRewind ?? { code: 'ok', id: 's-tree', receipt: 'reply' }
+    },
   }
 
   const output = {

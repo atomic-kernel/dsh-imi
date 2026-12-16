@@ -260,7 +260,9 @@ export async function readRecordedPreset(ctx: HostContext, sessionId: string): P
 function sessionStarted(ctx: HostContext, agent: Agent): boolean {
   const boundary = safe(() => ctx.agents.turnBoundaryOf(agent.session), undefined)
   if (boundary !== undefined) return boundary.openTurnStartSeq !== null || boundary.lastTurn > 0
-  return safe(() => agent.session.events.some(event => event?.type === 'turn/start'), false)
+  return safe(() => (Array.isArray(agent.session.events)
+    ? agent.session.events.some(event => event?.type === 'turn/start')
+    : false), false)
 }
 
 /** /preset 结构化结果（discriminated by code；input 消费）。 */
@@ -299,6 +301,8 @@ export interface PresetController {
   defaultId(): string | null
   createOptions(): Promise<PresetCreateOptions>
   resumeOptions(sessionId: string): Promise<{ setup?: (agentCtx: unknown) => Promise<void> }>
+  /** rewind/fork/tree 的新分支：挂来源会话记录的 preset（recorded 为空回退默认）。 */
+  seededCreateOptions(recorded: string | undefined): Promise<PresetCreateOptions>
   select(agent: Agent | null, id: string): Promise<PresetSelectResult>
   available(): boolean
 }
@@ -486,6 +490,20 @@ export function createPresetController(
     }
   }
 
+  /** 挂来源会话记录的 preset；recorded 缺失/为空时与 createOptions 同路（默认）。 */
+  async function seededCreateOptions(recorded: string | undefined): Promise<PresetCreateOptions> {
+    if (!available()) return {}
+    const id = typeof recorded === 'string' && recorded !== ''
+      ? recorded
+      : await usableId(defaultId() ?? undefined)
+    return {
+      agentPreset: id,
+      setup: async (agentCtx: unknown) => {
+        await registry().mount!(agentCtx, id)
+      },
+    }
+  }
+
   async function select(agent: Agent | null, id: string): Promise<PresetSelectResult> {
     if (!available()) return { code: 'unavailable' }
     let preset: PresetInfo | undefined
@@ -536,6 +554,7 @@ export function createPresetController(
     defaultId,
     createOptions,
     resumeOptions,
+    seededCreateOptions,
     select,
     available,
   }

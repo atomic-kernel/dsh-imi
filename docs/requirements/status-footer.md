@@ -29,7 +29,7 @@ ctx 13k/64k (20%) · running · 12 tps · ttft 0.8s
 - 一个气泡只有一个 footer；助手气泡里吸收的工具段不单独出 footer。
 - D（`[状态变更] idle`）、自动唤醒标记（`[状态变更] 模型自动唤醒`）与 `[插话]` 成功都没有 footer；如果 idle 提示是带 `idle` footer 的聚合气泡，则 footer 正常存在。
 - N 是普通完整块，footer 随 flush 生成，不是 status-only footer；N 作为聚合最后一块时用 N 创建时的指标快照。`running → idle` 的 idle flush 聚合气泡（最后一块可以是 N/其它普通块）就是 idle 标记。
-- 目标 A 的 footer 仍按关闭/flush 场景取状态；临时零间隔不改变 footer 口径。
+- 目标 A 的 footer 仍按其随哪次 flush 定稿的场景取状态；临时零间隔不改变 footer 口径。
 - `[插话]` 成功是 running-only 状态气泡，但和 `[插话] 未送入`、`[INFO] 消息已丢弃。`/`[WARNING] 消息可能未送达。`、`/esc` 确认等状态提示一样没有 footer。
 - `[INFO] 消息已丢弃。`、`[WARNING] 消息可能未送达。` 没有 footer。
 - `[发送失败] 消息未送达。` 没有 footer。
@@ -51,14 +51,14 @@ ctx 13k/64k (20%) · running · 12 tps · ttft 0.8s
 
 ## 3. footer 状态
 
-footer 只表示该气泡 flush 时的状态；如何从最后一条状态气泡判断当前 running/idle、idle 标记与用户消息证据见 [状态显示与转变时序](status-flow.md) §1。边界上仍有未关闭的工具调用属于异常（见 [完整块与输出顺序](output-flow.md) §2.2），这时 footer 的状态取值未定义。
+footer 只表示该气泡 flush 时的状态；如何从最后一条状态气泡判断当前 running/idle、idle 标记与用户消息证据见 [状态显示与转变时序](status-flow.md) §1。边界上仍有可吸收（未截止吸收）的工具调用属于异常（见 [完整块与输出顺序](output-flow.md) §2.2），这时 footer 的状态取值未定义。
 
 ### 3.1 生效 interval = 0
 
 | 场景 | footer 状态 |
 |---|---|
-| 助手正文在 idle 时关闭 | `idle` |
-| 助手正文在下一个 step/turn 或工具窗口超时时关闭 | `running` |
+| 助手正文在 idle 时随 flush 定稿 | `idle` |
+| 助手正文在下一个 step/turn 或工具窗口超时后随 flush 定稿 | `running` |
 | 工具调用气泡 | `running` |
 | 独立工具结果 | `running` |
 | 失败/中止的尝试 | `running` |
@@ -135,7 +135,7 @@ percent = min(999, used / contextWindow * 100)
 - 气泡显示的 tps/ttft 取自块，不取自发送时刻：每个块使用哪一组数值，在它产生时就确定，之后与其它块聚合、或延迟发出，都不改变。
 - 生效 interval = 0：
   - 助手正文使用该 step 的 ttft/tps；
-  - 边界一次关闭多个块合并成一个气泡时（例如 `step/start`、`turn/start`），该气泡的 tps/ttft 取合并 batch 的**最后一项**，ctx 取 flush 时当前值，status 取该气泡实际的 footer 状态；
+  - 边界一次收入多个块合并成一个气泡时（例如 `step/start`、`turn/start`），该气泡的 tps/ttft 取合并 batch 的**最后一项**，ctx 取 flush 时当前值，status 取该气泡实际的 footer 状态；
   - 工具/结果/尝试/异步 N 使用创建时的当前或最近值；
   - 算不出来显示 `--`。
 - 被中断的回复（`interrupted: true` 的 `assistant/message`）照常显示，但不计入 tps/ttft，也不用于估算 ctx；其底栏沿用上一个成功 step 的数值，没有则显示 `--`。
@@ -145,7 +145,7 @@ percent = min(999, used / contextWindow * 100)
   - 算不出来显示 `--`。
 - 临时零间隔只改变发送时机，不改变指标口径。
 - D 与自动唤醒标记没有指标；idle 聚合气泡按上面的聚合规则取最后一块 tps/ttft + 当前 ctx 与实际 footer 状态。
-- 边界上仍有开放的 B 属于异常（见 [完整块与输出顺序](output-flow.md) §2.2），这时气泡的 tps/ttft 取值未定义。
+- 边界上仍有可吸收的 B 属于异常（见 [完整块与输出顺序](output-flow.md) §2.2），这时气泡的 tps/ttft 取值未定义。
 - 指标缺失时不能伪造。
 
 ## 8. 限制

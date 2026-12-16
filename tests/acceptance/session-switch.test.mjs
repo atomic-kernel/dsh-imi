@@ -154,7 +154,8 @@ test('/sessions lists current first with the fixed line format and hides subagen
 
     await h.inputText('/sessions')
     assert.deepEqual(h.texts.slice(-1), [
-      `* 1. ${id} · ${h.dirs.startCwd}\n  2. session-b · /tmp/session-b`,
+      // 名称回退链：当前会话 live 日志首条用户消息；session-b 日志空 → cwd 目录名
+      `* 1. hello · ${id} · ${h.dirs.startCwd}\n  2. session-b · session-b · /tmp/session-b`,
     ])
   } finally {
     await h.close()

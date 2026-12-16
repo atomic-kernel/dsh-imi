@@ -16,10 +16,11 @@ DSH 事件是需求语言的一部分，研究文档中出现的事件、概念�
 
 ```text
 完整块：A / B / C / E / N / 回合结束提示（见 3.3）
-        │ 入 FIFO 时不带 footer
+        │ 入 FIFO 时不带 footer；B 入 FIFO 后仍可并入 result，A 已截止 call 吸收（见 2）
         ▼
    OutputFifo
         │ flush：生效 0 立即 / 生效 >0 定时 / idle 特殊（见 status-flow.md）
+        │ flush 定稿：result 的回填资格截止于此；块的渲染文本此时生成
         ▼
    一个气泡 = 按 FIFO 顺序合并的块 + 一个 footer
         │
@@ -30,34 +31,36 @@ DSH 事件是需求语言的一部分，研究文档中出现的事件、概念�
    imi_backend_send() → backend 输出点/分段/重试
 
 旁路（直接进发送链）：命令及其错误回复、审批/问卷提示、问卷指导气泡、状态提示、发送失败、
-                       自动唤醒标记、广义成功气泡、非预期工具事件提示、压缩块 K
+                       自动唤醒标记、广义成功气泡、非预期工具事件提示、压缩块 K、
+                       输入框编辑气泡（u 行回退退回的原消息，见命令与配置）
         └──────────────────────────────→ 直接进发送链（无 footer）
 
 D（idle 标记之一）、自动唤醒标记与 `[插话]` 成功（running 状态气泡，不是 idle 标记）：见 status-flow.md
 ```
 
-- A/B/C/E/N 和回合结束提示（见 3.3）都是完整块；进入 FIFO 时**不带 footer**。
+- A/B/C/E/N 和回合结束提示（见 3.3）都是完整块；进入 FIFO 时**不带 footer**。A/B 进入 FIFO 后并未定稿：B 到本次 flush 前仍可并入对应 `tool/result`，A 已有工具段的 `tool/result` 同样回填（见 2.1/2.2），新 `tool/call` 不并入已进入 FIFO 的 A；块的渲染文本在 flush 时生成，C/E/N/回合结束提示创建即定稿。
 - 一次 flush 只生成一个 footer：A/B/C/E/N 的指标 footer 在 flush 时确定。
 - D、自动唤醒标记与 `[插话]` 成功都是状态气泡，不带 footer，不进入 FIFO；D 表示 idle，自动唤醒标记表示非用户 `idle→running` 已经开始，`[插话]` 成功表示非锚点消息已被 claim（running）。详见 [状态显示与转变时序](status-flow.md) §1/§3.4。
-- flush 只有三种类型：生效 0 的立即 flush；生效 >0 的 interval timer；idle 的特殊 flush。其他事件不定义新的 flush 类型：它们只改变原因/FIFO，或作为实时输出绕过 FIFO。只有 interval timer 到点不关闭开放的 A/B，其余 flush 都先关闭它们（见下面的保序规则）。idle 特殊 flush 的细节见 status-flow.md。
+- flush 只有三种类型：生效 0 的立即 flush；生效 >0 的 interval timer；idle 的特殊 flush。其他事件不定义新的 flush 类型：它们只改变原因/FIFO，或作为实时输出绕过 FIFO。任何 flush 都把 FIFO 中全部块（含未定稿、仍可回填 result 的 A/B）定稿发送；只有 interval timer 到点不触动仍在工具窗口里、尚未进入 FIFO 的 A/B，其余 flush 都先把它们收入 FIFO（见下面的保序规则）。idle 特殊 flush 的细节见 status-flow.md。
 - `outputIntervalSec` 是 `/output-interval` 设置的配置值，范围 0..86400（24H）；`effectiveOutputIntervalSec` 是实际生效值：临时零间隔期间为 0，否则等于配置值。
-- 生效 interval = 0：每个完整块关闭后立即 flush，正常等价于单元素 FIFO；边界一次关闭多个块时合并为一次 flush（一个气泡、一个 footer），见 3.1、3.2.2.3 与 status-flow.md。
+- 生效 interval = 0：每个完整块进入 FIFO 后立即 flush，正常等价于单元素 FIFO；边界一次收入多个块时合并为一次 flush（一个气泡、一个 footer），见 3.1、3.2.2.3 与 status-flow.md。
 - 生效 interval > 0：FIFO 非空时启动一次性定时器，到点把当前 FIFO 合并成一个气泡发送。
-- 合并按 FIFO 顺序，块之间按 [工具与渲染](tools-and-rendering.md) §2 的分隔规则拼接（plain 用 `separator`，markdown 用 `---`）；空块不入队。
+- 合并按 FIFO 顺序，块之间按 [工具与渲染](tools-and-rendering.md) §2 的分隔规则拼接（plain 用 `separator`，markdown 用 `---`）；render 为空的块不进入发送链——A/B 的空判定在 flush 时（见 2.1/2.2），C/E/N/回合结束提示在创建时（空块不入 FIFO，也不触发对开放 A/B 的保序收入）；一次 flush 的全部块都为空时不发送气泡、不生成 footer。
 - 本文的“气泡”是一次发送的逻辑消息（一次 `imi_backend_send()`），不是聊天窗口里的一条消息：backend 按平台限长拆成几条时，这几条合起来仍是一个气泡，footer 在最后一条上。
 - 一次 flush 只入队一条逻辑消息（对应一次 `imi_backend_send()` 调用）；发送失败后的通用失败气泡是发送链的独立补偿，不计入该 flush。footer 在 flush 时生成。
 - 目标 A/原因清除以 flush 入发送链为准，不等待 backend 送达结果。`send` 失败只记日志并补一条通用 `[发送失败] 消息未送达。`，不重试/不重放；除审批/问卷提示需要 await 结果、且交互仍 active 时按 fail-closed 处理外（见 3.2.2.4），其它输出不关心 `send` 的返回值。idle 标记、发送失败补偿气泡本身不保证可见。
 - 实时命令及其错误回复、审批/问答提示不进入 FIFO，直接进发送链，**不带 footer**。
 - 状态提示、`[插话]` 成功、`[INFO] 消息已丢弃。`、`[WARNING] 消息可能未送达。`、`[发送失败]`、自动唤醒标记、非预期工具事件提示（见 2.3）、压缩块 K（见 2.6）也不进入 FIFO，直接进发送链，不带 footer（见 3.3）；`[插话]` 成功虽是 running 状态气泡，但仍走旁路、不参与聚合。
-- A/B/C/E/N 的 footer 状态在 flush 时确定；不修改已经入队的文本。
+- A/B/C/E/N 的 footer 状态在 flush 时确定；块的渲染文本在 flush 时生成，定稿后不再修改。
 - 聚合气泡的 footer 在 flush 时生成一次；tps/ttft/ctx 取值见 [状态与底栏](status-footer.md) §7，footer 状态取值见 [状态与底栏](status-footer.md) §3。
-- 完整块的生成/关闭顺序就是 FIFO 顺序、flush 顺序和发送链顺序；临时零间隔只改变 flush 时机，不改变这个顺序。D、自动唤醒标记、`[插话]` 成功、N 与 idle 标记的跨源顺序见 status-flow.md。
-- **保序规则**：A/B 关闭时才入 FIFO，所以其它块要进入 FIFO、或发生一次 flush（interval timer 到点除外）之前，先关闭仍开放的 A/B 并入 FIFO。这样 FIFO 顺序就是块的创建顺序，开放的 A/B 不会跨过一次 flush。A/B 自己关闭时不连带关闭其它开放的 A/B，并行工具仍各自等自己的结果。
-- **保序规则的唯一例外**：A 关闭时不可能存在其它开放的 A/B，B 关闭时也不可能存在开放的 A（工具调用要么被 A 吸收，要么 A 先关闭再建 B）。只有开放的 B 因 `tool/result` 返回而关闭时，可能存在其它开放的 B；这时只把比它更早创建、仍开放的 B 按创建顺序关闭，比它晚的继续等自己的结果。当前 DSH 不会出现这种情况：结果按模型调用顺序提交，后建的 B 窗口更晚到期，更早的 B 总是先关闭；实现只作兜底，正常流程下是空操作。
+- 完整块的产生顺序（A/B 的创建、C/E/N/回合结束提示的入队）就是 FIFO 顺序、flush 顺序和发送链顺序；A/B 后续的 result 回填只改变块内容、不改变位置；临时零间隔只改变 flush 时机，不改变这个顺序。D、自动唤醒标记、`[插话]` 成功、N 与 idle 标记的跨源顺序见 status-flow.md。
+- **保序规则**：其它块要进入 FIFO、或发生一次 flush（interval timer 到点除外）之前，先让工具窗口里开放的 A/B 进入 FIFO——A/B 因保序提前进入 FIFO 后 result 回填资格不变（其所属 step/turn 未终结时，见 2.1/2.2；新 `tool/call` 不并入已进入 FIFO 的 A）。这样 FIFO 顺序就是块的创建顺序；A/B 在 FIFO 中的位置入队时固定，之后的回填只改变块内容、不改变位置。A/B 各自独立处理自己的工具事件，互不连带。
+- **乱序结果的兜底**：B 因结果并入而进入 FIFO 时，比它更早创建、仍在工具窗口里的 B 先进入 FIFO。正常流程下结果按模型调用顺序到达、后建的 B 窗口更晚到期，更早的 B 总是先入 FIFO，本条为空操作；仅作乱序兜底。
+- **吸收截止**：`tool/call` 只在 A 仍处于工具窗口时并入 A（A 进入 FIFO——无论因窗口到期还是保序收入——即截止）；`tool/result` 的回填资格到「所属块随某次 flush 定稿」或「所属 step/turn 终结」先到者为止。`step/end` 时仍无结果的 B 定稿为警告行（见 2.2），step/turn 边界后到达的工具事件不并入既有块（按 2.3 的非预期处理）。输出的块顺序与事件到达顺序一致：晚于某块 M 入 FIFO 的 `tool/call` 不并入 FIFO 居留的 A（该 call 的块排在 M 之后）。
 
 ## 2. 完整块
 
-公共规则：A/B 有工具窗口（`toolSettleDelayMs`），只有 A 能成为目标 A；C/E/N 和回合结束提示（见 3.3）都是普通完整块——创建即入 FIFO，无窗口、不吸收工具、不参与目标 A、不恢复临时零间隔；块关闭/进入发送链后不再修改。问卷工具（DSH `ask_user_question`）例外：它的 `tool/call`/`tool/result` 不渲染为工具卡、不创建 A 的工具段/B/C、不参与目标 A 和异常 B 判定；问卷提示按 [审批与问卷](interactions.md) 的专用格式实时输出，不受 `/show-tools`/`/show-tools-result` 影响。所有完整块入 FIFO 时不带 footer，footer 在 flush 时生成；`/show-*` 只影响 render，不改变块创建、窗口、目标归属或非空块的 FIFO 顺序；render 为空按空块丢弃。
+公共规则：A/B 有工具窗口（`toolSettleDelayMs`），只有 A 能成为目标 A；C/E/N 和回合结束提示（见 3.3）都是普通完整块——创建即入 FIFO 并就此定稿，无窗口、不吸收工具、不参与目标 A、不恢复临时零间隔。A/B 进入 FIFO 后未定稿：`tool/result` 的回填资格持续到随 flush 定稿或所属 step/turn 终结（先到者，见 2.1/2.2），新 `tool/call` 只在 A 处于工具窗口时并入（A 进入 FIFO 即截止）；块的渲染文本在 flush 时生成，定稿后不再修改。问卷工具（DSH `ask_user_question`）例外：它的 `tool/call`/`tool/result` 不渲染为工具卡、不创建 A 的工具段/B/C、不参与目标 A 和异常 B 判定；问卷提示按 [审批与问卷](interactions.md) 的专用格式实时输出，不受 `/show-tools`/`/show-tools-result` 影响。所有完整块入 FIFO 时不带 footer，footer 在 flush 时生成；`/show-*` 只影响 render，不改变块创建、窗口、目标归属或非空块的 FIFO 顺序；A/B 的 render 为空在 flush 时丢弃、不进入发送链；C/E/N/回合结束提示 render 为空在创建时丢弃、不入 FIFO（不触发保序收入）。动词约定：`tool/call` 进入 A 的工具段称**并入**（仅 A 处于工具窗口时）；`tool/result` 进入 B 称**并入**；`tool/result` 进入 A 的工具段称**回填**。
 
 ### 2.1 A：assistant 正文块
 
@@ -65,15 +68,16 @@ D（idle 标记之一）、自动唤醒标记与 `[插话]` 成功（running 状
 - 同一 message 的多个 reasoning block 合并为一个思考段，并带一个思考时长；多个 text block 按顺序用 `\n` 连接为正文。
   思考时长按 [工具与渲染](tools-and-rendering.md) §7 的 dsh-imi 口径计算（dsh-tui 活跃区间、用 `data.stream` 重建），无法计算时省略。
 - 展示顺序：思考段在前，正文在后，被吸收的工具段按 **call 顺序**追加在正文后。
-- 被吸收的工具段按 `callId` 配对成 `call + result` 单元：同一 call 的调用信息和结果一起渲染；结果未到时只显示调用信息，已关闭/晚到结果按 C 发送。
-- A 的展示内容由 `assistant/message` 的 reasoning/text 和 `tool/call` 工具段组成；工具调用信息以 `tool/call` 为准（callId/name/arguments），A 的工具段只由窗口内、同一 turn/step 的非问卷 `tool/call` 创建。
-- A 创建时启动工具窗口（`toolSettleDelayMs`，默认值见 [命令与配置](commands-and-config.md) §5）；即使没有 tool-call 也启动。窗口判定用处理时的当前时间（`Date.now()`）；事件循环延迟造成的少量偏差可接受。
-- 窗口内到达的、同一 turn/step 的非问卷 `tool/call` 及其 `tool/result` 追加到 A。
+- 被吸收的工具段按 `callId` 配对成 `call + result` 单元：同一 call 的调用信息和结果一起渲染；结果未到时只显示调用信息（标注 callId）；A 随 flush 定稿发送后到达的结果按 C 发送。
+- A 的展示内容由 `assistant/message` 的 reasoning/text 和 `tool/call` 工具段组成；工具调用信息以 `tool/call` 为准（callId/name/arguments），A 的工具段只由同一 turn/step、A 处于工具窗口时到达的非问卷 `tool/call` 创建。
+- A 创建时启动工具窗口（`toolSettleDelayMs`，默认值见 [命令与配置](commands-and-config.md) §5）；即使没有 tool-call 也启动。窗口由一次性 timer 驱动；事件循环延迟造成的少量偏差可接受。
+- 同一 turn/step 的非问卷 `tool/call`，在 A 仍处于工具窗口时到达的追加到 A 的工具段；A 进入 FIFO 后到达的不并入，按 2.2 创建独立 B。
+- A 已有工具段的 `tool/result`，在 A 随本次 flush 定稿前到达的回填到对应段——A 还在工具窗口里、还是已进入 FIFO 均可。
 - 没有 `tool/call` 的恢复合成结果属于非预期工具事件（见 2.3）。
-- A 在工具窗口超时、下一个 `step/start`、下一个 `turn/start`、`running → idle` 时关闭（idle 关闭后的 flush/D 处理见 status-flow.md）。
-- 此外按保序规则（见第 1 节）：其它块要进入 FIFO、或发生一次 flush（interval timer 到点除外）时，开放的 A 先关闭并入 FIFO，工具窗口提前结束。`turn/end` 本身不关闭 A；不是 `completed` 时因为要输出回合结束提示（见 3.3）而关闭。
-- `toolSettleDelayMs = 0`：A 不等待，立即关闭；随后非问卷 `tool/call` 创建 B，B 也立即关闭；该 call 的 `tool/result` 到达时没有开放 B，按 C 发送。
-- A 渲染后 trim 为空（应用 `/show-*` 过滤后没有可见 reasoning/text/工具段）时不发送；空判定只看 render，是否发生过吸收不影响。
+- A 的入 FIFO 时机：工具窗口超时、下一个 `step/start`、下一个 `turn/start`、`running → idle`（idle 后的 flush/D 处理见 status-flow.md）。这些时机只决定 A 在 FIFO 中的位置与 flush 资格；A 进入 FIFO 后已有工具段的 `tool/result` 仍可回填，截止为随 flush 定稿或所属 step/turn 终结（先到者），新 `tool/call` 已按上条截止。
+- 此外按保序规则（见第 1 节）：其它块要进入 FIFO、或发生一次 flush（interval timer 到点除外）时，开放的 A 先进入 FIFO，工具窗口提前结束。`turn/end` 本身不使 A 入 FIFO；不是 `completed` 时因为要输出回合结束提示（见 3.3）而先入 FIFO。
+- `toolSettleDelayMs = 0`：A 不等待，立即进入 FIFO（call 吸收即刻截止），随后的非问卷 `tool/call` 创建独立 B；B 同样立即进入 FIFO。对应 `tool/result` 在所属块随 flush 定稿前到达的回填（生效 >0 时）。生效 0 时入 FIFO 随即 flush 定稿：A、B 依次立即定稿，该 call 的 `tool/result` 到达时 B 已定稿，按 C 发送。
+- A 渲染后 trim 为空（应用 `/show-*` 过滤后没有可见 reasoning/text/工具段）时不发送；渲染与空判定发生在 flush 时（目标 A 的空目标处理见 3.2.2.2），是否发生过吸收不影响。
 - A 内可以包含工具段，但整条 A 只有一个 footer（在 flush 时生成）。
 - 工具段可见性先 `/show-tools` 后 `/show-tools-result`：call 不可见时整个 `call + result` 段不渲染；call 可见但 result 被过滤时只渲染调用头。
 
@@ -82,23 +86,23 @@ D（idle 标记之一）、自动唤醒标记与 `[插话]` 成功（running 状
 - 未被 A 吸收的非问卷 `tool/call` 各自成为 B；多个 B 可以同时开放，每个 B 独立。
 - B 的调用头也先过 `/show-tools`；call 不可见时 B render 为空，按空块丢弃。
 - B 的结果段可见性同 A 的工具段：先 `/show-tools` 后 `/show-tools-result`；call 可见但 result 被过滤时只渲染调用头。
-- B 创建时启动自己的工具窗口（`toolSettleDelayMs`，时间源同 A）；对应结果在窗口内返回则并入 B，B 立即关闭。
-- 窗口到期仍无结果：B 只带调用信息关闭，调用头标注 callId；结果之后按 C 发送，结果头标注同一个 callId。B 同样受保序规则约束（见第 1 节）。
+- B 创建时启动自己的工具窗口（`toolSettleDelayMs`，时间源同 A）；对应结果在 B 随本次 flush 定稿前返回则并入 B，B 的工具窗口提前结束，随即进入 FIFO（不再等窗口到期）。
+- B 进入 FIFO（结果并入、窗口到期或保序规则提前收入）后继续等待结果；flush 定稿时仍无结果的，B 只带调用信息发送，调用头标注 callId；其后到达的结果按 C 发送，结果头标注同一个 callId。
 - 多个 B 按 `tool/call` 发生顺序输出；每个 call 独立成块。
-- 每个 `tool/result` 必须按 `callId` 绑定到对应的开放块；不能只按“当前 B”猜测归属。
-- `step/end`、`turn/end`、`step/start`、`turn/start`、`running → idle`、`idle → running` 时仍有开放 B 属于异常，怎么处理由实现定义。
-- 当前实现：`step/end` 时把仍开放的 B 立即关闭成完整块，内容只有一行 `[WARNING：非预期未结束工具调用] <工具名>(callId: <callId>)`，进入 FIFO，不受 `/show-*` 影响；没有观察到 `step/end` 而留到其它边界的，照常关闭。
+- 每个 `tool/result` 必须按 `callId` 绑定到对应的可接收块（未定稿的 A/B）；不能只按“当前 B”猜测归属。
+- `step/end`、`turn/end`、`step/start`、`turn/start`、`running → idle`、`idle → running` 时仍有可并入 result（回填资格未截止）的 B 属于异常，怎么处理由实现定义；回填资格已截止、尚未随 flush 发送的 B 不在此列。
+- 当前实现：`step/end` 时该 step 仍无结果的 B 定稿为警告内容——只有一行 `[WARNING：非预期未结束工具调用] <工具名>(callId: <callId>)`，不受 `/show-*` 影响，随其后的 flush 发送；没有观察到 `step/end` 而留到其它边界的，照常随 flush 定稿。
 
 ### 2.3 C：独立工具结果
 
-- 除问卷工具结果外，C 是所属 step/turn 结束之前到达、且“`callId` 有对应的 `tool/call`，但没有可接收的开放 A/B”的 `tool/result`；包括对应 A/B 已关闭。
-- 结果文本 trim 后为空时，非错误结果按 [工具与渲染](tools-and-rendering.md) 的空结果规则渲染（通用 C 为 `(no output)`，bash/read/write/edit 见各自章节）；错误结果按同一文档的错误规则。
+- 除问卷工具结果外，C 是所属 step/turn 结束之前到达、且“`callId` 有对应的 `tool/call`，但没有可接收（result 回填资格尚在）的 A/B”的 `tool/result`；包括对应 A/B 已随之前的 flush 定稿发送。
+- 结果文本 trim 后为空时，非错误结果按 [工具与渲染](tools-and-rendering.md) 的空结果规则渲染（通用 C 为 `(no output)`；各专用工具见 [工具与渲染](tools-and-rendering.md) §3 的索引）；错误结果按同一文档的错误规则。
 - C 也先看 call 可见性：调用被 `/show-tools` 过滤时结果不渲染；调用可见但结果被 `/show-tools-result` 过滤时也不渲染。
 - **非预期工具事件**：正常情况下不会出现下面两种 `tool/call` / `tool/result`：
   1. 所属 step 或 turn 已经结束才到达的（`step/end`、`turn/end` 之后；run 已经 idle 也算）；
   2. `callId` 没有对应 `tool/call` 的 `tool/result`，包括 result 没有 `callId`、同一条结果重复到达，以及恢复路径为没有 `tool/call` 的调用补的合成结果。
 
-  一旦出现，不属于 UB；怎么处理由实现定义（静默、打告警、当成正常 C 块输出都可以）。它们不进入 A/B/C，不会触发 A 的提前关闭，也不会并入仍开放的 B。
+  一旦出现，不属于 UB；怎么处理由实现定义（静默、打告警、当成正常 C 块输出都可以）。它们不进入 A/B/C，不会触发 A 提前进入 FIFO，也不会并入仍可回填 result 的 B。
 - **当前实现**：每条实时输出一个提示，不进入 FIFO、不带 footer、不 flush 待聚合 FIFO、不受 `/show-*` 影响：
 
   ```text
@@ -139,8 +143,8 @@ D（idle 标记之一）、自动唤醒标记与 `[插话]` 成功（running 状
 - `effectiveOutputIntervalSec > 0` 时，FIFO 第一次非空启动一次性定时器。
 - 到点 flush 当前 FIFO；如果之后又有新块，重新启动定时器。
 - 普通 interval flush 的 footer 取 flush 时当前 status；正常运行时为 `running`（idle 的特殊 flush 见 status-flow.md）。
-- `effectiveOutputIntervalSec = 0` 时没有 interval 定时器，每个完整块关闭后立即 flush；边界事件一次关闭多个块时合并为一次 flush（`step/start` 见本节，`turn/start` 见 3.2.2.3，idle 见 status-flow.md）。
-- `step/start` 边界：生效 interval >0 时只关闭 A/B 入 FIFO，允许一个 turn 内跨 step 聚合；生效 interval =0（配置为 0 或临时零间隔）时边界块立即 flush。
+- `effectiveOutputIntervalSec = 0` 时没有 interval 定时器，每个完整块进入 FIFO 后立即 flush；边界事件一次收入多个块时合并为一次 flush（`step/start` 见本节，`turn/start` 见 3.2.2.3，idle 见 status-flow.md）。
+- `step/start` 边界：生效 interval >0 时只让 A/B 进入 FIFO（吸收已在所属 step 终结时截止，下一 step 的工具事件不并入；未随 flush 发送前仍留在 FIFO），允许一个 turn 内跨 step 聚合；生效 interval =0（配置为 0 或临时零间隔）时边界块立即 flush。
 
 ### 3.2 `/output-interval`、用户消息与临时零间隔
 
@@ -150,16 +154,16 @@ D（idle 标记之一）、自动唤醒标记与 `[插话]` 成功（running 状
 
 - 生效值 = 0：
   - 取消 interval timer；
-  - 当前 FIFO 立即 flush，footer 取当时 status；空 FIFO 是 no-op；
-  - 之后每个完整块关闭后立即 flush，不启动 interval timer；
-  - 生效值变为 0 的那一刻，仍在工具窗口里的 A/B 先关闭再 flush；之后新建的 A/B 照常在自己的窗口里等待，窗口到期才发出。
+  - 当前 FIFO 立即 flush（FIFO 中未定稿的 A/B 随本次 flush 定稿），footer 取当时 status；空 FIFO 是 no-op；
+  - 之后每个完整块进入 FIFO 后立即 flush，不启动 interval timer；
+  - 生效值变为 0 的那一刻，仍在工具窗口里的 A/B 先进入 FIFO 再 flush（吸收随本次 flush 截止）；之后新建的 A/B 照常在自己的窗口里等待，窗口到期进入 FIFO 并立即 flush。
 - 生效值 > 0：
   - 完整块正常进入 FIFO，不立即 flush；
   - FIFO 非空时确保存在一次性 interval timer；已有 timer 不因新块重置；
-  - interval timer 到点只发送 FIFO 里已有的块，不关闭仍在工具窗口里的 A/B。
+  - interval timer 到点发送 FIFO 里已有的块（含未定稿、仍可回填 result 的 A/B，随本次 flush 定稿），不触动仍在工具窗口里、尚未进入 FIFO 的 A/B。
 - 配置或原因变化导致生效值变化：
-  - 变为 0：取消旧 timer，关闭开放的 A/B 并 flush 当前 FIFO；
-  - 变为 > 0：取消旧 timer；不立即 flush；FIFO 非空时按新值启动一次性 timer。
+  - 变为 0：取消旧 timer，让开放的 A/B 进入 FIFO 并 flush 当前 FIFO；
+  - 变为 > 0：取消旧 timer；不立即 flush；FIFO 非空时按新值启动一次性 timer（FIFO 中的 B 自此可继续并入对应 result、A 的段可继续回填，直到下一次 flush；新 `tool/call` 不并入已进入 FIFO 的 A）。
 - idle 的特殊 flush、D 和实时输出不走本节，分别见 status-flow.md、3.3。
 
 #### 3.2.1 `/output-interval`
@@ -198,11 +202,11 @@ D（idle 标记之一）、自动唤醒标记与 `[插话]` 成功（running 状
 
 目标 A：
 
-- 在本次触发之后、所有等待中的用户输入都已可见或已被移除之后，产生的第一条非空 `assistant/message` A 块。是否为目标在 A **创建时**判定，之后等待输入的状态变化不改变它（新输入使未发送的目标失效，见下）；渲染为空的 A 不会进入发送链，不算目标。
-- 触发前已在 FIFO 的 A 不算目标，会随触发时的激活 flush（或下一次 flush）发送；仍在工具窗口里的 A 也不算目标，关闭后因生效 0 立即发送。两者都不结束本原因。
+- 在本次触发之后、所有等待中的用户输入都已可见或已被移除之后，产生的第一条非空 `assistant/message` A 块。是否为目标在 A **创建时**判定，之后等待输入的状态变化不改变它（新输入使未发送的目标失效，见下）；渲染在 flush 时完成，trim 为空的 A 不会进入发送链，不算目标。
+- 触发前已产生的 A（无论仍在工具窗口里还是已进入 FIFO）不算目标；它们随触发时的激活 flush（或下一次 flush）定稿发送，都不结束本原因。
 - 新的用户输入会使之前尚未发送的 A 不再作为本原因的目标；旧 A 即使后来发送，也不结束本原因。
 - 目标 A 被某次 flush 包含（单独或与其他块聚合）即算发送；本原因在该 flush 入发送链之后清除。
-- A 渲染后 trim 为空（无可见 reasoning/text/工具段）：清掉本次目标，同一 turn 内继续等下一 A；本原因不结束。若到 `turn/end` 仍没有目标 A，按 `turn/end` 规则处理；目标 A 在 `turn/end` 之后才变空时，本原因结束（除非仍有未 claim 输入）。
+- A 随 flush 渲染后 trim 为空（无可见 reasoning/text/工具段）：清掉本次目标，同一 turn 内继续等下一 A；本原因不结束。若到 `turn/end` 仍没有目标 A，按 `turn/end` 规则处理；目标 A 在 `turn/end` 之后才随 flush 渲染为空时，本原因结束（除非仍有未 claim 输入）。
 
 结束条件：
 
@@ -224,7 +228,7 @@ D（idle 标记之一）、自动唤醒标记与 `[插话]` 成功（running 状
 
 - 目标 A 所在 flush 进入发送链后；
 - `turn/end` 且已不可能再产生目标 A；
-- `turn/end` 时目标 A 已产生但尚未发送：不结束，等它发送或 `running → idle`/reset；如果该目标 A 在 `turn/end` 之后才渲染为空，原因结束，不再等下一 A；
+- `turn/end` 时目标 A 已产生但尚未发送：不结束，等它发送或 `running → idle`/reset；如果该目标 A 在 `turn/end` 之后才随 flush 渲染为空，原因结束，不再等下一 A；
 - `running → idle`、实际切换成功的 `/new`/`/resume` 或 reset 时强制结束。
 
 `turn/start` 原因不依赖用户输入是否可见；它只关心本 turn 的首条非空 A。用户输入原因和 `turn/start` 原因可以同时等待同一个 A：该 A 满足两者时，同时结束两者。
@@ -250,7 +254,7 @@ D（idle 标记之一）、自动唤醒标记与 `[插话]` 成功（running 状
 - `/output-interval` 在临时零间隔期间修改配置，不清除临时零间隔；结束后使用新配置值。
 - 问卷：`ask_user_question` 的 call/result 不产生工具卡，不改变目标 A/异常 B；提示不受 `/show-tools`/`/show-tools-result` 影响；只接受序号、`/reply <自定义回答>` 和 `/esc`；无效输入回指导气泡、不重发题目；`/esc` 第一页取消、后续页返回上一页。
 
-补充说明（不是新增需求）：交互开始会让生效 interval 变为 0，先关闭开放的 A/B 并 flush，然后才发交互提示，所以提示排在此前的正文和工具卡之后。
+补充说明（不是新增需求）：交互开始会让生效 interval 变为 0，先让开放的 A/B 进入 FIFO 并 flush，然后才发交互提示，所以提示排在此前的正文和工具卡之后。
 
 ##### 3.2.2.5 压缩期间
 
@@ -264,7 +268,7 @@ D（idle 标记之一）、自动唤醒标记与 `[插话]` 成功（running 状
 
 - 同一个 A 可以同时结束多个原因；只满足其中一个时，只结束该原因。
 - 原因清除发生在目标 A 所在 flush 入发送链之后；清除一个原因后原因集合仍非空，继续保持 0。
-- 目标 A 所在 flush 已清空 FIFO，因此清除原因后不启动 interval 定时器；恢复配置值不改变已经入队的气泡。
+- 目标 A 所在 flush 已清空 FIFO，因此清除原因后不启动 interval 定时器；恢复配置值不改变已经定稿发送的气泡。
 - N、实时输出（命令回复、压缩块 K、各类提示）、非目标 A 的发送，都不清除临时零间隔原因；压缩原因只按 3.2.2.5 清除。idle 标记本身不恢复原因，`running → idle` 的强制恢复见下一条。
 - 配置值本来就是 0 时，临时零间隔没有额外效果；仍按目标规则清理原因。
 - `/output-interval` 只改配置值，不清除任何原因、锚点或目标；设置后按当前生效 interval 处理 FIFO。
@@ -279,14 +283,17 @@ D（idle 标记之一）、自动唤醒标记与 `[插话]` 成功（running 状
 - 目标 A 为空：同 turn 内继续等下一 A；`turn/end` 后目标才变空时原因结束（仍有未 claim 输入除外）。
 - 用户输入与 `turn/start` 原因叠加：一个 A 可同时结束两者；用户输入失败时 `turn/start` 原因继续等首条 A，原因集合为空才恢复。
 - `turn/start` 激活 flush 发出上一 turn 未发送的 A：不消耗本 turn 的目标；本 turn 仍等自己的首条 A。
-- `/output-interval` 只改配置、不清除原因/锚点/目标；变为 0 时按统一行为关闭窗口中的 A/B 并 flush。
+- `/output-interval` 只改配置、不清除原因/锚点/目标；变为 0 时按统一行为让窗口中的 A/B 进入 FIFO 并 flush。
 - idle 强制恢复、idle 标记与未结算用户消息/可见 N/自动唤醒标记的验收见 [状态显示与转变时序](status-flow.md) §7。
+- FIFO 回填（生效 >0）：B 进入 FIFO 后、flush 前到达的对应 result 并入 B——flush 出的 B 完整呈现调用与结果，无 callId 拆分；A 已有工具段的 result 同样回填；flush 后到达的结果按 C。
+- FIFO 不吸收新 call（生效 >0）：A 进入 FIFO 后到达的同 turn/step `tool/call` 不并入 A，创建独立 B；输出块顺序与事件到达顺序一致——A 居留 FIFO → N 入 FIFO（flush 前）→ 同 step `tool/call` 到达 → flush 输出 [A, N, B]：A 无该 call 段，B 为独立调用卡（结果未到时标 callId）。
+- `toolSettleDelayMs = 0` + 生效 >0：A 立即入 FIFO（无工具段）随 flush 发送；随后同 step 的 call 各建独立 B；result 在 B 随 flush 定稿前到达回填（完整卡、无 callId），之后到达按 C。
 
 ### 3.3 旁路与回合结束提示
 
 - 实时输出没有 footer，不构成 idle 标记；自动唤醒标记与 `[插话]` 成功是例外：它们同样走旁路、无 footer，但都是 running 状态气泡。用户唤醒不发用户起始气泡；`[插话]` 成功只表示非锚点消息已被 claim，不是起始气泡。状态显示与顺序见 status-flow.md。本节“实时旁路”指不经过 FIFO，不代表自动唤醒标记可以延后。
-- `/status`、审批/问卷提示、问卷指导气泡、命令的错误回复、`[插话]` 成功/未送入、`/esc` 取消压缩的确认等状态提示、`[INFO] 消息已丢弃。`、`[WARNING] 消息可能未送达。`、`[发送失败]`、自动唤醒标记、非预期工具事件提示（见 2.3）都直接进发送链，不进入 FIFO、**不 flush 待聚合 FIFO**、不带 footer、不参与聚合或 idle 标记；可能插到待聚合正文前面。自动唤醒标记只表示非用户唤醒已经发生，不显示具体工具/source/job id；`[插话]` 成功是 running 状态气泡，但不额外开 run 格。
-- 压缩块 K（见 2.6）也是实时输出：不入 FIFO、无 footer、不参与聚合或 idle 标记；但与上面的旁路不同——`compaction/start` 本身是一次“原因变为 0”，按 3.2 的统一行为先关闭开放的 A/B 并 flush 当前 FIFO，K_start 排在旧聚合之后。K_end/K_abort 在 `compaction/end` 输出，自身不触发 flush；常规场景下 summary 到 end 之间不产生完整块、FIFO 为空（见 2.6 的宿主保证），若 FIFO 非空属 2.6 的异常场景，K 可以排在其前面。
+- `/status`、审批/问卷提示、问卷指导气泡、命令的错误回复、`[插话]` 成功/未送入、`/esc` 取消压缩的确认等状态提示、`[INFO] 消息已丢弃。`、`[WARNING] 消息可能未送达。`、`[发送失败]`、自动唤醒标记、非预期工具事件提示（见 2.3）、输入框编辑气泡（u 行回退退回的原消息原文；不进会话历史、模型看不到、不影响计数）都直接进发送链，不进入 FIFO、**不 flush 待聚合 FIFO**、不带 footer、不参与聚合或 idle 标记；可能插到待聚合正文前面。自动唤醒标记只表示非用户唤醒已经发生，不显示具体工具/source/job id；`[插话]` 成功是 running 状态气泡，但不额外开 run 格。
+- 压缩块 K（见 2.6）也是实时输出：不入 FIFO、无 footer、不参与聚合或 idle 标记；但与上面的旁路不同——`compaction/start` 本身是一次“原因变为 0”，按 3.2 的统一行为先让开放的 A/B 进入 FIFO 并 flush 当前 FIFO（随本次 flush 定稿），K_start 排在旧聚合之后。K_end/K_abort 在 `compaction/end` 输出，自身不触发 flush；常规场景下 summary 到 end 之间不产生完整块、FIFO 为空（见 2.6 的宿主保证），若 FIFO 非空属 2.6 的异常场景，K 可以排在其前面。
 - 实时命令、自动唤醒标记与 `[插话]` 成功不触发、不恢复临时零间隔，也不消耗目标 A；例外见 3.2.1（`/output-interval`）和 3.2.2.4（审批/问答）。
 - 固定回执（`/set-window-here` 的 `[窗口] 已固定在此处。`）由 backend 自发，不经本节发送链；见 [消息与输入](messages-and-output.md) §1。
 - 回合结束提示：`turn/end` 的 reason 不是 `completed` 时，输出一个普通完整块（每个回合至多一条），是全部回合异常结束的唯一提示，`/esc` 中断 turn 也不另行回执：
@@ -294,7 +301,7 @@ D（idle 标记之一）、自动唤醒标记与 `[插话]` 成功（running 状
   - 输出达到上限（`max-tokens`）：`[WARNING: maxTokens超限，回合已中断]`
   - 其它（`error`、其它原因的 `aborted`、`blocked`，以及之后新增的原因）：`[WARNING: 未知错误，回合已中断]`，同一行后附 `turn/end` 的 reason 原始 JSON。
   - 不解析错误内容、不区分错误来源；`agent/error` 不单独输出（`turn/end` 的 `error` 带同样的失败信息）。
-  - 按保序规则，输出前先关闭仍开放的 A/B，所以提示排在本回合的输出之后、idle 标记之前。
+  - 按保序规则，输出前先让开放的 A/B 进入 FIFO（随同一批 flush 定稿），所以提示排在本回合的输出之后、idle 标记之前。
 - `running → idle` 时仍有未领取的输入：core 逐条撤回，每条发一条 `[INFO] 消息已丢弃。`（唤醒锚点为 `[WARNING]`）；实时旁路、无 footer，先于 idle 标记。见 [状态显示与转变时序](status-flow.md) §3.3。
 - 发送失败：核心记日志并发 `[发送失败] 消息未送达。`；不带 footer；可能排在之后已发出的输出后面；自身失败只记日志，不递归/重试/重放。审批/问卷提示在交互仍 active 时发送失败按 fail-closed 结束。
 - 状态提示的具体触发与文案见 [输入、插话与 `/esc`](input-turn-control.md)、[审批与问卷](interactions.md)、[命令与配置](commands-and-config.md)、[状态与底栏](status-footer.md)；它们不改变临时零间隔原因，也不消耗目标 A。
@@ -302,8 +309,10 @@ D（idle 标记之一）、自动唤醒标记与 `[插话]` 成功（running 状
 验收至少覆盖：
 
 - 每个 `turn/end` reason 各输出一条对应的回合结束提示：`completed` 不输出；用户取消是 `[INFO: 回合已中断]`；`max-tokens` 是 `[WARNING: maxTokens超限，回合已中断]`；`error`、其它原因的 `aborted`、`blocked` 是 `[WARNING: 未知错误，回合已中断]` 加 reason 原始 JSON。
-- 回合结束提示排在本回合的 A/E 之后、idle 标记之前；输出时仍开放的 A 被关闭，提示不会排到正文前面。
+- 回合结束提示排在本回合的 A/E 之后、idle 标记之前；输出前开放的 A 先进入 FIFO，提示不会排到正文前面。
 - 自动唤醒标记只在非用户 `idle→running` 时发一条，不改变临时零间隔/目标 A。用户唤醒不发起始气泡，状态由未结算消息计数证明（详见 status-flow.md §3.4/§7）。
+- 生效 0 构造性等价：每个完整块进入 FIFO 立即 flush，A/B 入 FIFO 后的吸收窗口为零（工具窗口内的吸收不变）；A/B/C 划分、callId 标注时机、step/end 警告行与所有块级时序不变。已知边界：工具窗口 deadline 已过、块尚未进入 FIFO 的间隙到达的工具事件（`tool/call` 或 `tool/result`）并入原块，完整呈现为一块（result 到达则回填段，call 到达则追加段）——这是吸收规则自身的边界，不算破坏等价，验证时以显式用例固定。
+- 生效 >0 的 FIFO 回填与不吸收 call：见 2.1/2.2/2.3 与 3.2.2.7 的验收条目（B 完整呈现、A 的段 result 回填、C 只在对应块已定稿发送后出现、新 call 不并入已入 FIFO 的 A）。
 
 ## 4. 异步消息 N
 
@@ -327,7 +336,7 @@ N 是核心 turn 文法之外的异步通知，但在输出流水线里是**普�
 
 ### 4.2 输出与顺序
 
-- N 有可见文本时按普通完整块进入 FIFO；生效 0 立即发送，>0 参与聚合，footer 随 flush 生成。N 生成时处于 running step，但在 idle 聚合气泡里时 footer 是 `idle`。
+- N 有可见文本时按普通完整块进入 FIFO（创建时判空；render 为空——含被 `/show-*` 隐藏——不入 FIFO、不触发保序收入，见 §2 公共规则）。生效 0 立即发送，>0 参与聚合，footer 随 flush 生成。N 生成时处于 running step，但在 idle 聚合气泡里时 footer 是 `idle`。
 - N 排在更早产生的完整块之后、后续块之前；N 与实时命令、`[插话]` 成功没有稳定先后。
 - 运行中的 N 不保证实时性，可能等到下一次 flush；唤醒型 N 由 `turn/start` 的临时零间隔立即发送，带 `running` footer，是 idle→running 的证据（见 status-flow.md §3.2）。
 - N 不改变临时零间隔原因，也不消耗目标 A；`/new`/`/resume` 实际切换时未 flush 的 N 随 FIFO 丢弃，已进发送链的不能撤回；N 可以出现在 D 之后（新 run）。

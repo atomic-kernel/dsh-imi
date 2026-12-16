@@ -26,16 +26,34 @@ export interface AgentModel {
   select(selection: { provider: string; model: string; reasoningEffort?: string }): void
 }
 
-/** 会话事件（只读消费：presets 判 turn/start 用）。 */
+/** 会话事件（只读消费：presets 判 turn/start、family 切口/行枚举）。
+ * seq 连续从 0（`seq = log.length` 宿主合同）；真实宿主无 `events` 属性，
+ * 只有 `snapshotEvents()`（TUI liveSession 同款 feature-detect）。 */
 export interface SessionEvent {
   type?: string
+  seq?: number
+  time?: number
+  data?: unknown
 }
 
 /** DSH agent 的 session 引用（只读消费面）。 */
 export interface SessionRef {
   id: string
-  header: { cwd?: string }
-  events: SessionEvent[]
+  header: {
+    cwd?: string
+    parentSession?: string
+    createdAt?: number
+    agentPreset?: string
+    origin?: string
+    delegationDepth?: number
+    isSeeded?: boolean
+  }
+  /** 旧 fake/兼容形状；真实宿主为 undefined，live 快照走 snapshotEvents()。 */
+  events?: SessionEvent[]
+  /** 完整日志（含继承前缀）的冻结快照；真实宿主合同。 */
+  snapshotEvents?(): unknown
+  /** fork 继承前缀长度（含标记位）；0.2.2-rc.5/0.3.0-rc.1 均为公开只读属性。 */
+  inheritedEventCount?: number
 }
 
 /** DSH agent：create/resume 返回、core 侧只读驱动。steer/followup 是 input 投递面
@@ -48,8 +66,9 @@ export interface Agent {
   cancel(options: { kind: string }): void
   steer(message: unknown): void
   followup(message: unknown): void
-  /** inbox.remove：回合异常结束时撤回尚未被领取的消息（status-flow §3.3）；旧宿主/fake 可能没有。 */
-  inbox?: { remove(messageId: string): boolean }
+  /** inbox.remove：回合异常结束时撤回尚未被领取的消息（status-flow §3.3）；旧宿主/fake 可能没有。
+   * inbox.clear：rewind 语义清掉继承 inbox fold 恢复的 pending 输入（/fork 不清）。 */
+  inbox?: { remove(messageId: string): boolean; clear?(): void }
 }
 
 /** ctx.agents.create/resume 返回的句柄。 */
@@ -58,9 +77,33 @@ export interface AgentHandle {
   dispose(): Promise<void>
 }
 
-/** ctx.sessionPersistence.list() 的会话快照（mru.recentSessions 消费面）。 */
+/** ctx.sessionPersistence.list() 的会话快照（mru.recentSessions / family 消费面）。 */
 export interface SessionSnapshot {
-  header: { id: string; cwd?: string; createdAt?: number; origin?: string }
+  header: {
+    id: string
+    cwd?: string
+    createdAt?: number
+    origin?: string
+    parentSession?: string
+    delegationDepth?: number
+    agentPreset?: string
+  }
+}
+
+/** sessionPersistence.open(id, 'read') 的只读句柄（family 读其它分支日志；
+ * precheck 的写面在 precheck.ts 本地视图，不在此重复）。 */
+export interface SessionReadHandle {
+  header?: {
+    cwd?: string
+    parentSession?: string
+    createdAt?: number
+    origin?: string
+    delegationDepth?: number
+    agentPreset?: string
+  }
+  inheritedEventCount?: number
+  read(): Promise<{ events?: SessionEvent[] }>
+  close(): Promise<void>
 }
 
 /** ctx.llm 使用面。 */
@@ -127,6 +170,7 @@ export interface AgentsService {
 
 export interface SessionPersistenceService {
   list(): Promise<SessionSnapshot[]>
+  open?(sessionId: string, access: 'read'): Promise<SessionReadHandle>
 }
 
 /** contextPressure 投影（machine footer 消费面）。 */

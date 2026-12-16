@@ -90,7 +90,7 @@
 
 - 独立单消费者任务：`enqueue(text)` 入队并返回序号；串行调用 `imi_backend_send`
   （core 侧保证串行，匹配 [backend 合同](backend-contract.md)）。
-- 所有输出（完整块聚合、实时旁路、交互提示、状态气泡）都经 `enqueue` 进入 actor；
+- 所有输出（完整块聚合、实时旁路、交互提示、状态气泡、输入框编辑气泡——u 行回退退回的原消息原文，语义见需求命令与配置）都经 `enqueue` 进入 actor；
   `enqueue` 调用顺序 = 气泡顺序。（唯一例外：backend 自发的 `/set-window-here`
   固定回执不经 send actor、不产生核心事件，见 backend-contract §15。）enqueue 返回的 promise 仅供测试/调试断言，
   业务逻辑不 await 它（交互提示的等待走 `Sent` 事件，见 §6）。
