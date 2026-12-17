@@ -57,7 +57,7 @@ The dsh-imi row carries only one ✗ cell: **provider & model management is deli
 ### Prerequisites
 
 - Node.js >= 22
-- DeepSeek Harness installed with `dsh` on your `PATH` (verified against 0.2.2-rc.5 and 0.3.0-rc.2; preset declarations are read from the host install at runtime, so upgrading DSH requires no rebuild; `/pending` relies on `ctx.agents.turnBoundaryOf`, provided since DSH 0.2.1-rc.2, and is always refused when it is missing)
+- DeepSeek Harness installed with `dsh` on your `PATH` (verified against 0.2.2-rc.5 and 0.3.0-rc.3; preset declarations are read from the host install at runtime, so upgrading DSH requires no rebuild; `/pending` relies on `ctx.agents.turnBoundaryOf`, provided since DSH 0.2.1-rc.2, and is always refused when it is missing)
 - An IM backend: credentials for QQ / WeChat / Telegram / Feishu / WeCom / DingTalk / Discord / Slack / WhatsApp, or the local fake-tui
 
 ### Install

@@ -3,7 +3,7 @@
 记录 dsh-imi 的用户可见变更；格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循语义化版本。
 
-## [Unreleased]
+## [0.2.2] - 2026-12-17
 
 ### 新增
 
@@ -88,8 +88,8 @@
   （切口算法自 dsh-tui sessionTree 移植，零 DSH import），controller 只负责快照与持久化读取；
   `/sessions` 的名称消化落在 `src/session/title.ts`。
 - 文档：新增 README.en.md、`docs/requirements/tools/` 一工具一文件的渲染需求（16 个工具）与
-  `docs/research/dsh-tui-tree-fork-rewind.md`；DSH 兼容版本标注更新为 0.3.0-rc.2（仍按
-  0.2.2-rc.5 验证，行为结论逐条复核无变化）。
+  `docs/research/dsh-tui-tree-fork-rewind.md`；DSH 兼容版本标注更新为 0.3.0-rc.3（L4 全量在
+  0.3.0-rc.3 与 0.2.2-rc.5 两个版本上均 125/125 通过；文档行为结论仍按 0.2.2-rc.5 复核无变化）。
 
 ## [0.2.1] - 2026-12-14
 
@@ -145,5 +145,7 @@
 - 首个 npm 版本：核心（窗口/会话、输入、交互、输出流控、agent preset）与
   fake-tui / QQ / 微信 / Telegram / 飞书 backend。
 
+[0.2.2]: https://github.com/atomic-kernel/dsh-imi/compare/v0.2.1...v0.2.2
+[0.2.1]: https://github.com/atomic-kernel/dsh-imi/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/atomic-kernel/dsh-imi/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/atomic-kernel/dsh-imi/releases/tag/v0.1.0

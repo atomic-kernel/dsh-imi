@@ -57,7 +57,7 @@ dsh-imi 行里的 ✗ 只有一格：**供应商与模型管理刻意不做**（
 ### 环境
 
 - Node.js >= 22
-- 已安装 DeepSeek Harness，`dsh` 在 `PATH` 中（当前按 0.2.2-rc.5 与 0.3.0-rc.2 验证；preset 声明从宿主安装运行时读取，升级 DSH 无需重新构建；`/pending` 依赖 `ctx.agents.turnBoundaryOf`，DSH 0.2.1-rc.2 起提供，缺失时恒拒绝）
+- 已安装 DeepSeek Harness，`dsh` 在 `PATH` 中（当前按 0.2.2-rc.5 与 0.3.0-rc.3 验证；preset 声明从宿主安装运行时读取，升级 DSH 无需重新构建；`/pending` 依赖 `ctx.agents.turnBoundaryOf`，DSH 0.2.1-rc.2 起提供，缺失时恒拒绝）
 - 一个可用的 IM backend：QQ / 微信 / Telegram / 飞书 / 企业微信 / 钉钉 / Discord / Slack / WhatsApp 凭据，或本地 fake-tui
 
 ### 安装
