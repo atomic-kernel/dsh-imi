@@ -10,6 +10,12 @@
 //   npm install -g --allow-scripts=pnpm,@deepseek-ai/dsh-subprocess-local,koffi,node-pty,@google/genai,protobufjs @deepseek-ai/dsh@latest pnpm@latest
 // dsh-tui 由本用例自行安装（dsh plugin add @deepseek-harness-tui/dsh-tui@latest，走 npm registry）。
 // 缺 dsh/pnpm 或 registry 不可达时 skip。
+//
+// 版本矩阵开关（都不设即上面的默认行为）：
+//   DSH_TUI_SPEC=<spec>              固定 dsh-tui 侧版本（如 @deepseek-harness-tui/dsh-tui@0.20.2）
+//   DSH_TUI_ALLOW_INCOMPATIBLE=1     dsh 的兼容性预检拒绝 dsh-tui 时，按 dsh 打印的精确
+//                                    `allow-version <pkg>@<ver> --dsh-version <ver> --accept-risk`
+//                                    授予豁免后重试一次。只对 dsh-tui 一侧生效：dsh-imi 被拒是真问题。
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -24,7 +30,10 @@ import { promisify } from 'node:util'
 const execFileAsync = promisify(execFile)
 
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url))
-const TUI_SPEC = '@deepseek-harness-tui/dsh-tui@latest'
+// Pin the dsh-tui side for a version matrix (e.g. DSH_TUI_SPEC=@deepseek-harness-tui/dsh-tui@0.20.2); default stays @latest.
+const TUI_SPEC = process.env.DSH_TUI_SPEC?.trim() || '@deepseek-harness-tui/dsh-tui@latest'
+// Accept dsh's compatibility gate for the dsh-tui side only (exact package + dsh versions, per profile).
+const ALLOW_INCOMPATIBLE_TUI = process.env.DSH_TUI_ALLOW_INCOMPATIBLE === '1'
 const ROW_ID = 'my-preset-patch-standard'
 const IMI_PATCH_MODULE = '@deepseek-harness-imi/dsh-imi/preset-patch'
 const TUI_PATCH_MODULE = '@deepseek-harness-tui/dsh-tui/preset-patch'
@@ -43,6 +52,27 @@ function registryReachable() {
     return true
   } catch {
     return false
+  }
+}
+
+/**
+ * `dsh plugin --profile <p> add <spec>`，可选：被 dsh 兼容性预检拒绝时授予豁免再试一次。
+ * 豁免按 profile 存（精确到 包@版本 + dsh 版本），所以必须落在本次运行新建的 profile 上。
+ */
+async function addPlugin(spec, profile, { cwd, env, allowIncompatible = false }) {
+  const run = (args) => execFileAsync('dsh', args, { cwd, env, timeout: 240_000, maxBuffer: 16 * 1024 * 1024 })
+  try {
+    return await run(['plugin', '--profile', profile, 'add', spec])
+  } catch (error) {
+    const stderr = String(error.stderr ?? '')
+    const printed = /to accept the risk, run: dsh plugin --profile \S+ allow-version (\S+) --dsh-version (\S+) --accept-risk/.exec(stderr)
+    if (!allowIncompatible || printed === null) throw error
+    const [, packageVersion, runtimeVersion] = printed
+    const reason = stderr.match(/installation rejected: [^\n]*/)?.[0] ?? 'dsh rejected the plugin as incompatible'
+    process.stderr.write(`[parity] ${reason}\n`)
+    process.stderr.write(`[parity] DSH_TUI_ALLOW_INCOMPATIBLE=1: granting the exact-version exemption dsh printed (${packageVersion} for DSH ${runtimeVersion}), then retrying\n`)
+    await run(['plugin', '--profile', profile, 'allow-version', packageVersion, '--dsh-version', runtimeVersion, '--accept-risk'])
+    return await run(['plugin', '--profile', profile, 'add', spec])
   }
 }
 
@@ -108,10 +138,8 @@ test('preset-patch row composes identically under dsh-imi and dsh-tui', { timeou
 
   try {
     // 1) 自安装两个 profile：dsh-imi 取本仓库（当前代码），dsh-tui 取 registry @latest。
-    await execFileAsync('dsh', ['plugin', '--profile', imiProfile, 'add', REPO_ROOT],
-      { cwd: work, env, timeout: 240_000, maxBuffer: 16 * 1024 * 1024 })
-    await execFileAsync('dsh', ['plugin', '--profile', tuiProfile, 'add', TUI_SPEC],
-      { cwd: work, env, timeout: 240_000, maxBuffer: 16 * 1024 * 1024 })
+    await addPlugin(REPO_ROOT, imiProfile, { cwd: work, env })
+    await addPlugin(TUI_SPEC, tuiProfile, { cwd: work, env, allowIncompatible: ALLOW_INCOMPATIBLE_TUI })
 
     // 2) 写入同一 preset-patch 行（README 迁移示例，只换模块名）。
     await writeFile(join(dshHome, 'profiles', imiProfile, 'cordis.patch.yml'),
