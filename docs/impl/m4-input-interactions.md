@@ -230,7 +230,7 @@ case 'marker':
 
 | 文件 | await 点 | 处置 |
 | --- | --- | --- |
-| `commands.mjs` | skills.list/get、listSessions、prepareNew、resume、llm.listModels、setModel/setReasoning/setPermission、presetList/setPreset、setOutputInterval、settings 持久化、commands.execute(goal) | 全部是宿主调用 await，**保持** |
+| `commands.mjs` | skills.list、listSessions、prepareNew、resume、llm.listModels、setModel/setReasoning/setPermission、presetList/setPreset、setOutputInterval、settings 持久化、commands.execute(goal) | 全部是宿主调用 await，**保持** |
 | `commands.mjs` reply | `void Promise.resolve(output.sendRealtime(value)).catch()` | 已是 void 投递，**保持**（sendRealtime 的 promise 无人 await） |
 | `compact.mjs` | start 内 `ctx.commands.execute` 同步调用 + `Promise.resolve(pending).then(settle)` | 启动即返回 + settle 异步结算，**保持**；compactNow 前无 await（`compact.start()` 是同步函数，首个 await 前完成 compaction/start append）不变 |
 | `delivery.mjs` | `ensureSession`（无 agent 路径） | 宿主调用 await，**保持**；有 agent 路径同步段纪律不变 |

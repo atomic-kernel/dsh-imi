@@ -44,8 +44,8 @@ import { drainWindow, enterFifo, flush, flushFifo, pump, restart, type FlushView
 import {
   claim, clearSteer, createLedger, discard, failAll as ledgerFailAll,
   failClaimed as ledgerFailClaimed, firstPendingId, hasPending, markVisible,
-  register, size as ledgerSize,
-  type Ledger,
+  register, size as ledgerSize, pendingList as ledgerPendingList,
+  type Ledger, type PendingMark,
 } from './delivery.js'
 import {
   adoptTargets as zeroAdoptTargets, clearAll as zeroClearAll,
@@ -57,7 +57,7 @@ export type { InteractionToken } from './zero.js'
 import { clearCalls, setHidden, setTool, takeCall, type CallRecord } from './calls.js'
 import { createSendActor, type SendActor } from '../events/send-actor.js'
 import {
-  AUTO_WAKE_TEXT, DISCARD_TEXT, IDLE_TEXT, STEER_OK_TEXT, WARN_TEXT,
+  AUTO_WAKE_TEXT, DISCARD_TEXT, FOLLOWUP_OK_TEXT, IDLE_TEXT, STEER_OK_TEXT, WARN_TEXT,
   steerFail, turnEndNotice,
 } from './texts.js'
 import type { ExpandedRecord } from './stream.js'
@@ -160,7 +160,16 @@ export interface MachineState {
   }
   closed: boolean
   idSeq: number
+  /** 下一条 /pending 排队消息的编号；只在 resetOutputState 清零（/esc 与自然耗尽不清）。 */
+  pendingSeq: number
   chain: SendActor
+}
+
+/** inputBegin 选项：steer = 投到 next-step（agent.steer），否则 next-turn（agent.followup）；
+ *  queued = /pending 排队消息——登记稳定编号与正文，并跳过用户输入原因与 restart。 */
+export interface InputBeginOptions {
+  steer?: boolean
+  queued?: { text: string }
 }
 
 /**
@@ -172,7 +181,12 @@ export interface Core {
   handleHostEvent(event: HostEvent): void
   handleTick(event: TickEvent): void
   onSent(seq: number, ok: boolean): void
-  inputBegin(id: string, options?: { steer?: boolean }): boolean
+  inputBegin(id: string, options?: InputBeginOptions): boolean
+  /** 尚未 claim 的 /pending 排队消息，编号升序。 */
+  pendingList(): ReadonlyArray<PendingMark>
+  /** /pending remove：从宿主 inbox 撤回编号 no 的未 claim 排队消息并当场结算
+   *  （[INFO]，唤醒锚点为 [WARNING]）。编号不存在 / 已 claim / 宿主未撤回或抛错 → false，不碰台账、不提示。 */
+  removePending(no: number): boolean
   noteDirectWake(id: string): void
   clearDirectWake(id: string): void
   inputDeliveryFailed(id: string, reason: string): void
@@ -300,6 +314,7 @@ export function createMachine(deps: MachineDeps): Core {
     },
     closed: false,
     idSeq: 0,
+    pendingSeq: 0,
     chain: createSendActor({ send: deps.send, pushEvent: deps.pushEvent, logger: deps.logger }),
   }
 
@@ -310,6 +325,8 @@ export function createMachine(deps: MachineDeps): Core {
     handleTick: (event) => handleTick(machine, event),
     onSent: (seq, ok) => onSent(machine, seq, ok),
     inputBegin: (id, options) => inputBegin(machine, id, options),
+    pendingList: () => ledgerPendingList(machine.delivery),
+    removePending: (no) => removePending(machine, no),
     noteDirectWake: (id) => { machine.directWake = id },
     clearDirectWake: (id) => { if (machine.directWake === id) machine.directWake = null },
     inputDeliveryFailed: (id, reason) => inputDeliveryFailed(machine, id, reason),
@@ -512,7 +529,7 @@ function adoptTargets(machine: MachineState, assistant: AssistantBlock) {
 
 /**
  * claimed 未可见一律 WARN：claimed 的条目要么是唤醒锚点（没发成功气泡，格留给 idle 标记），
- * 要么已发过 `[插话]` 成功（格已关）——再扣都会破坏用户侧计数。
+ * 要么已发过成功气泡（格已关）——再扣都会破坏用户侧计数。
  */
 function failClaimed(machine: MachineState) {
   if (ledgerFailClaimed(machine.delivery)) enqueue(machine, WARN_TEXT)
@@ -537,29 +554,47 @@ function reportDiscard(machine: MachineState, id: string): boolean {
 }
 
 /**
+ * 从宿主 inbox 撤回一条未 claim 的消息并当场结算（withdrawUnclaimed 与 removePending 共用）。
+ * 宿主删除成功会同步 emit agent/inbox/discarded，这里当场结算，晚到的 discarded 因条目已删而 no-op。
+ * 返回 false 表示消息已不在待办（如 /esc 后到达、已被重新唤醒的新回合领走）或宿主调用抛错
+ * （warn 一条）：这时不删台账、不提示，留给后续的 claimed/discarded 事件。
+ */
+function withdrawOne(machine: MachineState, id: string): boolean {
+  const withdraw = machine.deps.withdraw
+  if (withdraw === undefined) return false
+  let removed = false
+  try {
+    removed = withdraw(id)
+  } catch (error) {
+    machine.deps.logger.warn('withdraw failed', { id, error: error instanceof Error ? error.message : String(error) })
+    return false
+  }
+  if (!removed) return false
+  reportDiscard(machine, id)
+  return true
+}
+
+/**
  * core 代用户撤回还没被领取的消息（status-flow §3.3）：`running → idle` 时调用，且在清
  * runAnchor 之前——被撤回的唤醒锚点按 WARN 处理。只动台账里未 claimed 的条目：已领取的由
  * failClaimed 按丢失处理；宿主退回的已领取消息和其它来源的通知不在台账里，不动。
- * 宿主删除成功会同步 emit agent/inbox/discarded，这里当场结算，晚到的 discarded 因条目
- * 已删而 no-op。返回 false 表示消息已不在待办（如 /esc 后到达、已被重新唤醒的新回合领走），
- * 这时不删台账、不提示，留给后续的 claimed/discarded 事件。宿主调用抛错同样按未撤回处理
- * （warn 一条后继续）：idle 收尾不能被一条撤回失败打断——后面的 runAnchor/zero 清理与
+ * 一条撤回失败不打断 idle 收尾（withdrawOne 内 warn 后返回）：后面的 runAnchor/zero 清理与
  * idle 标记都依赖本函数正常返回。
  */
 function withdrawUnclaimed(machine: MachineState): void {
-  const withdraw = machine.deps.withdraw
-  if (withdraw === undefined) return
   for (const [id, entry] of [...machine.delivery.entries]) {
     if (entry.claimed) continue
-    let removed = false
-    try {
-      removed = withdraw(id)
-    } catch (error) {
-      machine.deps.logger.warn('withdraw failed', { id, error: error instanceof Error ? error.message : String(error) })
-      continue
-    }
-    if (removed) reportDiscard(machine, id)
+    withdrawOne(machine, id)
   }
+}
+
+/** /pending remove：按稳定编号定位未 claim 的排队条目 → withdrawOne（成功即 reportDiscard）。三种失败共用 false。 */
+function removePending(machine: MachineState, no: number): boolean {
+  for (const [id, entry] of machine.delivery.entries) {
+    if (entry.pending === undefined || entry.pending.no !== no || entry.claimed) continue
+    return withdrawOne(machine, id)
+  }
+  return false
 }
 
 function firstPendingOrdinaryId(machine: MachineState) {
@@ -963,13 +998,13 @@ function onStatus(machine: MachineState, next: string, wake: string | null = nul
 function onClaimed(machine: MachineState, message: { id: string }) {
   const looked = claim(machine.delivery, message.id)
   if (!looked.found) return
-  if (looked.entry !== undefined && looked.entry.claimed) return // 重复 claim：no-op，不得二次发成功气泡
-  if (looked.entry !== undefined) {
-    looked.entry.claimed = true
-    looked.entry.steer = false // claim 后不再用插话失败文案
-  }
+  const entry = looked.entry
+  if (entry === undefined || entry.claimed) return // 重复 claim：no-op，不得二次发成功气泡
+  entry.claimed = true
+  entry.steer = false // claim 后不再用插话失败文案
   if (message.id === machine.runAnchor) return
-  enqueue(machine, STEER_OK_TEXT)
+  // 成功气泡按来源选文案（input-turn-control §3.3）：只有 /pending 排队的消息用 [排队消息]，其余非锚点一律 [插话]。
+  enqueue(machine, entry.pending !== undefined ? FOLLOWUP_OK_TEXT : STEER_OK_TEXT)
 }
 
 function onDiscarded(machine: MachineState, message: { id: string }) {
@@ -1064,18 +1099,26 @@ function enqueue(machine: MachineState, text: string): Promise<boolean> {
 
 // ---------------------------------------------------------------- Core 接口
 
-function inputBegin(machine: MachineState, id: string, options: { steer?: boolean } = {}): boolean {
+function inputBegin(machine: MachineState, id: string, options: InputBeginOptions = {}): boolean {
   if (machine.closed) return false
   if (machine.delivery.entries.has(id)) {
     machine.deps.logger.warn('inputBegin: duplicate message id')
     return true
   }
+  const steer = options.steer === true
+  // 排队消息不进入当前回合：不开用户输入原因、不 restart（restart 会 cancelTimer 后重新 ensureTimer，
+  // 即重置聚合定时器 deadline，让每次 /pending add 把当前回合的输出再推迟一个间隔）。
+  // 零间隔由它被 claim 时新回合的 turn/start 原因触发（output-flow §3.2.2.3）。
+  const pending = options.queued === undefined ? undefined : { no: machine.pendingSeq++, text: options.queued.text }
   register(machine.delivery, id, {
     claimed: false,
-    steer: Boolean(options.steer) && machine.status === 'running',
+    steer: steer && machine.status === 'running',
+    pending,
   })
-  noteUser(machine.zero)
-  restart(flushView(machine))
+  if (pending === undefined) {
+    noteUser(machine.zero)
+    restart(flushView(machine))
+  }
   return true
 }
 
@@ -1135,6 +1178,7 @@ function resetOutputState(machine: MachineState) {
   machine.fifo.items.length = 0
   cancelTimer(machine)
   machine.zero = zeroClearAll()
+  machine.pendingSeq = 0 // 排队编号随台账一起作废（/esc、自然耗尽不经 reset，编号继续）
   machine.compactSummary = undefined
   failAll(machine)
   machine.progress = { turn: null, step: 0, ended: false }

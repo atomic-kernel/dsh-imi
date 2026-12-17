@@ -25,6 +25,7 @@ const COMMANDS: readonly CatalogEntry[] = Object.freeze([
   { name: 'permission', usage: '[名称]', description: '查看/切换权限' },
   { name: 'preset', usage: '[id|status]', description: '查看/切换 Agent preset' },
   { name: 'esc', description: '中断/取消当前交互或回合' },
+  { name: 'pending', usage: '[add <消息内容> | list | remove <编号>]', description: '回合运行中排队、查看、撤回排队消息' },
   { name: 'skills', description: '列出可用 skills' },
   { name: 'goal', usage: '...', description: '透传宿主 goal 命令' },
   { name: 'compact', description: '压缩上下文' },

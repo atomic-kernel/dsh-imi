@@ -188,7 +188,7 @@ test('any whitespace works after the command name and between arguments (U+2005)
   assert.deepEqual(host.calls.find(call => call.type === 'setShowThinking'), {
     type: 'setShowThinking', enabled: true, maxLines: 5, maxWidth: 80,
   })
-  // 三条都按核心命令执行：没有当普通消息投递，也没有走 skill 预检
+  // 三条都按核心命令执行：没有当普通消息投递
   assert.equal(host.calls.some(call => call.type === 'followup' || call.type === 'steer'), false)
   assert.equal(host.calls.some(call => call.type === 'skillsList'), false)
 })

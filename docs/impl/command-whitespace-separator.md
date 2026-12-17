@@ -1,6 +1,6 @@
 # 命令名分隔符：任意空白字符（实现设计）
 
-> 依据：[命令与配置](../requirements/commands-and-config.md) §1「命令/skill 名语法」、
+> 依据：[命令与配置](../requirements/commands-and-config.md) §1「命令名语法」、
 > [定义记录](../requirements/definitions.md)、[输入、插话与 `/esc`](../requirements/input-turn-control.md) §2。
 > 状态：已评审、已开发，已通过 `npm run build`、`npm test` 与 `npm run test:l4`。
 > 范围：核心 `src/` 两处改动 + 测试。不改 `backends/`，不改 requirements/design 基线
@@ -9,7 +9,7 @@
 
 ## 1. 目标
 
-- 命令名/skill 名后面的分隔符从「4 个 ASCII 空白」放宽为「任意空白字符」
+- 命令名后面的分隔符从「4 个 ASCII 空白」放宽为「任意空白字符」
   （客户端联想补全后会插入 `U+2005` FOUR-PER-EM SPACE 等）。
 - 跟紧跟在命令名后的空白不计入参数；多参数命令的参数之间也按任意空白分隔。
 - 问卷等待时的 `/reply`、模态里的 `/esc` 同样适用。
@@ -21,7 +21,7 @@
 
 `src/input/slash.ts` 的 `SLASH = /^\/([a-z][a-z0-9_-]*)(?=$|[\t\n\r ])/`：分隔符只认
 空格、制表、回车、换行。`/trees\u2005` 整条不匹配 → `parseSlash` 返回 `null` →
-不查核心命令、不查 skill，直接当普通消息投递给模型。
+不查核心命令，直接当普通消息投递给模型。
 
 参数处理这一侧没有问题：所有 handler 都是 `trim()` / `\s` 口径，唯独识别命令名的这一条
 正则是例外。所以修复主体是把这一处对齐。
@@ -32,7 +32,7 @@
 |---|---|---|---|
 | 核心命令的参数 | 全部 handler 对 `rawInput` 做 `raw.trim()`；多参数拆分用 `split(/\s+/)`（`/preset`）、`split(/\s+/u)`（`/sessions`、`/trees`）、`\s+` 正则（`/show-tools`、`/show-tools-result`、`/show-thinking`） | 成立：命令名被识别后，紧跟的空白被 trim 掉，参数之间按任意空白拆分 | 无需改（逐个 handler 的核对见 §3.1） |
 | `/goal` | 把 `/goal${raw}` 原样拼回，交给宿主 `ctx.commands.execute` | **不成立**：宿主自己的 `parseCommand` 只认 ASCII 空白，解析失败返回 `undefined`，用户看到 `[错误] 命令执行失败。` | 需改（§4.2） |
-| skill 调用 | `probeSkill` 命中后把**原文**投递给宿主，由宿主识别 | 成立：宿主识别 skill 不走 `parseCommand`，走 `dsh-tool-skill` 的 pre-step 手势正则，边界就是 `\s` | 无需改，继续原文投递（§3.2） |
+| 未注册 `/xxx` 文本 | 非核心命令时把**原文**投递给宿主 | 成立：宿主若识别其中的 skill 手势，走 `dsh-tool-skill` 的 pre-step 手势正则，边界就是 `\s` | 无需改，原文投递（§3.2） |
 | 问卷 `/reply`、模态 `/esc` | `interactions/parse.ts`：`/^\/reply(?=\s)/`、`/^\/esc(?:\s|$)/`，正文先 `stripQuoteLines`（含 `trim()`），自定义回答 `slice` 后 `trim()` | 成立 | 无需改，只补测试 |
 | `/set-window-here` | backend 剔除 `@bot` 后整条 `trim()` 全等比较，不涉及命令名后的分隔符 | 不受影响 | 无需改 |
 
@@ -54,23 +54,22 @@
 除 `goal` 外全部成立。单参数命令（如 `/new <路径>`）只去掉首尾空白、不拆分内部空白，
 路径里含空白字符的行为与现在含空格的行为一致。
 
-### 3.2 skill 路径的结论
+### 3.2 未注册斜杠文本的结论
 
-**结论：skill 路径不需要任何处理，继续按原文投递。**
+**结论：非核心命令的 `/xxx` 不需要任何处理，按原文投递。**
 
 lead 提出的顾虑是「宿主自己的命令解析不认 U+2005」。核对已安装的 DSH 0.3.0-rc.2
-（仓库当前适配的版本）后，这个顾虑对 skill 不成立：
+（仓库当前适配的版本）后，这个顾虑对原文投递不成立：
 
 - 宿主确实有一处只认 ASCII 空白的解析：`dsh-commands/src/index.ts:126` 的
   `parseCommand`（`/^\/([a-z][a-z0-9_-]*)(?=$|[\t\n\r ])/u`）。它服务于客户端提交的命令行
-  和 `ctx.commands.execute`，**不用于**识别用户消息里的 skill。
-- skill 由 `dsh-tool-skill/src/index.ts:216-243` 的 `agent/pre-step` 监听识别，手势正则在
+  和 `ctx.commands.execute`，**不用于**识别用户消息里的 skill 手势。
+- skill 手势由 `dsh-tool-skill/src/index.ts:216-243` 的 `agent/pre-step` 监听识别，手势正则在
   `:458`：`/(^|\s)\/([a-z0-9]+(?:-[a-z0-9]+)*)(?=\s|$)/g`，边界就是 JS `\s`。实测
   `/demo\u2005one two` 与 `/demo\u2005` 都能匹配到 `demo`。
 
-因此在 core 放宽 `SLASH` 之后，`/skill名\u2005参数` 会：被 `parseSlash` 识别 → `probeSkill`
-命中 → 原文投递 → 宿主 pre-step 正常注入 skill。若在 core 把分隔符改写成空格再投递，
-会改动进入会话日志的用户原文，没有必要，不做。
+因此在 core 放宽 `SLASH` 之后，`/skill名\u2005参数` 不是核心命令 → 原文投递 → 宿主 pre-step
+正常识别手势。若在 core 把分隔符改写成空格再投递，会改动进入会话日志的用户原文，没有必要，不做。
 
 ## 4. 改动
 
@@ -107,10 +106,10 @@ execution = await ctx.commands.execute(agent, line, [], closeSignal)
 
 - **不在 `parseSlash` 里剥掉紧跟命令名的空白**。那样能顺手让 `goal` 少一个 `trim()`，
   但会改变 `rawInput` 的既有契约和 3 条现有断言，另一位设计者也在改同一文件；收益不值。
-- **不给 skill 路径加规范化**。宿主已经认任意空白，改写只会污染用户原文（§3.2）。
+- **不给未注册斜杠文本加规范化**。宿主已经认任意空白，改写只会污染用户原文（§3.2）。
 - **不抽「空白分隔符」常量或工具函数**。`\s` 是全仓的事实口径，正则字面量最直白。
-- **副作用（可接受）**：`/stop\u2005now` 这类「名字合法但未注册」的斜杠输入，现在会先经过
-  `parseSlash`、多一次 `skills.list` 查询，未命中后仍按普通消息原文投递——结果与现在相同。
+- **副作用（可接受）**：`/stop\u2005now` 这类「名字合法但未注册」的斜杠输入，会先经过
+  `parseSlash`，未命中核心命令后按普通消息原文投递，行为与普通空格分隔时相同。
 
 ## 6. 测试计划
 
@@ -123,7 +122,7 @@ execution = await ctx.commands.execute(agent, line, [], closeSignal)
 - 新增：`/status${S}`、`/show-tools${S}a${S}2`、`/trees${S}abs 0 -1`（只断言解析结果，
   不依赖 `/trees` 的参数规则）都解析出命令名，`rawInput` 以 `S` 开头（未 trim）；
   反例 `/trees\u200b`（零宽空格不是空白）、`${S}/trees`（前导空白）仍返回 `null`。
-- 新增：`/status${S}` 回状态、`/esc${S}` 正常执行——都没有当普通消息投递，也没有走 skill 预检。
+- 新增：`/status${S}` 回状态、`/esc${S}` 正常执行——都没有当普通消息投递。
 - 新增：`/trees${S}`（`/trees` 改名已落地后补的用例）调用一次 `session.treeList()`，
   没有 followup/steer；不断言树文本。
 
@@ -139,10 +138,14 @@ execution = await ctx.commands.execute(agent, line, [], closeSignal)
 - `/goal${S}finish the task`、`/goal${S}`、`/goal${S}${S}x` → 宿主依次收到
   `'/goal finish the task'`、`'/goal'`、`'/goal x'`。
 
-**`tests/input-skills.test.mjs`**（skill 路径原文投递）
+**`tests/input-skills.test.mjs`**（未注册斜杠文本原文投递）
 
-- `skillsList` 含 `demo`，输入 `/demo${S}one two` → `followup` 的文本恰为原文
-  `/demo\u2005one two`（不改写），且无额外气泡。
+- `skillsList` 含 `demo`，输入 `/demo one two` → `followup` 的文本恰为原文（不改写），
+  不查 `skillsList`，且无额外气泡。
+
+**`tests/input-slash.test.mjs`**（U+2005 分隔的未注册斜杠文本）
+
+- 输入 `/stop${S}now` → `followup` 的文本恰为原文 `/stop\u2005now`（不改写）。
 
 **`tests/interactions-parse.test.mjs`**（没有代码改动的两条路径，各补一条断言）
 

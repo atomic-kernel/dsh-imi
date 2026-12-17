@@ -57,7 +57,7 @@ dsh-imi 行里的 ✗ 只有一格：**供应商与模型管理刻意不做**（
 ### 环境
 
 - Node.js >= 22
-- 已安装 DeepSeek Harness，`dsh` 在 `PATH` 中（当前按 0.2.2-rc.5 与 0.3.0-rc.2 验证；preset 声明从宿主安装运行时读取，升级 DSH 无需重新构建）
+- 已安装 DeepSeek Harness，`dsh` 在 `PATH` 中（当前按 0.2.2-rc.5 与 0.3.0-rc.2 验证；preset 声明从宿主安装运行时读取，升级 DSH 无需重新构建；`/pending` 依赖 `ctx.agents.turnBoundaryOf`，DSH 0.2.1-rc.2 起提供，缺失时恒拒绝）
 - 一个可用的 IM backend：QQ / 微信 / Telegram / 飞书 / 企业微信 / 钉钉 / Discord / Slack / WhatsApp 凭据，或本地 fake-tui
 
 ### 安装
@@ -196,6 +196,7 @@ preset、命令、偏好语义与 dsh-tui 同形：把 dsh-tui profile 里的 pr
 - **审批**：危险操作收到 `[审批]` 提示后，回复 `允许` 或 `拒绝`。
 - **问卷**：模型提问时回复选项序号；自定义答案用 `/reply <回答>`。
 - **中断**：`/esc`，一次等于按一次 Esc，分层处理：先取消当前审批 / 问卷面板，再中断当前回合，再取消进行中的手动压缩。
+- **排队**：agent 运行中 `/pending <消息>` 把消息排到当前回合之后（dsh-tui 的 Tab）；`/pending list` 查看、`/pending remove <编号>` 撤回。
 - **输出**：工具调用、结果、思考、子 agent 结论按块进入聊天窗口，每条气泡 footer 带 `ctx · 状态 · tps · ttft`；嫌气泡多用 `/show-tools` 过滤、`/output-interval` 聚合。
 
 聊天里的样子（示意；实际输出受 `/show-*` 与 `markdown` 配置影响）：
@@ -230,6 +231,7 @@ bot [bash] (npm test)
 /permission [名称]
 /preset [id|status]
 /esc
+/pending [add <消息内容> | list | remove <编号>]
 /skills
 /goal ...
 /compact
@@ -248,6 +250,7 @@ bot [bash] (npm test)
 
 - `/esc` 替代 `/stop`、`/cancel`；一次 `/esc` = 按一次 Esc 键，分层处理：
   审批 > 问卷 > 中断 turn > 取消 idle 手动压缩 > 无动作。
+- `/pending` 对应 dsh-tui 的 Tab：只在回合运行中可用；排队的消息是普通用户消息（开计数格、被拉起时发 `[排队消息] 已拉起新回合`），但不触发临时零间隔。
 - `/set-window-here` 是唯一由 backend 处理的命令（core 不感知，`/help` 不列）：把窗口固定到当前聊天；启动后首条有效消息也会自动固定，固定后其它聊天的输入被静默忽略。
 - `/reply` 不是命令；只在问卷等待时作为自定义回答语法。
 - 未注册的 `/xxx` 不报错：running 时作为插话，空闲时作为 followup 进入模型。

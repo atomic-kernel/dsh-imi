@@ -81,7 +81,6 @@ export const effortInvalid = (value: string): string => `effort 无效：${value
 export const permissionValue = (value: string): string => `permission: ${value}`
 export const permissionInvalid = (value: string): string => `permission 无效：${value}`
 export const intervalValue = (sec: unknown): string => `输出间隔：${String(sec)}s`
-export const skillFail = (reason: string): string => `[错误] skill 执行失败：${reason}`
 export const statusNoSession = (cwd: string): string => `session: none\nnext: 下一条会创建会话的输入将在 ${cwd} 新建会话。`
 export const statusCtx = (text: string): string => `ctx: ${text}`
 export const showToolsValue = (source: string, n: number): string => `工具调用过滤：/${source}/，命令行最多 ${n} 行。`
@@ -121,3 +120,10 @@ export const treeHeader = (count: number): string => `会话树（${count} 个�
 export const TREE_NO_BODY = '（无正文）'
 export const TREE_CURRENT_MARK = '· 当前'
 export const TREE_CURSOR = '◀'
+
+// ---------------------------------------------------------------- pending（commands-and-config §3）
+
+export const PENDING_USAGE = '用法：/pending [add <消息内容> | list | remove <编号>]'
+export const PENDING_NOT_RUNNING = '当前没有运行中的回合；/pending 在回合运行中排队。'
+export const PENDING_EMPTY = '当前没有排队的消息。'
+export const pendingNotFound = (no: number): string => `没有找到该排队消息：${no}。`

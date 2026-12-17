@@ -7,9 +7,10 @@
 //   +1  [状态变更] 模型自动唤醒
 //   ·   K 压缩块（`[压缩]` 开头：开始/结束/中止）是实时输出、无 footer，不参与计数
 //   -1  idle marker (D, or a non-compaction idle-footer aggregation bubble)
-//   -1  a message terminal: [插话] 已进入当前回合 / [插话] 未送入：…
-//       / [错误] 命令执行失败。 / [错误] skill 执行失败：…
-//       (command/skill failures close without clamping: pure command errors
+//   -1  a message terminal: success bubble ([插话] 已进入当前回合 / [排队消息] 已拉起新回合)
+//       / [插话] 未送入：…
+//       / [错误] 命令执行失败。
+//       (command failures close without clamping: pure command errors
 //        never opened a cell and do not affect counting)
 //   -1  [INFO] 消息已丢弃。       core sends one prompt per discarded message;
 //                            each prompt closes one cell ("as if never sent")
@@ -30,14 +31,12 @@ import {
   AUTO_WAKE,
   COMMAND_FAIL_TEXT,
   DISCARD_TEXT,
-  SKILL_FAIL_PREFIX,
-  STEER_OK,
   STEER_REJECT_PREFIX,
   WARN_TEXT,
   footerStatus,
   isCompactionBubble,
   isIdleMarker,
-  isSteerOk,
+  isSuccessBubble,
 } from './predicates.mjs'
 
 export function createUserStatusOracle({ texts }) {
@@ -63,7 +62,7 @@ export function createUserStatusOracle({ texts }) {
         count += 1
         return
       }
-      if (isIdleMarker(text) || isSteerOk(text) || text.startsWith(STEER_REJECT_PREFIX)) {
+      if (isIdleMarker(text) || isSuccessBubble(text) || text.startsWith(STEER_REJECT_PREFIX)) {
         if (count === 0) clamped += 1
         else count -= 1
         return
@@ -78,10 +77,9 @@ export function createUserStatusOracle({ texts }) {
         unreliable = true
         return
       }
-      if (text === COMMAND_FAIL_TEXT || text.startsWith(SKILL_FAIL_PREFIX)) {
-        // A message terminal for a skill invocation — but a pure command error
-        // never opened a cell, so this close never clamps (status-flow §1.2:
-        // command errors do not affect counting).
+      if (text === COMMAND_FAIL_TEXT) {
+        // A pure command error never opened a cell, so this close never clamps
+        // (status-flow §1.2: command errors do not affect counting).
         if (count > 0) count -= 1
         return
       }
@@ -108,7 +106,7 @@ export function createUserStatusOracle({ texts }) {
       if (count > 0 && !unreliable) return 'running'
       for (const text of [...texts()].reverse()) {
         if (isIdleMarker(text)) return 'idle'
-        if (text === AUTO_WAKE || isSteerOk(text)) return 'running'
+        if (text === AUTO_WAKE || isSuccessBubble(text)) return 'running'
         const footer = footerStatus(text)
         if (footer !== null) return footer
       }

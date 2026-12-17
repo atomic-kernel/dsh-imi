@@ -19,6 +19,9 @@
   `clearDirectWake` /
   `onInteractionStart` / `onInteractionEnd` / `isInteractionActive` /
   `sendRealtime` / `attachMainAgent` / `resetOutputState` / `closeOutput`；
+  （2026-12-17 起 `/pending` 增补，见 [pending-command](pending-command.md) §2.4：`inputBegin` 的选项
+  类型为 `InputBeginOptions { steer?, queued?: { text } }`，新增只读 `pendingList()` 与结算
+  `removePending(no)`；两者都是同步消费方法，不走事件。）
 - `src/input/`、`src/interactions/`、`src/session/` 业务逻辑；
 - 交互「await sendRealtime → isInteractionActive 重查」模式（M4 的活，原文保留）。
 
@@ -152,7 +155,7 @@ chain.enqueue 只写一份）。
 1. **入队序 = 因果序 = 处理序**（flow §3 构造性保证）。所有 host 事件在
    emit 点同步入队；timer 在 fire 点同步入队。唯一状态变更点是 loop 的
    dispatch（生产）。
-2. **每 run 恰一个 idle 标记 / STEER_OK 先于 idle / N 不排到 idle 后**：
+2. **每 run 恰一个 idle 标记 / 成功气泡先于 idle / N 不排到 idle 后**：
    agent/status prepend 不变；idle 翻转入队先于嵌套 running 入队；
    claimed/discarded 入队序随 emit 点。消费序复制旧同步栈序。
 3. **A/B/C/E/N 块序与 FIFO 序**（K 是实时输出，不进 FIFO）：session/event 入队在 session broadcast 的
@@ -229,7 +232,7 @@ pushEvent: (event) => pump.push(event)
 - flush tick：到点入队、消费 flushFifo（内容 + footer 状态）；空 FIFO 迟到
   flush tick no-op；
 - setOutputInterval（/output-interval）零间隔即 flush 不变；
-- 消费序 = 入队序（STEER_OK 先于 idle，idle 恰一条）；
+- 消费序 = 入队序（成功气泡先于 idle，idle 恰一条）；
 - onSent(seq,ok) 空钩子可调用无异常；sendRealtimeSeq 返回 {seq,promise}、
   closed 后 {seq:0,promise:false}、sendRealtime 形状不变。
 
@@ -238,7 +241,7 @@ handleHostEvent/handleTick/onSent/sendRealtimeSeq + host/tick/sent 分发用例�
 `tests/output-helpers.mjs`、`tests/helpers/acceptance-machine.mjs`、
 `tests/helpers/acceptance-host.mjs`、`tests/session-switch.test.mjs`
 （pushEvent 接同步泵）。等价性以 L1/L2 既有用例全量重跑全绿为证（§6 不变量
-逐条由既有用例覆盖：idle 标记、STEER_OK、N 块序、turn/start flush、
+逐条由既有用例覆盖：idle 标记、成功气泡、N 块序、turn/start flush、
 /output-interval）。
 
 结果：**全量 `npm test` 全绿**——1604 tests / 1603 pass / 1 skip / 0 fail

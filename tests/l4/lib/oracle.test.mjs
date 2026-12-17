@@ -11,6 +11,7 @@ import {
   COMMAND_FAIL_TEXT,
   D_IDLE,
   DISCARD_TEXT,
+  FOLLOWUP_OK,
   STEER_OK,
   CORE_ERROR_TEXT,
   WARN_TEXT,
@@ -57,6 +58,19 @@ test('auto-wake opens a cell; steer-ok and D close cells', () => {
   observe(AUTO_WAKE)
   observe(D_IDLE)
   assert.equal(oracle.count, 0)
+  assert.equal(oracle.status, 'idle')
+})
+
+test('queued followup success ([排队消息]) is a terminal: opens nothing, closes one cell, reads as running', () => {
+  const { oracle, observe } = oracleWith()
+  oracle.openUserCell() // wake anchor
+  oracle.openUserCell() // /pending queued followup
+  observe(FOLLOWUP_OK)
+  assert.equal(oracle.count, 1) // 只关排队消息自己的格；锚点格留给 idle 标记
+  assert.equal(oracle.status, 'running')
+  observe(D_IDLE)
+  assert.equal(oracle.count, 0)
+  assert.equal(oracle.clamped, 0)
   assert.equal(oracle.status, 'idle')
 })
 
@@ -115,7 +129,7 @@ test('WARNING: no deduction, and the count is no longer trusted', () => {
   assert.equal(oracle.clamped, 0)
 })
 
-test('command/skill failures close one cell without clamping; core errors do not', () => {
+test('command failures close one cell without clamping; core errors do not', () => {
   const { oracle, observe } = oracleWith()
   oracle.openUserCell()
   oracle.openUserCell()

@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { parseIndexToken, parseSessionsWindow, parseSlash, parseTreeWindowSpec } from '../dist/input/slash.js'
+import {
+  parseIndexToken, parsePendingArgs, parseSessionsWindow, parseSlash, parseTreeWindowSpec,
+} from '../dist/input/slash.js'
 import { createHost } from './input-helpers.mjs'
 
 test('parseSessionsWindow maps argument grammar to a 0-based closed range', () => {
@@ -69,6 +71,41 @@ test('parseIndexToken accepts natural numbers only (no -1)', () => {
   }
 })
 
+test('parsePendingArgs: subcommands by first token, otherwise the whole argument is the message', () => {
+  assert.equal(parsePendingArgs(''), null)
+  // list 忽略多余参数
+  assert.deepEqual(parsePendingArgs('list'), { kind: 'list' })
+  assert.deepEqual(parsePendingArgs('list extra args'), { kind: 'list' })
+  // remove：恰好一个编号类自然数（可带 +）
+  assert.deepEqual(parsePendingArgs('remove 0'), { kind: 'remove', no: 0 })
+  assert.deepEqual(parsePendingArgs('remove +3'), { kind: 'remove', no: 3 })
+  // add：去掉 add 与紧跟的一个空白，剩余 trim 为正文（可以是 list、remove …、以 / 开头）
+  assert.deepEqual(parsePendingArgs('add hello world'), { kind: 'add', text: 'hello world' })
+  assert.deepEqual(parsePendingArgs('add list'), { kind: 'add', text: 'list' })
+  assert.deepEqual(parsePendingArgs('add remove 1'), { kind: 'add', text: 'remove 1' })
+  assert.deepEqual(parsePendingArgs('add /esc'), { kind: 'add', text: '/esc' })
+  // 无 add 前缀：整个参数是消息内容，不再二次解析
+  assert.deepEqual(parsePendingArgs('hello world'), { kind: 'add', text: 'hello world' })
+  assert.deepEqual(parsePendingArgs('/esc'), { kind: 'add', text: '/esc' })
+  assert.deepEqual(parsePendingArgs('listy'), { kind: 'add', text: 'listy' })
+  assert.deepEqual(parsePendingArgs('addition'), { kind: 'add', text: 'addition' })
+  // 内部空白保留、两端 trim；分隔空白可以是换行（任意 \s）
+  assert.deepEqual(parsePendingArgs('add   a  b '), { kind: 'add', text: 'a  b' })
+  assert.deepEqual(parsePendingArgs('add\nfoo'), { kind: 'add', text: 'foo' })
+  assert.deepEqual(parsePendingArgs('remove\t2'), { kind: 'remove', no: 2 })
+})
+
+test('parsePendingArgs rejects usage errors', () => {
+  for (const args of [
+    // remove：token 数不是 1、非自然数、-1、非整数、超大数
+    'remove', 'remove ', 'remove -1', 'remove 1 2', 'remove x', 'remove 1.5', 'remove 99999999999999999999',
+    // add 后为空
+    'add', 'add ', 'add \n',
+  ]) {
+    assert.equal(parsePendingArgs(args), null, `args=${JSON.stringify(args)}`)
+  }
+})
+
 test('parseSlash accepts any whitespace separator without trimming', () => {
   assert.deepEqual(parseSlash('/status'), { name: 'status', rawInput: '' })
   assert.deepEqual(parseSlash('/status extra'), { name: 'status', rawInput: ' extra' })
@@ -123,9 +160,12 @@ test('/status with extra args is the core command; unknown slash is ordinary tex
   await host.controller.handleInput('/status extra')
   assert.match(host.sends()[0], /^session: s-1/)
   await host.controller.handleInput('/stop now')
+  await host.controller.handleInput('/stop\u2005now')
   const followups = host.calls.filter(call => call.type === 'followup')
-  assert.equal(followups.length, 1)
-  assert.deepEqual(followups[0].message.content, [{ type: 'text', text: '/stop now' }])
+  assert.deepEqual(followups.map(call => call.message.content), [
+    [{ type: 'text', text: '/stop now' }],
+    [{ type: 'text', text: '/stop\u2005now' }],
+  ])
 })
 
 test('non-string, empty and whitespace-only input are ignored', async () => {

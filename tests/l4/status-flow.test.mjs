@@ -17,7 +17,7 @@ import {
   includes,
   isAutoWake,
   isIdleMarker,
-  isSteerOk,
+  isSuccessBubble,
   startsWith,
   text,
   toolCall,
@@ -109,7 +109,7 @@ test('a steer claimed by the next step gets [插话] 已进入当前回合 and r
       usage: { inputTokens: 1, outputTokens: 1 },
     })
 
-    await h.bubbles.waitFor(isSteerOk)
+    await h.bubbles.waitFor(isSuccessBubble)
     await h.wait(() => h.model.chats().length === 2)
     assert.equal(
       h.model.chatAt(1).messages.some(message =>
@@ -118,7 +118,7 @@ test('a steer claimed by the next step gets [插话] 已进入当前回合 and r
     )
 
     await h.bubbles.waitFor(isIdleMarker)
-    assert.equal(h.bubbles.countOf(isSteerOk), 1)
+    assert.equal(h.bubbles.countOf(isSuccessBubble), 1)
     // first closed by the idle marker, second by its steer-ok terminal.
     assert.equal(h.user.count, 0)
     assert.equal(h.user.clamped, 0)

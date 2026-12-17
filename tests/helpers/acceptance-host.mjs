@@ -397,7 +397,6 @@ function createHostServices({ clock, config, dirs, skills, projection, tokenMete
     compactMode: 'auto',
     compactText: 'Compacted 1 history item.',
     skills: skills ?? [],
-    skillGetError: null,
     skillListError: null,
     modelInfoError: null,
     callConfigError: null,
@@ -491,11 +490,6 @@ function createHostServices({ clock, config, dirs, skills, projection, tokenMete
         if (state.skillListError !== null) throw state.skillListError
         return state.skills.map(skill => ({ ...skill }))
       },
-      async get(name) {
-        if (state.skillGetError !== null) throw state.skillGetError
-        const found = state.skills.find(skill => skill.name === name)
-        return found === undefined ? undefined : { ...found }
-      },
     },
     agents: {
       async create(args) {
@@ -543,6 +537,21 @@ function createHostServices({ clock, config, dirs, skills, projection, tokenMete
         }
       },
       get(id) { return state.agents.get(id) ?? null },
+      // 与真实 DSH 投影同形：turn/start 置 openTurnStartSeq = seq、turn/end 置 null；
+      // lastTurn = 最近 turn/start 的 turn。presets/index.ts 的 sessionStarted 与 /pending 门禁都读它。
+      turnBoundaryOf(session) {
+        let openTurnStartSeq = null
+        let lastTurn = 0
+        for (const event of session?.events ?? []) {
+          if (event.type === 'turn/start') {
+            openTurnStartSeq = event.seq
+            lastTurn = event.data?.turn ?? lastTurn
+          } else if (event.type === 'turn/end') {
+            openTurnStartSeq = null
+          }
+        }
+        return { openTurnStartSeq, lastTurn }
+      },
     },
     sessionPersistence: {
       async list() {

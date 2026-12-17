@@ -57,7 +57,7 @@ The dsh-imi row carries only one ✗ cell: **provider & model management is deli
 ### Prerequisites
 
 - Node.js >= 22
-- DeepSeek Harness installed with `dsh` on your `PATH` (verified against 0.2.2-rc.5 and 0.3.0-rc.2; preset declarations are read from the host install at runtime, so upgrading DSH requires no rebuild)
+- DeepSeek Harness installed with `dsh` on your `PATH` (verified against 0.2.2-rc.5 and 0.3.0-rc.2; preset declarations are read from the host install at runtime, so upgrading DSH requires no rebuild; `/pending` relies on `ctx.agents.turnBoundaryOf`, provided since DSH 0.2.1-rc.2, and is always refused when it is missing)
 - An IM backend: credentials for QQ / WeChat / Telegram / Feishu / WeCom / DingTalk / Discord / Slack / WhatsApp, or the local fake-tui
 
 ### Install
@@ -191,6 +191,7 @@ All backends are text-only in their first release; configuration, login, and rat
 - **Approvals**: when a dangerous operation arrives, reply `允许` (allow) or `拒绝` (deny).
 - **Questionnaires**: reply with the option number, or `/reply <custom answer>`.
 - **Interrupt**: `/esc` — one `/esc` equals one press of the Esc key, layered: it first dismisses the current approval/questionnaire panel, then interrupts the running turn, then cancels a manual compaction in progress.
+- **Queue**: while the agent is running, `/pending <message>` queues the message after the current turn (dsh-tui's Tab); `/pending list` shows it, `/pending remove <index>` withdraws it.
 - **Output**: tool calls, results, thinking, and sub-agent conclusions arrive as blocks; every bubble footer carries `ctx · state · tps · ttft`. Too chatty? Filter with `/show-tools` and aggregate with `/output-interval`.
 
 What it looks like (illustrative; actual output depends on `/show-*` and `markdown`; the bot's fixed reply texts are currently Chinese):
@@ -225,6 +226,7 @@ bot [bash] (npm test)
 /permission [name]
 /preset [id|status]
 /esc
+/pending [add <message> | list | remove <index>]
 /skills
 /goal ...
 /compact
@@ -242,6 +244,7 @@ bot [bash] (npm test)
 ```
 
 - `/esc` replaces `/stop` and `/cancel`; one `/esc` = one press of the Esc key, handled in layers: approval > questionnaire > interrupt turn > cancel idle manual compaction > no-op.
+- `/pending` is the Tab equivalent: only available while a turn is open; a queued message is an ordinary user message (opens a count slot, reports `[排队消息] 已拉起新回合` when picked up) but does not trigger the temporary zero interval.
 - `/set-window-here` is the only backend-handled command (invisible to core, absent from `/help`): it pins the window to the current chat. The first valid message after startup also auto-pins the window; afterwards, input from other chats is silently ignored.
 - `/reply` is not a command; it is the custom-answer syntax used while a questionnaire is waiting.
 - Unregistered `/xxx` is not an error: while running it steers; when idle it enters the model as a follow-up.

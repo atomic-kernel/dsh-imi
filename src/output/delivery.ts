@@ -1,9 +1,18 @@
 // 投递台账：pending/claimed/visible/removed 的纯状态转移。
 // 不 emit、不读 machine；返回布尔/记录，由 machine 按规则发文案。
 
+/** /pending 排队标记（不可变）：稳定编号（machine 分配）与正文。 */
+export interface PendingMark {
+  readonly no: number
+  readonly text: string
+}
+
 export interface LedgerEntry {
   claimed: boolean
+  /** 登记时按 steer + running 置位，claim 时清零；inputDeliveryFailed 据此选失败文案。 */
   steer: boolean
+  /** 仅 /pending 排队消息有；onClaimed 据此选成功文案（input-turn-control §3.3）。 */
+  pending?: PendingMark
 }
 
 export interface Ledger {
@@ -70,6 +79,15 @@ export function size(ledger: Ledger): number {
 export function firstPendingId(ledger: Ledger): string | null {
   for (const [id, entry] of ledger.entries) if (!entry.claimed) return id
   return null
+}
+
+/** 尚未 claim 的 /pending 排队消息，编号升序（Map 迭代序 = 登记序 = 编号序，条目只删不重插）。 */
+export function pendingList(ledger: Ledger): PendingMark[] {
+  const items: PendingMark[] = []
+  for (const entry of ledger.entries.values()) {
+    if (entry.pending !== undefined && !entry.claimed) items.push({ no: entry.pending.no, text: entry.pending.text })
+  }
+  return items
 }
 
 export function clearSteer(ledger: Ledger): void {

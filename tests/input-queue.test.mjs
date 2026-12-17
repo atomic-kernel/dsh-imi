@@ -107,18 +107,3 @@ test('close during in-flight ensureSession prevents delivery', async () => {
   assert.equal(host.calls.some(call => call.type === 'followup'), false)
   assert.equal(host.calls.some(call => call.type === 'noteDirectWake'), false)
 })
-
-test('close during in-flight skills.get prevents delivery and error bubbles', async () => {
-  const host = createHost()
-  host.state.skillsList = [{ name: 'demo', invocation: { userInvocable: true } }]
-  let resolveGet
-  host.ctx.skills.get = () => new Promise((resolve) => { resolveGet = resolve })
-  const pending = host.controller.handleInput('/demo x')
-  await flush()
-  host.controller.close()
-  resolveGet({ name: 'demo', invocation: { userInvocable: true } })
-  await pending
-  assert.equal(host.calls.some(call => call.type === 'inputBegin'), false)
-  assert.equal(host.calls.some(call => call.type === 'followup'), false)
-  assert.equal(host.sends().length, 0)
-})

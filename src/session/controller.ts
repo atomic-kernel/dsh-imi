@@ -101,6 +101,10 @@ export interface SessionController {
   statusFields(): StatusFields
   currentAgent(): Agent | null
   isRunning(): boolean
+  /** /pending 门禁：存在开放回合——agent.status === 'running' 且
+   *  ctx.agents.turnBoundaryOf(agent.session).openTurnStartSeq !== null。
+   *  读取失败、宿主无该投影、返回 undefined 一律按 false（与 isRunning 的「失败按 running」方向相反）。 */
+  inTurn(): boolean
   ensureSession(): Promise<Agent>
   prepareNew(rawPath: string | undefined): Promise<SessionResult>
   resume(rawTarget: string): Promise<SessionResult>
@@ -250,6 +254,18 @@ export function createSessionController(
     if (state.active === null) return false
     // gate 用：状态读取失败按 running 保守处理。
     return safe(() => state.active!.agent.status === 'running', true)
+  }
+
+  /** /pending 门禁（commands-and-config `/pending`）：保守方向与 isRunning 相反——读不到就拒绝；
+   * 宿主缺 turnBoundaryOf 时调用抛 TypeError，同样落回 false。 */
+  function inTurn(): boolean {
+    if (state.active === null) return false
+    const agent = state.active.agent
+    return safe(() => {
+      if (agent.status !== 'running') return false
+      const boundary = ctx.agents.turnBoundaryOf(agent.session)
+      return boundary !== undefined && boundary.openTurnStartSeq !== null
+    }, false)
   }
 
   /** create/resume 的 live fallback：宿主校验不支持/失败时本次省略 effort。 */
@@ -1206,6 +1222,7 @@ export function createSessionController(
     statusFields,
     currentAgent: () => state.active?.agent ?? null,
     isRunning,
+    inTurn,
     ensureSession,
     prepareNew,
     resume,

@@ -49,8 +49,11 @@ export function createHost(overrides = {}) {
 
   const state = {
     active: agent,
+    inTurn: false,
     inputBeginResult: true,
     sendRealtimeResult: true,
+    pendingList: [],
+    removePendingResult: false,
     interactionsActive: false,
     interactionConsumed: true,
     interactionThrows: false,
@@ -59,9 +62,7 @@ export function createHost(overrides = {}) {
     followupThrows: false,
     cancelThrows: false,
     skillsList: [],
-    skillsGetResult: undefined,
     skillsListThrows: false,
-    skillsGetThrows: false,
     executeResult: { commandId: 'c-1', result: { kind: 'success', text: '宿主输出' } },
     executeThrows: false,
     presetAvailable: true,
@@ -86,6 +87,7 @@ export function createHost(overrides = {}) {
   const session = {
     currentAgent: () => state.active,
     isRunning: () => state.active !== null && state.active.status === 'running',
+    inTurn: () => state.inTurn === true,
     ensureSession: async () => {
       record({ type: 'ensureSession' })
       if (state.ensureFails) throw new Error('会话不可用')
@@ -173,6 +175,14 @@ export function createHost(overrides = {}) {
     noteDirectWake: (id) => record({ type: 'noteDirectWake', id }),
     clearDirectWake: (id) => record({ type: 'clearDirectWake', id }),
     inputDeliveryFailed: (id, reason) => record({ type: 'inputDeliveryFailed', id, reason }),
+    pendingList: () => {
+      record({ type: 'pendingList' })
+      return state.pendingList
+    },
+    removePending: (no) => {
+      record({ type: 'removePending', no })
+      return state.removePendingResult
+    },
     sendRealtime: async (text) => {
       record({ type: 'sendRealtime', text })
       return state.sendRealtimeResult
@@ -219,11 +229,6 @@ export function createHost(overrides = {}) {
         record({ type: 'skillsList', view })
         if (state.skillsListThrows) throw new Error('list boom')
         return state.skillsList
-      },
-      get: async (name, view) => {
-        record({ type: 'skillsGet', name, view })
-        if (state.skillsGetThrows) throw new Error('get boom')
-        return typeof state.skillsGetResult === 'function' ? state.skillsGetResult(name) : state.skillsGetResult
       },
     },
   }

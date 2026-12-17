@@ -21,6 +21,7 @@ export const ATTEMPT_HEADER = '[WARNING: 非完整块] assistant/attempt'
 export const IDLE_TEXT = '[状态变更] idle'
 export const AUTO_WAKE_TEXT = '[状态变更] 模型自动唤醒'
 export const STEER_OK_TEXT = '[插话] 已进入当前回合'
+export const FOLLOWUP_OK_TEXT = '[排队消息] 已拉起新回合'
 export const COMMAND_ERROR_TEXT = '[错误] 命令执行失败。'
 export const ESC_COMPACT_CANCELLED_TEXT = '[已取消] 压缩已停止。'
 export const COMPACT_DONE_TEXT = '上下文已压缩。'
@@ -73,6 +74,7 @@ export function helpText() {
     '/permission [名称] — 查看/切换权限',
     '/preset [id|status] — 查看/切换 Agent preset',
     '/esc — 中断/取消当前交互或回合',
+    '/pending [add <消息内容> | list | remove <编号>] — 回合运行中排队、查看、撤回排队消息',
     '/skills — 列出可用 skills',
     '/goal ... — 透传宿主 goal 命令',
     '/compact — 压缩上下文',
@@ -125,3 +127,9 @@ export const TREE_RUNNING_TEXT = '当前回合运行中，先 /esc 中断后再 
 export const familyTooLargeText = (count) => `会话家族过大（${count} 个会话），暂无法显示。`
 export const TREE_USAGE_TEXT = '用法：/tree <行号>；用 /trees 查看树。'
 export const treeNotFoundText = (n) => `没有找到该行：${n}。`
+
+// pending（commands-and-config §3，byte-exact）
+export const PENDING_USAGE_TEXT = '用法：/pending [add <消息内容> | list | remove <编号>]'
+export const PENDING_NOT_RUNNING_TEXT = '当前没有运行中的回合；/pending 在回合运行中排队。'
+export const PENDING_EMPTY_TEXT = '当前没有排队的消息。'
+export const pendingNotFoundText = (n) => `没有找到该排队消息：${n}。`

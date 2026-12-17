@@ -15,6 +15,7 @@ const HELP = [
   '/permission [名称] — 查看/切换权限',
   '/preset [id|status] — 查看/切换 Agent preset',
   '/esc — 中断/取消当前交互或回合',
+  '/pending [add <消息内容> | list | remove <编号>] — 回合运行中排队、查看、撤回排队消息',
   '/skills — 列出可用 skills',
   '/goal ... — 透传宿主 goal 命令',
   '/compact — 压缩上下文',
@@ -242,7 +243,7 @@ test('/skills texts: header, description optional, empty list', async () => {
     { name: 'internal', description: 'x', invocation: { userInvocable: false } },
   ]
   await host.controller.handleInput('/skills')
-  assert.equal(host.sends().at(-1), '可用 skills：\n/alpha — A skill\n/beta')
+  assert.equal(host.sends().at(-1), '可用 skills：\nalpha — A skill\nbeta')
 
   host.state.skillsList = []
   await host.controller.handleInput('/skills')

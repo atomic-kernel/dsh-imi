@@ -18,6 +18,8 @@ export const TURN_UNKNOWN_TEXT = '[WARNING: 未知错误，回合已中断]'
 export const IDLE_TEXT = '[状态变更] idle'
 export const AUTO_WAKE_TEXT = '[状态变更] 模型自动唤醒'
 export const STEER_OK_TEXT = '[插话] 已进入当前回合'
+/** /pending 排队消息被非锚点 claim 时的成功气泡（input-turn-control §3.3；按来源选，不按投递位置）。 */
+export const FOLLOWUP_OK_TEXT = '[排队消息] 已拉起新回合'
 
 /** reason 由 core 提供短中文；这里只插值，不解析/翻译。 */
 export function steerFail(reason: string): string {

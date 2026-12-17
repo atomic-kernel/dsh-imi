@@ -1,8 +1,11 @@
-// 普通消息/技能统一投递（design §5）。零 DSH import；UserMessage 是 plain object。
+// 普通消息统一投递（design §5）。零 DSH import；UserMessage 是 plain object。
 // 已有 agent 路径全程同步；无会话路径唯一 await 是 ensureSession。
+// 三条路径只在 DeliveryPath 上分叉：steer（next-step）/ wake（空闲唤醒 followup，记直接唤醒）/
+// queued（/pending 排队 followup，不记直接唤醒——它不是直接唤醒）。
 
 import { randomUUID } from 'node:crypto'
 import type { Logger } from '../host.js'
+import type { InputBeginOptions } from '../output/machine.js'
 
 /** 投递给宿主的 UserMessage 形状（plain object；agent.steer/followup 消费）。 */
 export interface UserMessage {
@@ -26,7 +29,7 @@ export interface DeliveryDeps {
     ensureSession(): Promise<DeliveryAgent & { status: string }>
   }
   output: {
-    inputBegin(id: string, options?: { steer?: boolean }): boolean
+    inputBegin(id: string, options?: InputBeginOptions): boolean
     noteDirectWake(id: string): void
     clearDirectWake(id: string): void
     inputDeliveryFailed(id: string, reason: string): void
@@ -34,6 +37,9 @@ export interface DeliveryDeps {
   logger: Logger
   isClosed: () => boolean
 }
+
+/** 投递路径（input 层概念）。 */
+type DeliveryPath = 'steer' | 'wake' | 'queued'
 
 export function makeUserMessage(text: string): UserMessage {
   return {
@@ -44,51 +50,78 @@ export function makeUserMessage(text: string): UserMessage {
   }
 }
 
-export async function deliverMessage({ session, output, logger, isClosed }: DeliveryDeps, text: string): Promise<void> {
-  const agent = session.currentAgent()
-  const message = makeUserMessage(text)
+/** 台账登记：路径 → inputBegin 选项（queued 带正文，machine 据此跳过用户输入原因与 restart）。 */
+function inputBeginFor(deps: DeliveryDeps, message: UserMessage, path: DeliveryPath): boolean {
+  if (path === 'queued') {
+    return deps.output.inputBegin(message.id, { steer: false, queued: { text: message.content[0].text } })
+  }
+  return deps.output.inputBegin(message.id, { steer: path === 'steer' })
+}
 
-  if (agent !== null) {
-    const steer = agent.status === 'running'
-    if (!output.inputBegin(message.id, { steer })) return
-    // ---- 同一同步段：从这里到投递结束禁止 await ----
-    if (steer) {
-      try {
-        agent.steer(message)
-      } catch (error) {
-        logger.warn('[dsh-imi:input] steer failed: %o', error)
-        output.inputDeliveryFailed(message.id, '投递失败')
-      }
-    } else {
-      output.noteDirectWake(message.id)
-      try {
-        agent.followup(message)
-      } catch (error) {
-        logger.warn('[dsh-imi:input] followup failed: %o', error)
-        output.inputDeliveryFailed(message.id, '会话不可用')
-      }
-      if (agent.status === 'idle') output.clearDirectWake(message.id)
+/**
+ * 宿主投递（调用点保证同步段内）：路径 steer → agent.steer；wake/queued → agent.followup。
+ * 宿主同步抛错 → inputDeliveryFailed（steer 用「投递失败」，followup 用「会话不可用」）。
+ * @returns 是否投递成功
+ */
+function deliverNow(deps: DeliveryDeps, agent: DeliveryAgent, message: UserMessage, path: DeliveryPath): boolean {
+  const { output, logger } = deps
+  if (path === 'steer') {
+    try {
+      agent.steer(message)
+    } catch (error) {
+      logger.warn('[dsh-imi:input] steer failed: %o', error)
+      output.inputDeliveryFailed(message.id, '投递失败')
+      return false
     }
-    return
+    return true
   }
-
-  if (!output.inputBegin(message.id, { steer: false })) return
-  let created: DeliveryAgent
+  if (path === 'wake') output.noteDirectWake(message.id)
+  let delivered = true
   try {
-    created = await session.ensureSession()
-  } catch (error) {
-    logger.warn('[dsh-imi:input] ensureSession failed: %o', error)
-    output.inputDeliveryFailed(message.id, '会话不可用')
-    return
-  }
-  if (isClosed()) return
-  // ---- 同一同步段：从这里到投递结束禁止 await ----
-  output.noteDirectWake(message.id)
-  try {
-    created.followup(message)
+    agent.followup(message)
   } catch (error) {
     logger.warn('[dsh-imi:input] followup failed: %o', error)
     output.inputDeliveryFailed(message.id, '会话不可用')
+    delivered = false
   }
-  if (created.status === 'idle') output.clearDirectWake(message.id)
+  if (path === 'wake' && agent.status === 'idle') output.clearDirectWake(message.id)
+  return delivered
+}
+
+/**
+ * /pending add：把消息排到 next-turn（commands-and-config `/pending`）。同步；agent 由 inTurn 门禁
+ * 保证存在，缺失按失败。
+ * @returns 同步投递是否成功（false = 未登记或宿主抛错，失败提示已由 machine 发出）
+ */
+export function deliverQueued(deps: DeliveryDeps, text: string): boolean {
+  const agent = deps.session.currentAgent()
+  if (agent === null) return false
+  const message = makeUserMessage(text)
+  // ---- 同一同步段：从这里到投递结束禁止 await ----
+  return inputBeginFor(deps, message, 'queued') && deliverNow(deps, agent, message, 'queued')
+}
+
+export async function deliverMessage(deps: DeliveryDeps, text: string): Promise<void> {
+  const agent = deps.session.currentAgent()
+  const message = makeUserMessage(text)
+
+  if (agent !== null) {
+    const path: DeliveryPath = agent.status === 'running' ? 'steer' : 'wake'
+    // ---- 同一同步段：从这里到投递结束禁止 await ----
+    if (inputBeginFor(deps, message, path)) deliverNow(deps, agent, message, path)
+    return
+  }
+
+  if (!inputBeginFor(deps, message, 'wake')) return
+  let created: DeliveryAgent
+  try {
+    created = await deps.session.ensureSession()
+  } catch (error) {
+    deps.logger.warn('[dsh-imi:input] ensureSession failed: %o', error)
+    deps.output.inputDeliveryFailed(message.id, '会话不可用')
+    return
+  }
+  if (deps.isClosed()) return
+  // ---- 同一同步段：从这里到投递结束禁止 await ----
+  deliverNow(deps, created, message, 'wake')
 }

@@ -7,6 +7,7 @@ import {
   AUTO_WAKE,
   D_IDLE,
   DISCARD_TEXT,
+  FOLLOWUP_OK,
   SEND_FAIL_TEXT,
   STEER_OK,
   WARN_TEXT,
@@ -19,7 +20,7 @@ import {
   isFooter,
   isIdleMarker,
   isRunningBubble,
-  isSteerOk,
+  isSuccessBubble,
   matches,
   startsWith,
 } from './predicates.mjs'
@@ -59,16 +60,19 @@ test('K compaction bubbles are footerless realtime output: not status bubbles, n
   assert.equal(isCompactionBubble(BUBBLE_WITH_IDLE_FOOTER), false)
 })
 
-test('running bubbles: footer running, auto-wake marker, steer-ok', () => {
+test('running bubbles: footer running, auto-wake marker, success bubbles (steer / queued followup)', () => {
   assert.equal(isRunningBubble(BUBBLE_WITH_RUNNING_FOOTER), true)
   assert.equal(isRunningBubble(AUTO_WAKE), true)
   assert.equal(isRunningBubble(STEER_OK), true)
+  assert.equal(isRunningBubble(FOLLOWUP_OK), true)
   assert.equal(isRunningBubble(D_IDLE), false)
 })
 
 test('fixed marker texts and generic predicates', () => {
   assert.equal(isAutoWake(AUTO_WAKE), true)
-  assert.equal(isSteerOk(STEER_OK), true)
+  assert.equal(isSuccessBubble(STEER_OK), true)
+  assert.equal(isSuccessBubble(FOLLOWUP_OK), true)
+  assert.equal(isSuccessBubble(D_IDLE), false)
   assert.equal(isFooter(SEND_FAIL_TEXT), false)
   assert.equal(includes('发送失败')(SEND_FAIL_TEXT), true)
   assert.equal(startsWith('[INFO]')(DISCARD_TEXT), true)

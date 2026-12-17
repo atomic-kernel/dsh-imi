@@ -576,6 +576,37 @@ test('prepareNew reports dispose-failed warning but still advances best-effort',
   assert.equal(env.controller.statusFields().cwd, target)
 })
 
+test('inTurn gates on an open turn: running + open projection only; failures refuse', async (t) => {
+  const env = await makeEnv(t)
+  await env.controller.init()
+  assert.equal(env.controller.inTurn(), false) // 无会话
+
+  await env.controller.ensureSession()
+  assert.equal(env.agent.status, 'idle')
+  assert.equal(env.controller.inTurn(), false) // idle
+
+  env.agent.status = 'running'
+  assert.equal(env.controller.inTurn(), false) // 宿主缺 turnBoundaryOf：TypeError → 拒绝
+
+  let boundary = { openTurnStartSeq: 7, lastTurn: 1 }
+  env.ctx.agents.turnBoundaryOf = () => boundary
+  assert.equal(env.controller.inTurn(), true) // running + 开放回合
+
+  boundary = { openTurnStartSeq: null, lastTurn: 1 }
+  assert.equal(env.controller.inTurn(), false) // turn 间隙/退场窗口
+  env.ctx.agents.turnBoundaryOf = () => undefined
+  assert.equal(env.controller.inTurn(), false) // 投影缺失
+  env.ctx.agents.turnBoundaryOf = () => { throw new Error('projection down') }
+  assert.equal(env.controller.inTurn(), false) // 读取失败按拒绝
+
+  Object.defineProperty(env.agent, 'status', {
+    configurable: true,
+    get() { throw new Error('status read failed') },
+  })
+  assert.equal(env.controller.inTurn(), false) // status 读失败按拒绝（isRunning 仍按 running）
+  assert.equal(env.controller.isRunning(), true)
+})
+
 test('resume not-found uses the original user argument', async (t) => {
   const env = await makeEnv(t)
   await env.controller.init()

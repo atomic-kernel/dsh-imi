@@ -61,6 +61,9 @@
 | `subagent-settled` source | `DSH/node_modules/@deepseek-ai/dsh-subagent/lib/index.js:486` |
 | Enter/steer/followup | `TUI/lib/types/components/PromptInput.js:1938-1955`；`TUI/lib/types/dsh-adapter/channel/input-actions.js:10-57` |
 | steer 插入/claim | `DSH/node_modules/@deepseek-ai/dsh-agent-loop/src/agent.ts:171-190,289-293`；`inbox.ts:108-113` |
+| Tab 排队 → `inbox.next-turn`（dsh-tui 0.21.3） | `TUI/lib/bundle/dsh-adapter/plugin.js:15113`（仅 `channel.working && 输入非空` 时排队）、`:14391`（`queueSend → channel.submit(text) → dispatchUserText(text, "followup")`）、`:2102-2112`、`:2732`；`chunks/chunk-IGTC5ICZ.js:3829-3843`（`session.submit`：`placement === "steer" ? agent.steer(message) : agent.followup(message)`）；`DSH/node_modules/@deepseek-ai/dsh-agent-loop/src/inbox.ts:201-204`（`claim`：取走全部 next-step，`target === 'next-turn'` 时再取 next-turn 队首一条） |
+| `ctx.agents.turnBoundaryOf` 投影（DSH 0.3.0-rc.3；自 0.2.1-rc.2 提供） | `DSH/node_modules/@deepseek-ai/dsh-agent/src/index.ts:344`；`.../dsh-agent/src/projection.ts:11-17,26-29,33-43`（`turn/start` 置 `openTurnStartSeq = seq` 并更新 `lastTurn`、`turn/end` 置 null）；`DSH/docs/upgrade-guide/v0.2.1-rc.2/session-projection-handles/guide.zh.md:15,21`（AgentRegistry 提供该方法；调用方须处理 `undefined`） |
+| `next-turn` 只在 turn 首个 preStep 被 claim，故 `turn/start` 先于 `claimed`（DSH 0.3.0-rc.3） | `DSH/node_modules/@deepseek-ai/dsh-agent-loop/src/agent.ts:330-335`（turn 以 `target = 'next-turn'` 起步，逐 step 调 `preStep`）、`:383`（其后改 `next-step`）、`:286-290`（`preStep` 内 `inbox.claim(target, turn)`）、`:415`（turn 结束后 `!inbox.hasPending` 才退出，否则开新 turn） |
 | Esc 分层 | `TUI/lib/types/screens/Chat.js:5686-5718`；`ApprovalPanel.js:158-182`；`AskUserQuestionPanel.js:437-444` |
 | `/new` 运行中拒绝 | `TUI/lib/types/dsh-adapter/channel/core/session-switch.js:101-116` |
 | `/resume` park/重放 | `TUI/lib/types/dsh-adapter/channel/session-resume.js:126-155,246-250`；`session-reset.js:7-17` |

@@ -274,7 +274,7 @@ test('/skills lists user-invocable skills and handles an empty list', async () =
   try {
     await h.inputText('/skills')
     assert.deepEqual(h.texts, [
-      '可用 skills：\n/review — review code',
+      '可用 skills：\nreview — review code',
     ])
   } finally {
     await h.close()

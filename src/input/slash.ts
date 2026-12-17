@@ -102,6 +102,37 @@ export function parseIndexToken(token: string): number | null {
   return value === Infinity ? null : value
 }
 
+/** /pending 参数（args 已 trim）。 */
+export type PendingArgs =
+  | { kind: 'add'; text: string }
+  | { kind: 'list' }
+  | { kind: 'remove'; no: number }
+
+/**
+ * /pending 参数：空 → null（用法错误）；首 token 是 list / remove / add → 按子命令，否则整个参数是消息内容。
+ * list 忽略多余参数；remove 恰好一个编号类自然数（parseIndexToken，不接受 -1）；
+ * add 去掉 `add` 与紧跟的一个空白后 trim 为正文（可以是 list、remove …、以 / 开头的文本），空 → null。
+ * 消息内容不再二次解析。
+ */
+export function parsePendingArgs(args: string): PendingArgs | null {
+  if (args === '') return null
+  const cut = args.search(/\s/u)
+  const head = cut === -1 ? args : args.slice(0, cut)
+  const rest = cut === -1 ? '' : args.slice(cut + 1)
+  if (head === 'list') return { kind: 'list' }
+  if (head === 'remove') {
+    const tokens = rest.trim().split(/\s+/u).filter(token => token !== '')
+    if (tokens.length !== 1) return null
+    const no = parseIndexToken(tokens[0])
+    return no === null ? null : { kind: 'remove', no }
+  }
+  if (head === 'add') {
+    const text = rest.trim()
+    return text === '' ? null : { kind: 'add', text }
+  }
+  return { kind: 'add', text: args }
+}
+
 /**
  * /sessions 参数（args 已 trim），返回 0 起的闭区间编号窗口（Infinity = 到结尾）：
  * 空 → [0, 9]；单参 <数量>（自然数，-1 = 全部）→ [0, 数量 - 1]，0 是空窗口 [0, -1]；

@@ -1,4 +1,4 @@
-// L2 acceptance: compact/goal host forwarding, skill routing, and command
+// L2 acceptance: compact/goal host forwarding, unregistered slash text, and command
 // failure/context branches not covered by input-commands.test.mjs.
 
 import test from 'node:test'
@@ -106,10 +106,8 @@ test('/goal success without host text emits no bubble', async () => {
   }
 })
 
-test('a user-invocable skill is delivered as ordinary text with no extra bubble', async () => {
-  const h = await createWindowHost({
-    skills: [{ name: 'review', description: 'review', invocation: { userInvocable: true } }],
-  })
+test('unregistered slash text is delivered as ordinary text with no extra bubble', async () => {
+  const h = await createWindowHost()
   try {
     await h.inputText('/review please look')
     assert.notEqual(h.agent, null)
@@ -121,32 +119,12 @@ test('a user-invocable skill is delivered as ordinary text with no extra bubble'
   }
 })
 
-test('skill get failure reports the fixed skill error before creating a session', async () => {
-  const h = await createWindowHost({
-    skills: [{ name: 'review', description: 'review', invocation: { userInvocable: true } }],
-  })
-  try {
-    h.services.state.skillGetError = new Error('skill boom')
-    await h.inputText('/review x')
-    assert.deepEqual(h.texts, ['[错误] skill 执行失败：skill boom'])
-    assert.equal(h.agent, null)
-  } finally {
-    await h.close()
-  }
-})
-
-test('/skills list failure uses command error; skill probe falls back to ordinary input', async () => {
-  const h = await createWindowHost({
-    skills: [{ name: 'review', description: 'review', invocation: { userInvocable: true } }],
-  })
+test('/skills list failure uses the command error', async () => {
+  const h = await createWindowHost()
   try {
     h.services.state.skillListError = new Error('catalog down')
     await h.inputText('/skills')
     assert.deepEqual(h.texts.slice(-1), [COMMAND_ERROR_TEXT])
-
-    await h.inputText('/review x')
-    assert.equal(h.agent.followupCalls.length, 1)
-    assert.equal(h.agent.followupCalls[0].content[0].text, '/review x')
   } finally {
     await h.close()
   }

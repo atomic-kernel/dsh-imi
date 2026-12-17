@@ -21,6 +21,13 @@ test('markdown single-line replies are unchanged', async () => {
   assert.equal(host.sends().at(-1), 'model: deepseek-official/deepseek-flash')
 })
 
+test('markdown /pending list is paragraph-separated like the /rewind list', async () => {
+  const host = createHost({ prefs: { markdown: true }, state: { inTurn: true, pendingList: [{ no: 0, text: 'A' }, { no: 1, text: 'B' }] } })
+  host.setRunning(true)
+  await host.controller.handleInput('/pending list')
+  assert.deepEqual(host.sends(), ['0. A\n\n1. B'])
+})
+
 test('markdown status output is paragraph-separated', async () => {
   const host = createHost({ prefs: { markdown: true } })
   await host.controller.handleInput('/status')

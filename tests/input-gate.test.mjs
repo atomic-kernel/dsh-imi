@@ -5,6 +5,7 @@ import { createHost } from './input-helpers.mjs'
 const COMMANDS = [
   ['help', ''], ['skills', ''], ['sessions', ''], ['status', ''], ['esc', ''],
   ['new', ''], ['resume', '1'], ['model', ''], ['effort', ''], ['permission', ''], ['preset', ''],
+  ['pending', ''],
   ['output-interval', '1'], ['show-tools', ''], ['show-tools-result', ''],
   ['show-thinking', ''], ['show-compact-summary', ''], ['show-subagent-result', ''],
   ['rewind', ''], ['fork', ''], ['trees', ''], ['tree', '1'],
@@ -180,7 +181,80 @@ test('interaction active routes everything to interactions; commands are not exe
   await host.controller.handleInput('/new')
   await host.controller.handleInput('/compact')
   await host.controller.handleInput('允许')
-  assert.equal(host.calls.filter(call => call.type === 'interactionInput').length, 3)
+  await host.controller.handleInput('/pending add x') // 等待审批/问卷时由分流第 0 步拦截，/pending 不执行
+  assert.equal(host.calls.filter(call => call.type === 'interactionInput').length, 4)
   assert.equal(host.calls.filter(call => call.type === 'prepareNew').length, 0)
   assert.equal(host.calls.filter(call => call.type === 'execute').length, 0)
+})
+
+// ---------------------------------------------------------------- /pending（impl pending-command §2.8）
+
+const PENDING_GATE = '当前没有运行中的回合；/pending 在回合运行中排队。'
+const PENDING_USAGE = '用法：/pending [add <消息内容> | list | remove <编号>]'
+const PENDING_TOUCH = ['inputBegin', 'followup', 'steer', 'pendingList', 'removePending']
+
+test('/pending gate comes before parsing: not in turn → gate text for any arguments, nothing touched', async () => {
+  const host = createHost()
+  await host.controller.handleInput('/pending') // 无会话、无参：门禁文案而非用法
+  await host.controller.handleInput('/pending add x')
+  await host.controller.handleInput('/pending list')
+  await host.controller.handleInput('/pending remove -1')
+  host.setRunning(true) // running 但不在回合内（turn 间隙/退场窗口）
+  await host.controller.handleInput('/pending list')
+  assert.deepEqual(host.sends(), Array(5).fill(PENDING_GATE))
+  assert.equal(host.calls.filter(call => PENDING_TOUCH.includes(call.type)).length, 0)
+  assert.equal(host.calls.filter(call => call.type === 'ensureSession').length, 0)
+})
+
+test('/pending usage errors are checked only in turn', async () => {
+  const host = createHost()
+  host.setRunning(true)
+  host.state.inTurn = true
+  for (const text of ['/pending', '/pending add', '/pending remove', '/pending remove -1', '/pending remove 1 2', '/pending remove x']) {
+    await host.controller.handleInput(text)
+  }
+  assert.deepEqual(host.sends(), Array(6).fill(PENDING_USAGE))
+  assert.equal(host.calls.filter(call => call.type === 'inputBegin').length, 0)
+})
+
+test('/pending add delivers queued and replies with the list (preview: first non-empty line, truncated)', async () => {
+  const host = createHost()
+  host.setRunning(true)
+  host.state.inTurn = true
+  host.state.pendingList = [{ no: 0, text: 'A' }, { no: 1, text: 'x'.repeat(130) }, { no: 2, text: '\n  多行消息  \n第二行' }]
+  await host.controller.handleInput('/pending add hello')
+  assert.deepEqual(host.types(), ['inputBegin', 'followup', 'pendingList', 'sendRealtime'])
+  assert.deepEqual(host.calls.find(call => call.type === 'inputBegin').options, { steer: false, queued: { text: 'hello' } })
+  assert.deepEqual(host.sends(), [`0. A\n1. ${'x'.repeat(120)}…\n2. 多行消息`])
+})
+
+test('/pending list: empty text or numbered lines; remove: success is silent, failure is not-found', async () => {
+  const host = createHost()
+  host.setRunning(true)
+  host.state.inTurn = true
+  await host.controller.handleInput('/pending list extra') // list 忽略多余参数
+  assert.deepEqual(host.sends(), ['当前没有排队的消息。'])
+  host.state.pendingList = [{ no: 3, text: 'C' }]
+  await host.controller.handleInput('/pending list')
+  assert.deepEqual(host.sends().at(-1), '3. C')
+
+  host.state.removePendingResult = true
+  await host.controller.handleInput('/pending remove 3')
+  assert.deepEqual(host.calls.find(call => call.type === 'removePending'), { type: 'removePending', no: 3 })
+  assert.equal(host.sends().length, 2) // 成功无回复：[INFO] 由 machine 发
+
+  host.state.removePendingResult = false
+  await host.controller.handleInput('/pending remove +4')
+  assert.deepEqual(host.calls.filter(call => call.type === 'removePending').at(-1), { type: 'removePending', no: 4 })
+  assert.deepEqual(host.sends().at(-1), '没有找到该排队消息：4。')
+  assert.equal(host.calls.filter(call => call.type === 'pendingList').length, 2)
+})
+
+test('/pending add with failed delivery sends no list reply', async () => {
+  const host = createHost({ state: { followupThrows: true } })
+  host.setRunning(true)
+  host.state.inTurn = true
+  await host.controller.handleInput('/pending add x')
+  assert.deepEqual(host.types(), ['inputBegin', 'followup', 'inputDeliveryFailed'])
+  assert.deepEqual(host.sends(), [])
 })

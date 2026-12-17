@@ -198,7 +198,7 @@ h.user.unreliable                    // 见过 [WARNING] 消息可能未送达�
 ```
 
 计数规则（与需求文档一致）：`say` / 自动唤醒标记 +1；idle 标记 / `[插话]` 成功或未送入 /
-命令·skill 失败 `[错误]` −1；`[INFO] 消息已丢弃。` 关闭除 run 开格（锚点消息/自动标记）外的
+命令失败 `[错误]` −1；`[INFO] 消息已丢弃。` 关闭除 run 开格（锚点消息/自动标记）外的
 全部格，run 没开格时清零；`[WARNING] 消息可能未送达。` 不扣，此后 `h.user.unreliable === true`、
 oracle 不再用计数推断；`[ERROR] dsh-imi内部异常` 不动。
 

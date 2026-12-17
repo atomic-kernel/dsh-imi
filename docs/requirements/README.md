@@ -10,7 +10,7 @@
 
 - [窗口与会话](window-and-sessions.md)：启动、`/new`、`/resume`、`/sessions`、cwd、偏好。
 - [Agent presets 与 `/preset`](agent-presets.md)：preset 名册、`/preset`、会话锁定、持久化、preset-patch 配置兼容。
-- [输入、插话与 `/esc`](input-turn-control.md)：一气泡一输入、命令/skill/插话/followup 分流、插话成功气泡、`/esc`。
+- [输入、插话与 `/esc`](input-turn-control.md)：一气泡一输入、命令/插话/followup 分流、插话成功气泡、`/esc`。
 - [审批与问卷](interactions.md)：模态、序号/`/reply` 自定义答案、多页、`/esc`；本版不设超时。
 - [消息与输入](messages-and-output.md)：过滤、`@`、引用拼装、附件、回答引用、窗口固定与 `/set-window-here`。
 - [完整块与输出顺序](output-flow.md)：正文/工具/尝试/异步通知/回合结束提示块的生成、压缩块 K 的实时输出、FIFO/flush、临时零间隔（含压缩）与目标 A、实时旁路、N 白名单的边界。
@@ -36,13 +36,14 @@
 - dsh-imi 只做界面/窗口；agent、工具、会话、权限由 DSH 宿主提供。
 - **一次用户气泡 = 一次 `imi_core_input()` = 一次 dsh-tui 输入框 Enter 提交。**
 - **一次 `/esc` = 按一次 Esc 键**：交互面板 > 中断 turn > 取消 idle 手动压缩 > 无动作，分层处理。
+- **`/pending [add] <消息内容>` 是唯一产生普通用户消息的核心命令**：开计数格、进投递台账、按既有规则 claim/丢失，但不触发用户输入临时零间隔；三个子命令只在存在开放回合时可用；idle 之后不留待发送的用户消息（含插话与排队消息）。
 - 用户可见行为默认照 dsh-tui；无法映射到 IM 的行为先记录到需求定义记录，不自行发明。
 - 模型只看到纯文本；消息来源、聊天框、输出点由 backend 维护。
 - 窗口固定在聊天上：启动后首条有效输入固定窗口，之后仅 `/set-window-here`（唯一 backend 命令）可切换；其它聊天的输入静默忽略。见 [消息与输入](messages-and-output.md)。
 - 窗口设置和共享偏好分开：偏好只做下一次新会话的默认值。
 - agent preset 名册由 DSH 提供；`/preset` 只选择/保存，不定义 preset 内容；preset-patch 只替换 preset 内 row config。
 - 输出行为（块/flush/临时零间隔）见 [完整块与输出顺序](output-flow.md)；状态显示/idle 顺序见 [状态显示与转变时序](status-flow.md)；footer/指标见 [状态与底栏](status-footer.md)；渲染见 [工具与渲染](tools-and-rendering.md)。
-- N 来源白名单只是内容策略；非用户唤醒由 `[状态变更] 模型自动唤醒` 表示，不能把白名单当成完整唤醒清单。用户唤醒不发起始气泡，状态由未结算消息/自动标记计数判断；`[插话]` 成功是后续 claim 的 running 状态气泡，但不额外开 run 格、不替代计数。
+- N 来源白名单只是内容策略；非用户唤醒由 `[状态变更] 模型自动唤醒` 表示，不能把白名单当成完整唤醒清单。用户唤醒不发起始气泡，状态由未结算消息/自动标记计数判断；成功气泡（`[插话] 已进入当前回合`；`/pending` 排队的消息为 `[排队消息] 已拉起新回合`，按来源选）是后续 claim 的 running 状态气泡，但不额外开 run 格、不替代计数。
 
 ## 失败提示与未定义行为
 
@@ -51,7 +52,7 @@
   - core/backend 事件处理未捕获异常，或命中设计明确标注“正常不会发生”的分支/不变量（如可并入 result 的 B 跨 `step/start`/idle、主 agent 事件错配、render 抛错、发送链状态损坏）。可见标志是 `[ERROR] dsh-imi内部异常`。
   - 失败气泡自身也发送失败。
   - 其它系统已无法按状态机继续处理的情况。
-- **以下都不是 UB**：命令参数/路径/无会话/找不到/占用/`/model`/`/effort`/`/permission` 无效、skill 执行失败、审批允许/拒绝/取消、问卷指导/翻页/取消、DSH 明确报告的 turn 结果（`completed`/`max-tokens`/`aborted`/`blocked`/`error`）、预期输入丢弃/未送达、非预期工具事件（所属 step/turn 结束后才到达的 `tool/call`/`tool/result`、没有对应调用的结果）、已显式忽略的迟到/重复事件、backend 内部正常重连/重试。
+- **以下都不是 UB**：命令参数/路径/无会话/找不到/占用/`/model`/`/effort`/`/permission` 无效、审批允许/拒绝/取消、问卷指导/翻页/取消、DSH 明确报告的 turn 结果（`completed`/`max-tokens`/`aborted`/`blocked`/`error`）、预期输入丢弃/未送达、非预期工具事件（所属 step/turn 结束后才到达的 `tool/call`/`tool/result`、没有对应调用的结果）、已显式忽略的迟到/重复事件、backend 内部正常重连/重试。
 - **预期输入丢失的文案不是 UB 标志**：`[INFO] 消息已丢弃。`、`[WARNING] 消息可能未送达。` 都是已设计路径；回合结束提示（`[INFO: 回合已中断]`、`[WARNING: maxTokens超限，回合已中断]`、`[WARNING: 未知错误，回合已中断]`）、`[错误] 命令执行失败。`、`[插话] 未送入：<原因>` 也不是 UB。
 - **UB 可以发生在提示之前。** 允许系统在弹出异常提示之前已经进入不一致/未定义状态；但一旦发生 UB，只要窗口仍能输出，就必须在有限时间内弹出异常消息提示，不能无限沉默。
 - **UB 之后只保留“异常提示可见”这一项保证。** 异常提示的位置、条数、顺序、后续输出、状态推断、恢复/重试等都不再承诺；实现可以简单处理，不要求枚举异常细节。异常提示只要出现即可，位置不作要求。

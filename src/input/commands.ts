@@ -1,5 +1,6 @@
-// 24 条核心命令：gate、参数、session 结果码→文案（design §7、§11、§12）。
-// 命令不产生 agent user message；回复一律走 reply（sendRealtime，不 await）。
+// 25 条核心命令：gate、参数、session 结果码→文案（design §7、§11、§12）。
+// 命令不产生 agent user message（唯一例外 /pending [add]：经 deliverQueued 产生排队消息）；
+// 回复一律走 reply（sendRealtime，不 await）。
 // markdown 段落化白名单含 /rewind 列表（走 reply 默认路径）；/trees 树文本走 fence
 // （markdown 下放进 text 代码块），输入框编辑气泡（原消息原文）走 raw，都不被段落化改写。
 
@@ -7,11 +8,12 @@ import { COMMANDS } from './command-catalog.js'
 import { runEsc } from './esc.js'
 import { isUserInvocable, renderSkills, skillView } from './skills.js'
 import {
-  parseIndexToken, parseLineLimit, parseOutputInterval, parseSessionsWindow, parseShowRule, parseShowThinking,
+  parseIndexToken, parseLineLimit, parseOutputInterval, parsePendingArgs, parseSessionsWindow, parseShowRule, parseShowThinking,
   parseTreeWindowSpec,
 } from './slash.js'
 import * as T from './texts.js'
-import { renderTreeText, resolveTreeWindow, type TreeLabels, type TreeModel } from '../session/family.js'
+import { previewOf, renderTreeText, resolveTreeWindow, type TreeLabels, type TreeModel } from '../session/family.js'
+import type { PendingMark } from '../output/delivery.js'
 
 const COMPACTION_GATED = new Set(['new', 'resume', 'goal', 'preset', 'rewind', 'fork', 'tree'])
 const RUNNING_GATED = new Set(['new', 'model', 'preset', 'rewind', 'fork', 'tree'])
@@ -37,21 +39,24 @@ const hasWarnings = (res: unknown): boolean => Array.isArray((res as { warnings?
 /**
  * @param {{ctx:object, session:object, output:object, compact:object,
  *   presentation:{formatCtx:Function}, closeSignal:AbortSignal,
+ *   deliverQueued:(text:string)=>boolean,
  *   reply:(text:string, options?:{raw?:boolean, fence?:boolean})=>void, isClosed:()=>boolean, logger:object}} deps
  */
 export interface CommandsDeps {
   ctx: import('../host.js').HostContext
   session: import('../session/controller.js').SessionController
-  output: Pick<import('../output/machine.js').Core, 'sendRealtime' | 'currentCtx'>
+  output: Pick<import('../output/machine.js').Core, 'sendRealtime' | 'currentCtx' | 'pendingList' | 'removePending'>
   compact: { isActive(): boolean; start(): void; cancel(): void }
   presentation: { formatCtx: (used: number | undefined, window: number | undefined) => string }
   closeSignal: AbortSignal
+  /** /pending add 的排队投递（index.ts 绑定 delivery.ts 的 deliverQueued）；返回同步投递是否成功。 */
+  deliverQueued: (text: string) => boolean
   reply: (text: string, options?: { raw?: boolean; fence?: boolean }) => void
   isClosed: () => boolean
   logger: import('../host.js').Logger
 }
 
-export function createCommands({ ctx, session, output, compact, presentation, closeSignal, reply, isClosed, logger }: CommandsDeps) {
+export function createCommands({ ctx, session, output, compact, presentation, closeSignal, deliverQueued, reply, isClosed, logger }: CommandsDeps) {
   const { formatCtx } = presentation
 
   function gate(name: string): boolean {
@@ -242,6 +247,11 @@ export function createCommands({ ctx, session, output, compact, presentation, cl
     }
   }
 
+  /** /pending 列表（list 与 add 受理回复共用）：每行 `<编号>. <正文首行预览>`；markdown 下走 reply 默认段落化。 */
+  function pendingListText(items: ReadonlyArray<PendingMark>): string {
+    return items.length === 0 ? T.PENDING_EMPTY : items.map(item => `${item.no}. ${previewOf(item.text)}`).join('\n')
+  }
+
   const handlers: Record<string, (raw: string) => void | Promise<void>> = {
     help() {
       reply(T.HELP)
@@ -296,6 +306,33 @@ export function createCommands({ ctx, session, output, compact, presentation, cl
 
     esc() {
       runEsc({ session, compact, logger })
+    },
+
+    // 门禁先于解析（与 /rewind、/tree、/model、/preset 一致）；全程同步，不 await。
+    pending(raw) {
+      if (!session.inTurn()) {
+        reply(T.PENDING_NOT_RUNNING)
+        return
+      }
+      const args = parsePendingArgs(raw.trim())
+      if (args === null) {
+        reply(T.PENDING_USAGE)
+        return
+      }
+      switch (args.kind) {
+        case 'list':
+          reply(pendingListText(output.pendingList()))
+          return
+        case 'remove':
+          // 成功时 [INFO] 由 machine 发出，不另回执；三种失败共用一条文案。
+          if (!output.removePending(args.no)) reply(T.pendingNotFound(args.no))
+          return
+        case 'add': {
+          // 同步段：门禁 → 登记 → 投递 → 列表回复；投递失败时 machine 已发 [INFO]，不回列表。
+          if (!deliverQueued(args.text)) return
+          reply(pendingListText(output.pendingList()))
+        }
+      }
     },
 
     async new(raw) {

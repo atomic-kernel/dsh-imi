@@ -144,3 +144,32 @@ test('turn/start target A is the first flushed A of the turn', async () => {
   assert.equal(h.sent.length, 1)
   assert.equal(h.inspect().zero.turn, undefined)
 })
+
+test('/pending queued inputBegin opens no user reason and neither flushes nor re-arms the interval timer', async () => {
+  const h = createHarness({ agentStatus: 'running', outputIntervalSec: 2, toolSettleDelayMs: 0,
+    render: block => block.text ?? String(block.kind) })
+  h.turnStart(1)
+  h.assistantMessage({ text: 'first' }) // turn 目标 A：立即发送
+  await h.settle()
+  assert.equal(h.sent.length, 1)
+  h.assistantMessage({ text: 'queued' }) // 第二条 A 进 FIFO，interval timer 到 t+2s
+  await h.settle()
+  assert.equal(h.inspect().fifo.length, 1)
+  assert.equal(h.clock.pending(), 1)
+  h.clock.advance(1000) // t+1s
+  await h.settle()
+  assert.equal(h.sent.length, 1)
+
+  h.machine.inputBegin('q0', { steer: false, queued: { text: 'A' } })
+  await h.settle()
+  // 不开用户输入原因（noteUser）、不 flush FIFO、不 restart（restart 会把 deadline 重置到 t+3s）
+  assert.equal(h.inspect().zero.user, undefined)
+  assert.equal(h.inspect().fifo.length, 1)
+  assert.equal(h.sent.length, 1)
+
+  h.clock.advance(1000) // 原 deadline t+2s 到点：定时器未被重置则此时 flush
+  await h.settle()
+  assert.equal(h.sent.length, 2)
+  assert.ok(h.sent[1].includes('queued'))
+  assert.equal(h.clock.pending(), 0)
+})

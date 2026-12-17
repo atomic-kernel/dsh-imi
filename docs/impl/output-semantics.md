@@ -135,6 +135,11 @@ zero.compaction  // 压缩 active
   - `inputBegin`：`targetAId = null`，保留 `hasVisible`；
   - `turn/start`：替换整个 `zero.turn = { targetAId: null, open: true }`；
   - 交互：换新 token；压缩：置 `true`。
+- **例外：`/pending` 排队消息**（2026-12-17 起，[pending-command](pending-command.md)）：
+  `inputBegin(id, { queued: { text } })` 只登记台账（`pending` 标记 + 稳定编号与正文），
+  不调 `noteUser`、不 `restart`——排队消息不进入当前回合，当前回合输出仍按配置间隔聚合
+  （`restart` 会重置聚合定时器 deadline，不能保留）。它仍在台账里，参与 `settleUser`/`adoptTargets` 的
+  `delivery.size === 0` 判据（计入「等待中的用户输入」）；零间隔由它被 claim 时新回合的 `turn/start` 触发。
 - 生效值只由原因集合和 `configuredSec` 决定；`configuredSec` 只由 `/output-interval` 修改。
 - 交互开始/结束、压缩开始/结束、`/output-interval` 这类主动的「原因/配置变化」用 `restart()` 处理 FIFO：变为 0 时取消 timer、立即 flush；原因集合仍非空时保持 0；最后一个原因清除后按 `configuredSec` 维护 timer。
 - **被动清因**（`settleUser`、`clearEmptyTarget`、`turn/end` 收尾）不单独 `pump()`：正常路径下这些清因发生时生效值为 0、FIFO 已为空；异常/边界情况下由所在边界随后显式 `flush`/`pump`。这是实现不变量，必须在测试中覆盖。
@@ -399,7 +404,7 @@ on running -> idle:
 - 正常发送成功时每个 run 恰好一个 idle 标记（idle footer 聚合气泡或 D）。
 - `hadB` 按块类型判断，与 B 是否可见无关；deadline 已过但 timer 未执行的 B 仍按异常 B 处理（running footer + D）。`step/end` 已先把仍开放的 B 关成未结束工具调用块，到 idle 仍开放只见于没有观察到 `step/end` 的情况。
 - 工具窗口与 idle 的竞争：timer 先到则块已入 FIFO；idle 先到则 drain；两种都只产生一个 idle 标记。
-- `running → idle` 时（清 `runAnchor` 之前）`withdrawUnclaimed()` 把未 claimed 的条目逐条撤回：注入的 `withdraw(id)`（宿主 `inbox.remove`）返回 true 就当场 `reportDiscard()`——删台账、`settleUser()`、锚点发 `WARN_TEXT` 否则 `DISCARD_TEXT`；所以 idle 之后没有未领取的条目，提示先于 idle 标记。返回 false（消息已不在待办，如 `/esc` 后到达、已被重新唤醒的新回合领走）则不动，留给排队的 `claimed` 事件；抛错同样按未撤回处理（warn 后继续，条目保留，idle 收尾不中断）；晚到的 `discarded` 因条目已删而 no-op。claimed 未可见由 `failClaimed()` 发 `WARN_TEXT` 并删除（claimed 条目要么是锚点、要么已发过成功气泡，再扣都会破坏计数）。
+- `running → idle` 时（清 `runAnchor` 之前）`withdrawUnclaimed()` 把未 claimed 的条目逐条撤回：每条经 `withdrawOne(id)`（2026-12-17 起与 `/pending remove` 的 `removePending(no)` 共用）——注入的 `withdraw(id)`（宿主 `inbox.remove`）返回 true 就当场 `reportDiscard()`——删台账、`settleUser()`、锚点发 `WARN_TEXT` 否则 `DISCARD_TEXT`；所以 idle 之后没有未领取的条目，提示先于 idle 标记。返回 false（消息已不在待办，如 `/esc` 后到达、已被重新唤醒的新回合领走）则不动，留给排队的 `claimed` 事件；抛错同样按未撤回处理（warn 后继续，条目保留，idle 收尾不中断）；晚到的 `discarded` 因条目已删而 no-op。`removePending(no)` 按稳定编号定位未 claim 的排队条目走同一函数：成功恰好一条 `[INFO]`（锚点 `[WARNING]`），编号不存在 / 已 claim / 宿主未撤回或抛错 → `false`、不碰台账、不提示。claimed 未可见由 `failClaimed()` 发 `WARN_TEXT` 并删除（claimed 条目要么是锚点、要么已发过成功气泡，再扣都会破坏计数）。
 - 手动压缩的 K 是实时输出，无 footer，不是 idle 标记，不发 D。
 
 **迁移标注**：实现 = `machine.ts`（onStepStart/onTurnStart/onTurnEnd/onStatus idle 三分支）；测试 = `tests/output-boundaries.test.mjs`（13 例）+ `tests/output-probes.test.mjs`（5 例）+ `tests/output-idle-status.test.mjs`（19 例）。事件架构下这些边界是 host 事件的 handler（全序消费），语义不变。
@@ -411,7 +416,7 @@ on running -> idle:
 （承接旧文 §13 的不变量部分；切换的 marker 化见 design/output-flow §7）
 
 - `resetOutputState` 只用于明确丢弃输出状态；不置 `closed`、不清发送链、不改 `configuredSec`。
-- reset 顺序：开放块标 `closed` 防迟到 timer → 清 FIFO/timer → `zero` 全清 → `failAll()`（每条台账条目一条 DISCARD_TEXT）→ 清 calls/metrics → `mainAgent = null`。
+- reset 顺序：开放块标 `closed` 防迟到 timer → 清 FIFO/timer → `zero` 全清 → `failAll()`（每条台账条目一条 DISCARD_TEXT）→ 清 calls/metrics → `mainAgent = null`；`pendingSeq = 0`（`/pending` 排队编号随台账作废，从 0 重新分配；`/esc` 与自然耗尽不经 reset、编号继续）。
 - 实际切换顺序（core 合同）：`resetOutputState()` → 同步 `agent.cancel({kind:'user'})` → `await dispose()` → 加载目标 → `attachMainAgent()`；reset 必须早于任何 `await`。〔2026-12-12 起：丢弃括号 marker 已移除；reset 已清空台账并解除 main agent，cancel 同步 emit 的 discarded 因 agent 已不匹配而被忽略。〕
 - 首次 attach（`mainAgent == null`）只 pin、不清台账；`pin` 不清 attach 前的 zero/delivery。
 - `closeOutput` 先 `failAll()` 再置 `closed`；close 后 enqueue 一律 resolve false。
@@ -451,8 +456,8 @@ on running -> idle:
 6. **空目标、idle 与 N**：空 A 只清匹配指针；同 turn 内等下一 A，turn/end 后（`open=false`）结束；idle 先强制清全部原因再 drain/flush；正常发送成功时每个 run 恰好一个 idle 标记（idle footer 或 D）；N 同步入 FIFO，idle 先 drain 再 flush/D；D 之后属新 run；K 无 footer，不是 idle 标记。
 7. **hadB 三分支**：有开放 B 时先以 running footer flush（空则 no-op）再发 D；无开放 B 时 idle footer，FIFO 空才发 D；B 全被过滤也一样按块类型走分支。
 8. **生效 0 原子性**：原因 active 时 `pushItem` 立即 `flushFifo`（不关闭 A/B）；边界 drain 后统一 pump/flush，多个块合并成一个气泡。被动清因不单独 pump。
-9. **timer 与自动标记**：flush timer 用 handle 身份校验，取消/替换后旧 callback 只能 no-op；自动唤醒标记没有 timer、没有 arm/cancel/可见 footer 竞争，只在非用户 `idle→running` 时发一条；用户唤醒不发用户起始标记；`[插话]` 成功不取消自动标记。
-10. **delivery/steer/runAnchor/丢失提示**：未 claimed 条目不跨 idle——`running → idle` 时由 `withdrawUnclaimed()` 经注入的 `withdraw()` 撤回并当场 `reportDiscard()`；claimed 未可见在 A 创建/turn/end/idle 被 `failClaimed()` 清掉并发 `WARN_TEXT`；未登记 id 一律 no-op；steer 登记时按 steer+status 置位、claim 消费、idle 清零；`runAnchor` 是 run 级状态，idle/reset/close 清空；claim 时非 anchor 发成功，anchor 不发。丢失提示逐条发（2026-12-12 起批量括号 BeginLoss/EndLoss marker 已移除）：每条 `agent/inbox/discarded` 各发一条，该条是 `runAnchor` 用 `WARN_TEXT`，否则 `DISCARD_TEXT`；reset/切换/close 的 `failAll()` 每条台账条目一条 `DISCARD_TEXT`（close 路径上发送链随即关闭，仍在排队的提示以 false settle，实际可见至多一条）。
+9. **timer 与自动标记**：flush timer 用 handle 身份校验，取消/替换后旧 callback 只能 no-op；自动唤醒标记没有 timer、没有 arm/cancel/可见 footer 竞争，只在非用户 `idle→running` 时发一条；用户唤醒不发用户起始标记；成功气泡不取消自动标记。
+10. **delivery/steer/runAnchor/丢失提示**：未 claimed 条目不跨 idle——`running → idle` 时由 `withdrawUnclaimed()`（经 `withdrawOne()`）注入的 `withdraw()` 撤回并当场 `reportDiscard()`；claimed 未可见在 A 创建/turn/end/idle 被 `failClaimed()` 清掉并发 `WARN_TEXT`；未登记 id 一律 no-op；台账条目字段：`steer`（登记时按 steer+status 置位、claim 消费、idle 清零；失败文案用）、`pending?: { no, text }`（仅 `/pending` 排队消息；`pendingList()` 只读列出未 claim 者，编号升序）；`runAnchor` 是 run 级状态，idle/reset/close 清空；claim 时非 anchor 发成功气泡并按来源选文案（`/pending` 排队 → `[排队消息] 已拉起新回合`，其余 → `[插话] 已进入当前回合`），anchor 不发；`removePending(no)` 与 `withdrawUnclaimed` 共用 `withdrawOne`。丢失提示逐条发（2026-12-12 起批量括号 BeginLoss/EndLoss marker 已移除）：每条 `agent/inbox/discarded` 各发一条，该条是 `runAnchor` 用 `WARN_TEXT`，否则 `DISCARD_TEXT`；reset/切换/close 的 `failAll()` 每条台账条目一条 `DISCARD_TEXT`（close 路径上发送链随即关闭，仍在排队的提示以 false settle，实际可见至多一条）。
 11. **调用记录清理**：`calls` 在 idle、reset/close 清（`turn/end` 不清，保留工具名给之后才到的结果）；step/turn 结束后到达的 call/result 是非预期工具事件，实时输出 WARNING（无 footer、不进 FIFO），不会成为 B/C。
 12. **指标与 order**：FifoItem 指标在块关闭/创建时快照；flush 取最后一块 tps/ttft + 当前 ctx 与传入 `footerStatus`；算不出显示 `--`，不输出 `NaN`/`Infinity`/负值。〔迁移标注：handler 在 loop 内全同步消费（m3 §3），旧「同一同步回调完成」由全序事件消费取代。〕
 13. **closed、reset/attach 与主 agent 边界**：close 后 enqueue 一律 resolve false，pump 不再 send；reset 不置 closed、不清 send chain、不改 configuredSec；只处理 main agent/main session 的 live 事件；`agent/created` 不 pin；旧 agent 的 disposed/status 忽略（`agent/error` 不监听）；只有 adopt 成功才 attach；main 非空 reset+pin，main 为空只 pin；attach 前 zero/delivery 保留。
@@ -488,7 +493,7 @@ B-lite 与 CS/ZB 共用：排除法归因、广义成功 + 唤醒锚点、claim 
 | §3 Core 接口 | m3 §1（冻结接口 18+5 方法） | machine Core |
 | §4 运行时状态 | 代码（MachineState/blocks.ts）| 测试 |
 | §5 指标 | 本文 §5 | metrics.ts |
-| §6 投递台账 | delivery.ts + 本文 §15.10 | output-delivery |
+| §6 投递台账 | delivery.ts + 本文 §15.10（`/pending` 排队条目、`removePending` 见 [pending-command](pending-command.md)） | output-delivery |
 | §7 目标与零间隔 | 本文 §7 | zero.ts |
 | §8 完整块与 finalize | 本文 §8 | blocks.ts |
 | §9 FIFO 与 flush | 本文 §9 | fifo.ts |

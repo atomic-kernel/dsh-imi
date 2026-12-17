@@ -5,10 +5,9 @@
 import { fenced, paragraphLines } from '../output/format.js'
 import { createCommands } from './commands.js'
 import { createCompact } from './compact.js'
-import { deliverMessage } from './delivery.js'
-import { probeSkill, skillView } from './skills.js'
+import { deliverMessage, deliverQueued } from './delivery.js'
 import { parseSlash } from './slash.js'
-import { ERROR_COMMAND, skillFail } from './texts.js'
+import { ERROR_COMMAND } from './texts.js'
 
 import type { HostContext, Logger } from '../host.js'
 import type { SessionController } from '../session/controller.js'
@@ -20,7 +19,7 @@ export interface InputControllerDeps {
   logger: Logger
   session: SessionController
   output: Pick<Core, 'inputBegin' | 'noteDirectWake' | 'clearDirectWake'
-    | 'inputDeliveryFailed' | 'sendRealtime' | 'currentCtx'>
+    | 'inputDeliveryFailed' | 'sendRealtime' | 'currentCtx' | 'pendingList' | 'removePending'>
   interactions: Pick<Interactions, 'isActive' | 'handleInput'>
   presentation: { formatCtx: (used: number | undefined, window: number | undefined) => string }
 }
@@ -34,10 +33,10 @@ export function createInputController({ ctx, logger, session, output, interactio
   const required = [
     ['ctx.commands.execute', ctx?.commands?.execute],
     ['ctx.skills.list', ctx?.skills?.list],
-    ['ctx.skills.get', ctx?.skills?.get],
     ['logger.warn', logger?.warn],
     ['session.currentAgent', session?.currentAgent],
     ['session.isRunning', session?.isRunning],
+    ['session.inTurn', session?.inTurn],
     ['session.ensureSession', session?.ensureSession],
     ['session.statusFields', session?.statusFields],
     ['session.prepareNew', session?.prepareNew],
@@ -64,6 +63,8 @@ export function createInputController({ ctx, logger, session, output, interactio
     ['output.inputDeliveryFailed', output?.inputDeliveryFailed],
     ['output.sendRealtime', output?.sendRealtime],
     ['output.currentCtx', output?.currentCtx],
+    ['output.pendingList', output?.pendingList],
+    ['output.removePending', output?.removePending],
     ['interactions.isActive', interactions?.isActive],
     ['interactions.handleInput', interactions?.handleInput],
     ['presentation.formatCtx', presentation?.formatCtx],
@@ -97,6 +98,8 @@ export function createInputController({ ctx, logger, session, output, interactio
     }
   }
 
+  // 普通投递与 /pending 排队投递共用同一份依赖（同一 closed 视图）。
+  const deliveryDeps = { session, output, logger, isClosed: () => closed }
   const compact = createCompact({ ctx, session, output, reply, isClosed: () => closed, logger })
   const commands = createCommands({
     ctx,
@@ -105,6 +108,7 @@ export function createInputController({ ctx, logger, session, output, interactio
     compact,
     presentation,
     closeSignal: closeAbort.signal,
+    deliverQueued: text => deliverQueued(deliveryDeps, text),
     reply,
     isClosed: () => closed,
     logger,
@@ -144,17 +148,7 @@ export function createInputController({ ctx, logger, session, output, interactio
       return
     }
 
-    if (parsed !== null) {
-      // skill 预检错误必须在 inputBegin 之前发出；list 失败按未命中继续普通投递。
-      const probe = await probeSkill({ ctx, logger }, parsed.name, skillView(session))
-      if (closed) return
-      if (probe.kind === 'error') {
-        reply(skillFail(probe.reason))
-        return
-      }
-    }
-
-    await deliverMessage({ session, output, logger, isClosed: () => closed }, text)
+    await deliverMessage(deliveryDeps, text)
   }
 
   function close() {

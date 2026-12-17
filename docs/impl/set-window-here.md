@@ -21,7 +21,7 @@
 | 固有残余 | 重固定瞬间在途 send 完成于旧窗口（target 同步段已快照）；已入队未派发气泡落新窗口 |
 | core | 零改动；`/help` 不列、COMMANDS 不加、`/` 补全由 backend 本地附加 |
 | 安全 | 命令受 allowedUsers 约束；名单为空时任何群成员可抢窗口（文档加粗提醒） |
-| 已知取舍 | 名为 `set-window-here` 的可调用 skill 永远无法调用（截获优先于 core slash 路由） |
+| 已知取舍 | 以 `/set-window-here` 开头的输入永远被截获，不会到达模型（即使有同名 skill） |
 
 ## 1. 总体设计
 

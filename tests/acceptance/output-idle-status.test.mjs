@@ -123,6 +123,7 @@ test('non-anchor claim emits success before the idle marker', async () => {
   h.status('idle')
   await h.settle()
 
+  // latch 的非锚点 followup 不是 /pending 来源：成功气泡仍是 [插话]（按来源选，input-turn-control §3.3）。
   assertSendTexts(h.texts(), [STEER_OK_TEXT, IDLE_TEXT])
 })
 
@@ -289,7 +290,7 @@ test('success after an idle marker belongs to the new run and stays before its i
   h.claimed('m1')
   h.claimed('m2')
   h.emit(userMessage({ id: 'm1', text: 'hello', time: 1000 }))
-  h.emit(userMessage({ id: 'm2', text: 'steer', time: 1010 }))
+  h.emit(userMessage({ id: 'm2', text: 'latched', time: 1010 }))
   await h.settle()
   h.status('idle')
   await h.settle()
@@ -302,11 +303,12 @@ test('success after an idle marker belongs to the new run and stays before its i
   h.claimed('m3')
   h.claimed('m4')
   h.emit(userMessage({ id: 'm3', text: 'new', time: 2000 }))
-  h.emit(userMessage({ id: 'm4', text: 'steer2', time: 2010 }))
+  h.emit(userMessage({ id: 'm4', text: 'latched2', time: 2010 }))
   await h.settle()
   h.status('idle')
   await h.settle()
 
+  // m2/m4 是 latch 的非锚点 followup，不是 /pending 来源：成功气泡仍是 [插话]（按来源选）。
   assertSendTexts(h.texts(), [
     STEER_OK_TEXT, IDLE_TEXT,
     STEER_OK_TEXT, IDLE_TEXT,

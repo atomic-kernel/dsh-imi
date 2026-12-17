@@ -127,7 +127,7 @@ export interface PermissionPresetsService {
   set(session: SessionRef, name: string): void
 }
 
-/** skills.list/get 的 scope 视图（cwd + 可选 agent scope）。 */
+/** skills.list 的 scope 视图（cwd + 可选 agent scope）。 */
 export interface SkillView {
   cwd?: string
   scope?: unknown
@@ -143,7 +143,6 @@ export interface SkillEntry {
 /** ctx.skills 使用面。 */
 export interface SkillsService {
   list(view?: SkillView): Promise<SkillEntry[]>
-  get(name: string, view?: SkillView): Promise<SkillEntry | undefined>
 }
 
 /** ctx.commands 使用面（/compact、/goal 透传）。 */
