@@ -4,7 +4,7 @@
 // markdown 段落化白名单含 /rewind 列表（走 reply 默认路径）；/trees 树文本走 fence
 // （markdown 下放进 text 代码块），输入框编辑气泡（原消息原文）走 raw，都不被段落化改写。
 
-import { COMMANDS } from './command-catalog.js'
+import { BACKEND_COMMANDS, COMMANDS } from './command-catalog.js'
 import { runEsc } from './esc.js'
 import { isUserInvocable, renderSkills, skillView } from './skills.js'
 import {
@@ -851,11 +851,13 @@ export function createCommands({ ctx, session, output, compact, presentation, cl
     },
   }
 
-  // COMMANDS 是 backend 可见的稳定命令目录；与 handlers 不一致时
-  // 插件加载失败，避免联想出无法执行的命令或漏列。
+  // COMMANDS 是 backend 可见的稳定命令目录；核心命令与 handlers 不一致时
+  // 插件加载失败，避免联想出无法执行的命令或漏列。BACKEND_COMMANDS 由 backend
+  // 处理，核心只列出、不设 handler。
   const declaredNames = COMMANDS.map(command => command.name)
   const declared = new Set(declaredNames)
-  const missing = declaredNames.filter(name => !Object.hasOwn(handlers, name))
+  const backendOwned = new Set(BACKEND_COMMANDS.map(command => command.name))
+  const missing = declaredNames.filter(name => !Object.hasOwn(handlers, name) && !backendOwned.has(name))
   const extra = Object.keys(handlers).filter(name => !declared.has(name))
   if (declared.size !== declaredNames.length || missing.length > 0 || extra.length > 0) {
     throw new Error(

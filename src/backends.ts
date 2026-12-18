@@ -1,11 +1,11 @@
 // backend 短名加载：静态白名单 + 包内相对 URL。
 //
-// 新增 backend 只需在上表加一行并放到 backends/<短名>/src/index.mjs；
+// backend 源码是 backends/<短名>/src/index.ts，由 `tsc -p backends/tsconfig.json`
+// 就地编译成 src/index.js 后加载。新增 backend 只需在上表加一行；
 // 不改 package exports 或 files（files 用 backends/*/src 通配）。
 // 未知短名/导入失败/缺导出都让插件加载失败，不回退。
 //
-// 合同类型（backend-contract §1）：backends/ 本波保持 .mjs，dist 的 d.ts
-// 把三个导出 + context 形状留给未来 backend 迁移使用。
+// 合同类型（backend-contract §1）在此声明；backend 实现是 .js，不产生 d.ts。
 
 /** 宿主 logger（核心透传 ctx.logger；backend 合同 §1 context.logger）。 */
 export interface BackendLogger {
@@ -28,17 +28,17 @@ export interface BackendModule {
 }
 
 const BACKENDS: Readonly<Record<string, URL>> = Object.freeze({
-  'fake-tui': new URL('../backends/fake-tui/src/index.mjs', import.meta.url),
-  qq: new URL('../backends/qq/src/index.mjs', import.meta.url),
-  wechat: new URL('../backends/wechat/src/index.mjs', import.meta.url),
-  telegram: new URL('../backends/telegram/src/index.mjs', import.meta.url),
-  feishu: new URL('../backends/feishu/src/index.mjs', import.meta.url),
-  wecom: new URL('../backends/wecom/src/index.mjs', import.meta.url),
-  dingtalk: new URL('../backends/dingtalk/src/index.mjs', import.meta.url),
-  discord: new URL('../backends/discord/src/index.mjs', import.meta.url),
-  slack: new URL('../backends/slack/src/index.mjs', import.meta.url),
-  whatsapp: new URL('../backends/whatsapp/src/index.mjs', import.meta.url),
-  manual: new URL('../backends/manual/src/index.mjs', import.meta.url),
+  'fake-tui': new URL('../backends/fake-tui/src/index.js', import.meta.url),
+  qq: new URL('../backends/qq/src/index.js', import.meta.url),
+  wechat: new URL('../backends/wechat/src/index.js', import.meta.url),
+  telegram: new URL('../backends/telegram/src/index.js', import.meta.url),
+  feishu: new URL('../backends/feishu/src/index.js', import.meta.url),
+  wecom: new URL('../backends/wecom/src/index.js', import.meta.url),
+  dingtalk: new URL('../backends/dingtalk/src/index.js', import.meta.url),
+  discord: new URL('../backends/discord/src/index.js', import.meta.url),
+  slack: new URL('../backends/slack/src/index.js', import.meta.url),
+  whatsapp: new URL('../backends/whatsapp/src/index.js', import.meta.url),
+  manual: new URL('../backends/manual/src/index.js', import.meta.url),
 })
 
 const REQUIRED_EXPORTS: readonly string[] = Object.freeze(['imi_backend_start', 'imi_backend_stop', 'imi_backend_send'])

@@ -29,6 +29,7 @@ const HELP = [
   '/show-thinking [on/off] [行数] [宽度] — 思考显示/行数/宽度',
   '/show-compact-summary <行数> — 压缩摘要行数',
   '/show-subagent-result [on/off] — 子 agent 结论显示',
+  '/set-window-here — 把窗口固定到当前聊天',
 ].join('\n')
 
 test('/help is byte-exact', async () => {

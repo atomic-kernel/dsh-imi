@@ -1,0 +1,17 @@
+// 校验用的编译配置（设计 §2.1）：排除本地声明 src/baileys.d.ts，
+// 改用安装后的 Baileys 自带的类型把本 backend 编译一遍。
+//
+// 发布前执行（本仓库默认不安装 Baileys，所以不写进 npm run build）：
+//   npm install @whiskeysockets/baileys@7.2.3 --no-save
+//   tsc -p backends/whatsapp/src/tsconfig.verify.json
+//
+// 通过即说明本地声明与真实接口一致。本配置不产出文件。
+
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true
+  },
+  "include": ["./**/*.ts", "../login/**/*.ts", "../tests/**/*.ts", "../../shared/src/**/*.ts"],
+  "exclude": ["./baileys.d.ts"]
+}

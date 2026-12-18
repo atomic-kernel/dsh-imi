@@ -8,7 +8,7 @@ import {
   createLineDecoder,
   encode,
   req,
-} from '../../backends/fake-tui/src/protocol/index.mjs'
+} from '../../backends/fake-tui/src/protocol/index.js'
 
 function sleep(ms) {
   return new Promise(resolve => { setTimeout(resolve, ms) })

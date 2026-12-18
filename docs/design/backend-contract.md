@@ -55,16 +55,11 @@ export async function imi_backend_send(text) {}
 
 - 只有一个字符串参数；一次调用 = 一条**逻辑消息**。返回 `Promise<boolean>`：
   `true` = 这条逻辑消息的所有物理气泡都发出；`false` = 最终失败。
-- **串行合同**：核心保证严格串行——上一次 `send` settle 之后才会发起下一次调用。
-  因此 backend **不需要**并发安全、不需要为跨调用保序自建发送队列、不需要处理乱序完成；
-  `send` 写成朴素的顺序 async 函数即可：分段 → 逐条发送 → 汇总 boolean。
-  （平台 SDK 自带队列是 backend 内部实现自由，不是合同要求。）
-- **backend 自发输出与内部串行点**：backend 自发输出（目前仅 `/set-window-here`
-  固定回执，见 §15）必须与 `imi_backend_send` 走同一个出站串行点（backend
-  内部单 promise 链），不得与在途 send 并发调用平台 API；`send` 的串行调用合同
-  不变（core 仍是唯一调用方，仍严格串行）。串行链上每个环节（含回执自身）都
-  必须有限时间，义务与上面「有限时间返回」同级。
-- 逻辑消息长度不受核心限制；backend 按平台限制自动拆成多条物理气泡。
+  - **串行合同**：核心保证严格串行——上一次 `send` settle 之后才会发起下一次调用。
+    因此 backend **不需要**并发安全、不需要为跨调用保序自建发送队列、不需要处理乱序完成；
+    `send` 写成朴素的顺序 async 函数即可：分段 → 逐条发送 → 汇总 boolean。
+    （平台 SDK 自带队列是 backend 内部实现自由，不是合同要求。）
+  - 逻辑消息长度不受核心限制；backend 按平台限制自动拆成多条物理气泡。
   一条逻辑消息只有一个 footer：分段不得拆开 footer，最后一条物理气泡承载 footer。
 - **有限时间返回**：内部重试/超时后返回 `false`，不能永久 pending。串行合同下，
   一次 `send` 挂死会停摆整条输出管道（连 `/esc` 提示都发不出去），这一条是命脉。
@@ -105,8 +100,8 @@ import { COMMANDS } from '@deepseek-harness-imi/dsh-imi/command-catalog'
   `@deepseek-harness-imi/dsh-imi/command-catalog` 静态 import（上方示例即此路径）。
 - 目录表示「核心认识哪些命令」，不表示「当前一定可执行」；running gate、审批/问卷
   模态仍由核心判定。目录外的 `/xxx` 可能是 skill 或普通文本，backend 必须原样交给
-  `input`。唯一例外：`/set-window-here` 由 backend 自有处理（见 §15），不上交
-  `input`；backend 做 `/` 联想或补全时可在核心命令目录之外本地附加这一条。
+  `input`。唯一例外：`/set-window-here` 在目录里（条目来自 `BACKEND_COMMANDS`），
+  但由 backend 自有处理（见 §15），不上交 `input`。
 
 ## 4. backend 负责什么
 
@@ -154,8 +149,8 @@ backend **不**负责：DSH 会话、命令语义/执行、agent、审批/问答
 - `/set-window-here` 是唯一例外：任何聊天的该命令都被 backend 截获处理，
   不调用 `input`。
 
-`allowedUsers` 为空表示不限制；非空时按 username 白名单过滤。过滤在 backend 做，
-核心看不到被拒绝的消息。
+`allowedUsers` 为空表示不限制，除非该 backend 的文档另有说明；非空时按该 backend
+文档定义的用户标识匹配。过滤在 backend 做，核心看不到被拒绝的消息。
 
 ## 6. 引用拼装
 
@@ -189,8 +184,8 @@ backend **不**负责：DSH 会话、命令语义/执行、agent、审批/问答
 - 没有输出点时（未固定瞬态；core 在首条输入前不会有输出，实际不可达）
   `imi_backend_send` 返回 `false`；不缓存到下一次输入，避免发过期消息。
 - 输出点不持久化，进程重启后为空，等第一次窗口固定（首条有效输入自动固定）。
-- 重固定瞬间在途 send 仍送达旧窗口（target 在派发同步段已快照）；已入队未派发
-  的气泡送达新窗口。不召回、不重发。
+- 重固定瞬间在途的 send 仍送达旧窗口（输出点在 `send` 开始时读取）；之后的 send
+  送达新窗口。不召回、不重发。
 - 固定后输出不再串台；这取代了旧「输出点跟随最后输入、可能串台」的取舍。
 
 ## 8. 配置
@@ -306,10 +301,8 @@ export async function imi_backend_send(text) {
 - `input` 回调可被 `void` 调用且不抛；调用顺序即进入核心队列的顺序。
 - 用对应 backend 的真实环境测群/私聊、`@`、引用、审批/问卷回答。
 - 不要假设核心会重放或重试；失败路径必须由 backend 自己覆盖。
-- 窗口固定（`/set-window-here`）：首条输入 bootstrap、命令固定/重固定、其它窗口
-  静默忽略、引用正文识别、带参数非命令、手打 `> ` 行非命令、回执经串行点排在
-  在途 send 之后、回执超时放弃、stop 跳过排队 op（send settle false）、多窗口
-  连发命令（回执按链序、最终 pin 为最后一条命令）。完整规则见 §15。
+- `/set-window-here` 的识别、窗口固定和固定回执的测试要求见
+  [`backends/README.md`](../../backends/README.md)。
 
 ## 14. 非目标
 
@@ -319,42 +312,12 @@ export async function imi_backend_send(text) {
 - 不处理图片、文件、富文本、线程；
 - 不向核心暴露 message id、sender、群/私聊、输出点、平台能力。
 
-## 15. backend 自有命令与自发输出（/set-window-here）
+## 15. backend 自有命令（/set-window-here）
 
-`/set-window-here` 是唯一由 backend 实现的命令（用户可见语义见
-[消息与输入](../requirements/messages-and-output.md) §1）；core 对它完全无感知：
-不进 `input`、不进核心命令目录（§3）、`/help` 不列出。**除它之外 backend
-不得实现任何 DSH 命令语义**——窗口物理位置是纯渠道概念，与 DSH 会话/命令语义
-无关；这条防扩散护栏是本节存在的理由。
+`/set-window-here` 是唯一由 backend 实现的命令：core 不处理它（不上交 `input`），
+只在 `/help` 和命令目录里列出（§3）。它的识别规则、窗口固定、固定回执和对应的
+测试要求都是纯 backend 行为，core 完全不感知，统一写在
+[`backends/README.md`](../../backends/README.md)。
 
-### 截获与固定规则
-
-- **识别**：剔除 `@bot` 后的正文（引用拼装**之前**）trim 后恰好是
-  `/set-window-here`。引用回复的正文恰好是命令也算命令（平台引用块不阻碍
-  识别）；用户手打 `> ` 行是正文的一部分，不被剥离；带参数/多余文字/多行
-  不算命令，按普通输入走后续管道。
-- **任何聊天**（含固定窗口本身）的有效消息中的该命令都会执行：把窗口固定或
-  重固定到该聊天，并发送固定回执；**不调用 `input`**。命令是切换窗口的唯一
-  途径，因此它的放行先于固定窗口过滤（§5）。
-- 截获发生在 allowedUsers 过滤之后：非白名单用户的命令同样被忽略。
-- 未固定时，首条会调用 `input` 的有效消息自动固定窗口（bootstrap，无回执）；
-  固定后其它聊天的普通消息静默忽略（§5）。
-- 命令优先于 core 的一切分流（含审批/问卷模态）：截获发生在 `input` 之前，
-  模态根本看不到这条命令。
-
-### 固定回执（backend 自发输出）
-
-- 固定文本 `[窗口] 已固定在此处。`（各 backend 复制同一字符串，不建共享模块），
-  发到命令所在的聊天（= 新固定窗口）；无 footer、不进 FIFO、不产生任何核心
-  事件；同窗口 no-op 重固定同样回执。
-- 回执与 `imi_backend_send` 走**同一个出站串行点**（§1）：core 驱动的 send 与
-  backend 自发回执互斥，`send` 的串行调用合同不变。顺序推论：重固定时在途
-  send 完成后回执才投递，回执恰为新窗口第一条消息。
-- **有限时间（与 §1 同级的命脉义务）**：回执自身复用 send 的超时口径
-  （deadline timer + abort）；超时/失败放弃并记日志，不重试、不递归、不回滚
-  固定结果。串行链上任一环节挂死都会停摆整条输出管道。
-- **stop**：串行点上排队的 op 统一前置 `stopped` 检查——回执 op 直接跳过；
-  send op（`send()` 已返回 promise 但尚未派发）跳过并以 `false` settle，履行
-  §1「未开始的 send 以 false settle」；在途 send 的 settle 语义不变。
-- 排队等待计入 send item 的 deadline（timer 自 `send()` 调用点起算）；deadline
-  在排队期先 fire 时，派发按 item 已 settled 跳过（settle 幂等）。
+**除它之外 backend 不得实现任何 DSH 命令语义**——窗口物理位置是纯渠道概念，与
+DSH 会话/命令语义无关；这条防扩散护栏是本节存在的理由。

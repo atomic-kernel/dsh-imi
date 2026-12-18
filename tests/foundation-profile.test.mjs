@@ -36,7 +36,7 @@ test('root manifest is a bundle + plugin with declared backend dependencies', ()
   assert.equal(manifest.dependencies['@larksuiteoapi/node-sdk'], undefined)
   assert.equal(manifest.peerDependencies, undefined)
   assert.deepEqual(Object.keys(manifest.devDependencies ?? {}), ['@larksuiteoapi/node-sdk', '@types/node', 'typescript'])
-  assert.equal(manifest.scripts.test, 'npm run build && node --test tests/*.test.mjs tests/acceptance/*.test.mjs backends/*/tests/*.test.mjs tools/*/tests/*.test.mjs')
+  assert.equal(manifest.scripts.test, 'npm run build && node --test tests/*.test.mjs tests/acceptance/*.test.mjs backends/*/tests/*.test.js tools/*/tests/*.test.mjs')
   assert.equal(manifest.scripts['setup-profile'], 'node scripts/setup-profile.mjs')
   for (const entry of ['dist', 'backends/*/src', 'backends/*/login', 'cordis.patch.yml', 'README.md', 'CHANGELOG.md']) {
     assert.equal(manifest.files.includes(entry), true, `files missing ${entry}`)

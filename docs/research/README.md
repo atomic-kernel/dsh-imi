@@ -66,10 +66,10 @@
 
 真实 backend 的第三方协议调研放在各 backend 目录，不混入 DSH/dsh-tui 研究：
 
-- [QQ Bot 协议](../../backends/qq/docs/protocol.md)
-- [微信 iLink 协议](../../backends/wechat/docs/protocol.md)
-- [Telegram Bot API 协议](../../backends/telegram/docs/protocol.md)
-- [飞书企业自建应用协议](../../backends/feishu/docs/protocol.md)
+- [QQ 开放平台机器人接入调研](../../backends/qq/docs/research/qq.md)
+- [微信个人号机器人（iLink 接口）接入调研](../../backends/wechat/docs/research/wechat.md)
+- [Telegram Bot 接入方式调研](../../backends/telegram/docs/research/telegram.md)
+- [飞书企业自建应用机器人接入调研](../../backends/feishu/docs/research/feishu.md)
 
 ## 使用原则
 

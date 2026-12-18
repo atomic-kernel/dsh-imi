@@ -260,7 +260,7 @@
   - 先 `say`；断言无 `[窗口]`；再 `/set-window-here`；断言回执；再 re-pin 仍回执。
 - **P0-2 `/set-window-here` 识别：带参数/多余文字不算命令，按普通输入进模型**
   - 用 `h.input('/set-window-here extra')`；断言无回执、模型收到该文本。
-- **P1-3 回执顺序：在途 send 完成后再回执；回执失败不回滚且无 core 失败气泡**
+- **P1-3 回执失败不回滚固定结果，也不产生核心的 [发送失败] 气泡**
   - `setSendHandler` 挂起/失败；按 manual README 行为断言；若实现与需求冲突，报告。
 - **P0-4 `/new`：回执、`/status` 的 `session: none` + next、下一条输入创建新会话**
 - **P1-5 `/new <path>`：相对/`~`/不存在目录创建；`/status` cwd 更新**

@@ -18,7 +18,7 @@
 // and close() disposes the shared model controller so nothing leaks between
 // cycles.
 
-import { bindSink, getInput, isStarted } from '../../backends/manual/src/index.mjs'
+import { bindSink, getInput, isStarted } from '../../backends/manual/src/index.js'
 import { modelController } from './model/controller.mjs'
 import { createL4Profile } from './profile.mjs'
 import { bootProfile } from './boot.mjs'

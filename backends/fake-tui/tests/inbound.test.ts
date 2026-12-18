@@ -1,0 +1,49 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {
+  isAllowed,
+  isConversation,
+  isDirectMessage,
+  isGroupMessage,
+  quoteBlock,
+  stripMention,
+} from '../src/inbound.js'
+import { directEvent, groupMessage } from './helpers.js'
+
+test('stripMention removes every real @bot token and nothing else', () => {
+  assert.equal(stripMention('@dshbot /help', 'dshbot'), ' /help')
+  assert.equal(stripMention('@dshbot 你好 @alice，再看下 @dshbot', 'dshbot'), ' 你好 @alice，再看下 ')
+  // Token boundaries follow the server's mention rule.
+  assert.equal(stripMention('@dshbot2 foo@dshbot @dshbot ok', 'dshbot'), '@dshbot2 foo@dshbot  ok')
+  assert.equal(stripMention('plain text', 'dshbot'), 'plain text')
+})
+
+test('quoteBlock prefixes every line and is empty without a quote', () => {
+  assert.equal(quoteBlock('one'), '> one\n')
+  assert.equal(quoteBlock('line 1\nline 2\n'), '> line 1\n> line 2\n> \n')
+  assert.equal(quoteBlock('a\r\nb'), '> a\n> b\n')
+  assert.equal(quoteBlock(''), '')
+  assert.equal(quoteBlock(null), '')
+  assert.equal(quoteBlock(undefined), '')
+})
+
+test('isAllowed: an empty list allows everyone', () => {
+  assert.equal(isAllowed([], 'anyone'), true)
+  assert.equal(isAllowed(['alice'], 'alice'), true)
+  assert.equal(isAllowed(['alice'], 'bob'), false)
+  assert.equal(isAllowed(['alice'], undefined), false)
+})
+
+test('validators tell group messages, direct messages and conversations apart', () => {
+  assert.equal(isGroupMessage(groupMessage()), true)
+  assert.equal(isGroupMessage(groupMessage({ mentions: 'bot-1' as unknown as string[] })), false)
+  assert.equal(isGroupMessage(groupMessage({ mentions: [7] as unknown as string[] })), false)
+  assert.equal(isGroupMessage(directEvent().message), false) // a DM has no groupId / mentions
+  assert.equal(isDirectMessage(directEvent().message), true)
+  assert.equal(isDirectMessage(groupMessage()), false) // a group message has no conversationId
+  assert.equal(isDirectMessage({ ...directEvent().message, text: 5 }), false)
+  assert.equal(isConversation(directEvent().conversation), true)
+  assert.equal(isConversation({ peer: {} }), false)
+  assert.equal(isGroupMessage(null), false)
+  assert.equal(isDirectMessage('x'), false)
+})

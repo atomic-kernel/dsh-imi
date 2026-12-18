@@ -24,7 +24,7 @@ test('loadBackend uses the static map and injected importer', async () => {
   })
   assert.equal(module, backend)
   assert.equal(imported.length, 1)
-  assert.match(imported[0], /backends\/fake-tui\/src\/index\.mjs$/)
+  assert.match(imported[0], /backends\/fake-tui\/src\/index\.js$/)
 })
 
 test('unknown short names fail without importing anything', async () => {

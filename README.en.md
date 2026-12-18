@@ -15,7 +15,7 @@ It is positioned exactly like [dsh-web](https://github.com/deepseek-ai/deepseek-
 
 > In one sentence: **the way you work in [dsh-web](https://github.com/deepseek-ai/deepseek-harness) / [dsh-tui](https://github.com/ccch1mneyyy/dsh-TUI) / [dsh-desktop](https://github.com/deepseek-ai/deepseek-harness) / [dsh-go](https://github.com/ccch1mneyyy/dsh-go) is the way you work in WeChat / Feishu / QQ / etc.**
 
-[Features and Comparison](#features-and-comparison) · [Quick Start](#quick-start) · [Usage](#usage) · [Configuration](#configuration)
+[Features and Comparison](#features-and-comparison) · [Quick Start](#quick-start) · [Backends Compared](#choosing-a-backend-side-by-side) · [Usage](#usage) · [Configuration](#configuration)
 
 ## Features and Comparison
 
@@ -56,7 +56,7 @@ The dsh-imi row carries only one ✗ cell: **provider & model management is deli
 
 ### Prerequisites
 
-- Node.js >= 22
+- Node.js >= 22 (the Discord and Slack backends use Node's built-in global WebSocket and need 22.4 or later)
 - DeepSeek Harness installed with `dsh` on your `PATH` (verified against 0.2.2-rc.5 and 0.3.0-rc.3; preset declarations are read from the host install at runtime, so upgrading DSH requires no rebuild; `/pending` relies on `ctx.agents.turnBoundaryOf`, provided since DSH 0.2.1-rc.2, and is always refused when it is missing)
 - An IM backend: credentials for QQ / WeChat / Telegram / Feishu / WeCom / DingTalk / Discord / Slack / WhatsApp, or the local fake-tui
 
@@ -75,12 +75,14 @@ From source:
 ```sh
 git clone https://github.com/atomic-kernel/dsh-imi.git
 cd dsh-imi
-# Source install: the QQ/WeChat/Feishu/WeCom/DingTalk backends have runtime
-# dependencies; install them at the repo root first.
-# Add --include=dev when NODE_ENV=production is set, or TypeScript won't install.
+# Source install: the QQ/WeChat/WeCom/DingTalk backends have runtime dependencies
+# and the Feishu SDK is a dev dependency; install them at the repo root first.
+# Add --include=dev when NODE_ENV=production is set, or TypeScript and the Feishu SDK won't install.
 npm install
 
-# Build dist from source (required: the plugin entry and command catalog live in dist)
+# Build dist from source (required: the plugin entry and command catalog live in dist).
+# The same build also compiles each backend's TypeScript in place to src/*.js;
+# backends cannot be loaded until it has run.
 npm run build
 
 # Create the profile and write the full config (fake-tui by default)
@@ -92,17 +94,19 @@ node scripts/setup-profile.mjs imi --dry-run
 
 `setup-profile` calls `dsh plugin --profile imi add <repo path>` and writes the full config to `~/.dsh/profiles/imi/cordis.patch.yml`; when `DSH_HOME` is set it uses `$DSH_HOME/profiles/imi/`.
 
-The WhatsApp and Feishu backend SDKs are not shipped as npm package dependencies; installation steps and risks live in their docs: [WhatsApp](backends/whatsapp/docs/README.md), [Feishu](backends/feishu/docs/README.md).
+The WhatsApp and Feishu backend SDKs are not shipped as npm package dependencies; installation steps and risks live in their docs: [WhatsApp](backends/whatsapp/README.md), [Feishu](backends/feishu/README.md).
 
 ### Pick a backend and start
 
-Edit the profile's `cordis.patch.yml`, set `backend` to `qq` / `wechat` / `telegram` / `feishu` / `wecom` / `dingtalk` / `discord` / `slack` / `whatsapp` / `fake-tui`, and replace the backend-specific keys and credentials following that backend's docs, then:
+The plugin ships a minimal working config (`backend: fake-tui`) in the `cordis.patch.yml` inside the plugin package, so it starts without any configuration. To switch to another backend, add an entry with `id: dsh-imi` to the profile's own config file `~/.dsh/profiles/imi/cordis.patch.yml` (under `$DSH_HOME/profiles/imi/` when `DSH_HOME` is set). That entry **replaces** the plugin's built-in entry as a whole — the two are not merged — so it has to be complete: copy the config below, set `backend` to `qq` / `wechat` / `telegram` / `feishu` / `wecom` / `dingtalk` / `discord` / `slack` / `whatsapp` / `fake-tui`, and adjust the backend-specific keys following that backend's docs. **Credentials do not go into the YAML; they are passed in through environment variables at launch:**
 
 ```sh
-dsh --profile imi
+DSH_IMI_DINGTALK_ID=… DSH_IMI_DINGTALK_SECRET=… dsh --profile imi
 ```
 
-The default generated fake-tui config:
+That is the DingTalk example. The environment variables each backend reads are listed in its own README.
+
+The complete entry (this is what `setup-profile` writes for source installs; `provider`, `model`, `reasoningEffort`, and `permissionPreset` are optional default routes and can be dropped):
 
 ```yaml
 - id: dsh-imi
@@ -127,7 +131,22 @@ The default generated fake-tui config:
     outputIntervalSec: 0
 ```
 
-fake-tui is the default backend for local debugging: start the [fake chat server](backends/fake-tui/docs/README.md) first and set the `usernameEnv` / `passwordEnv` environment variables; login and credentials for the other backends are covered in their own docs.
+fake-tui is the default backend for local debugging: start the [fake chat server](backends/fake-tui/README.md) first, then pass the chat-server account through the two environment variables `DSH_IMI_USERNAME` and `DSH_IMI_PASSWORD`. Login steps and configuration for the other backends are covered in their own READMEs.
+
+### Multiple accounts, multiple windows
+
+One dsh process uses exactly one set of credentials, which corresponds to one bot account and one window. When you need several accounts of the same backend (that is, several sessions or windows), you do not need to change the profile: start several dsh processes with different environment-variable values. These processes can share the same profile. For example:
+
+```sh
+DSH_IMI_TELEGRAM_BOT_TOKEN=<token of the first account> dsh --profile imi
+DSH_IMI_TELEGRAM_BOT_TOKEN=<token of the second account> dsh --profile imi
+```
+
+Different backends need one profile each, because the `backend` key lives in the profile. A single set of credentials may be used by only one process at a time.
+
+For backends that log in by scanning a QR code (WeChat, WhatsApp), run the login script first. It prints the credentials together with a ready-to-use `export` command to the terminal and writes no files; put them into the environment variables of the launch command. The steps are in each backend's README.
+
+No backend writes data to disk while running. dsh-imi's own preference files (default model, permissions, display settings, recently used sessions, etc.) live under `~/.dsh-imi/` and are shared by all processes: changing a setting with `/model`, `/show-tools`, or a similar command affects every process.
 
 ### First run
 
@@ -135,7 +154,7 @@ After `dsh --profile imi` starts, just send the first message in the target chat
 
 - DM the bot directly; in group chats, `@bot`.
 - `/status` confirms the session, model, and permission.
-- **Fill in the `allowedUsers` allowlist before production**: when empty, any group member can seize the window — see [Limitations](#limitations).
+- **Fill in the `allowedUsers` allowlist before production**: empty means no restriction unless the backend's docs say otherwise (e.g. [WeChat](backends/wechat/README.md)), in which case any group member can seize the window — see [Limitations](#limitations).
 
 ### Message filtering and aggregation
 
@@ -171,17 +190,43 @@ Presets, commands, and preference semantics mirror dsh-tui: copy the preset-patc
 | backend | connection | use case | status |
 |---|---|---|---|
 | `fake-tui` | local fake chat server | development, acceptance | built-in |
-| `qq` | QQ Open Platform bot | groups / DMs, text | implemented; live-account testing in progress |
-| `wechat` | WeChat personal-account iLink | DMs, text | implemented; live-account testing in progress |
-| `telegram` | Telegram Bot API long polling | DMs / groups, text + quotes + forum topics | implemented; live-account testing in progress |
-| `feishu` | Feishu self-built app, long connection | DMs / groups, text + quotes + topics | implemented; SDK installed manually; live testing in progress |
-| `wecom` | WeCom smart-bot WebSocket | DMs / groups @, text + quotes | implemented; live testing in progress |
-| `dingtalk` | DingTalk Stream Mode long connection | DMs / groups @, text + quotes | implemented; live testing in progress |
-| `discord` | Discord Gateway v10 + REST v10 | DMs / server channels @, text + quotes | implemented; live testing in progress |
-| `slack` | Slack Socket Mode + Web API | DMs / channels @, text + thread output targets | implemented; live testing in progress |
-| `whatsapp` | WhatsApp Web (Baileys QR) | self-chat / DMs / groups @, text + quotes | implemented; Baileys installed manually; live testing in progress |
+| `qq` | QQ Open Platform bot | groups @ / DMs, text + quotes | implemented; no real-account testing yet |
+| `wechat` | WeChat personal-account iLink | DMs, text | implemented; no real-account testing yet |
+| `telegram` | Telegram Bot API long polling | DMs / groups, text + quotes + forum topics | implemented; no real-account testing yet |
+| `feishu` | Feishu self-built app, long connection | DMs / groups, text + quotes + topics | implemented; SDK installed manually; no real-account testing yet |
+| `wecom` | WeCom smart-bot WebSocket | DMs / groups @, text + quotes | implemented; no real-account testing yet |
+| `dingtalk` | DingTalk Stream Mode long connection | DMs / groups @, text + quotes | implemented; no real-account testing yet |
+| `discord` | Discord Gateway v10 + REST v10 | DMs / server channels @, text + quotes | implemented; no real-account testing yet |
+| `slack` | Slack Socket Mode + Web API | DMs / channels @, text + thread output targets | implemented; no real-account testing yet |
+| `whatsapp` | WhatsApp Web (Baileys QR login) | self-chat / DMs / groups @, text + quotes | implemented; Baileys installed manually; no real-account testing yet |
+
+`qq`, `wechat`, `telegram`, `feishu`, `wecom`, `dingtalk`, `discord`, and `slack` have been rewritten in TypeScript and are covered by automated tests, but none of them has been tried with a real account yet; see each backend's README for connection and scenario details.
 
 All backends are text-only in their first release; configuration, login, and rate limits are documented per backend (see [Docs](#docs)).
+
+### Choosing a backend: side-by-side
+
+The table below summarizes the 9 IM backends (`fake-tui` and `manual` are test-only and not listed). Figures come from each platform's official documentation; values marked "measured" come from community testing. Details and sources are in each backend's README and research notes.
+
+| backend | Reply budget | Markdown rendering | Setup effort | Bot accounts you can create |
+|---|---|---|---|---|
+| `telegram` | ~1 msg/s per chat, 20/min in groups; on 429 wait `retry_after` then resend. A group reply is capped at 15 chunks | ✗ Not rendered; keep `markdown: false` | **Easy**: create a bot with BotFather, 1 token | No published limit |
+| `discord` | Rate-limited per channel, figures not published; on 429 wait `retry_after` then resend | Always rendered, cannot be turned off; `markdown: true` recommended | **Easy**: create an app in the Developer Portal, 1 token | Up to 75 apps per developer team |
+| `qq` | Passive replies: 4 in DMs, 5 in groups (50 when the developer owns or administers the group), within 60 min of the user's message; proactive messages have separate per-minute and daily caps | Enabled by the `markdown` key (subset); falls back to plain text if the platform rejects it | **Moderate**: create a bot, 2 credentials; groups need the owner to enable permissions | 5 for individually verified developers; 10 for enterprise-verified developers, 50 shared per enterprise |
+| `wecom` | 30/min and 1000/h per conversation (replies and proactive pushes combined); this backend throttles itself to 25 / 900 | Always rendered, cannot be turned off; text is sent as-is | **Easy**: create a smart bot in the WeCom client, 2 credentials; enterprises with 1000+ members need approval | No published limit |
+| `feishu` | 5/s per user or per group, no way to raise; this backend throttles itself to 4/s | Enabled by the `markdown` key (CommonMark + GFM) | **Involved**: 12 steps (create app, enable long connection, request permissions, publish a version), 2 credentials; SDK installed manually | No published limit |
+| `dingtalk` | Rate figures not published, only throttle error codes; the reply webhook expires after ~90 min | Enabled by the `markdown` key (subset with non-standard syntax) | **Moderate**: create an internal app and publish a version (developer access required), 2 credentials | No published limit; at most 10 bots per group |
+| `slack` | ~1 msg/s per channel, no way to raise; this backend sends at 1 s intervals | Plain text by default; with the `markdown` key Slack's own mrkdwn syntax is rendered | **Moderate**: create an app, enable Socket Mode, configure scopes and events, install to the workspace, 2 tokens | Free workspaces: up to 10 apps installed; paid plans remove this limit |
+| `wechat` | At most 10 replies per user message (measured, no official figure); send another message to resume | ✗ Plain text only; keep `markdown: false` | **Involved**: run the login script and scan a QR code; pass credentials via an environment variable | One WeChat account can be bound to 1 instance at a time (no official documentation) |
+| `whatsapp` | Not published; this backend imposes no limit | The client may render `*bold*` and the like, not controllable; keep `markdown: false` | **Involved**: install Baileys manually, run the login script and scan a QR code; pass credentials via an environment variable | Up to 4 linked devices per account; each set of credentials for exactly 1 process |
+
+How **setup effort** is graded:
+
+- **Easy**: create a bot in the platform's UI, obtain 1 credential, put it in an environment variable, and start.
+- **Moderate**: 2 credentials are needed, or the app still requires mandatory configuration after creation (requesting permissions, publishing a version, installing to the workspace).
+- **Involved**: a dependency must be installed manually, or a login script with a QR code must be run, or there are many steps.
+
+The unit of "bot accounts you can create" differs per platform (per developer, per enterprise, per workspace); the column states each platform's limit on creating or installing them, while one dsh process uses exactly one of those accounts. A platform with no published limit does not mean unlimited.
 
 ## Usage
 
@@ -245,7 +290,7 @@ bot [bash] (npm test)
 
 - `/esc` replaces `/stop` and `/cancel`; one `/esc` = one press of the Esc key, handled in layers: approval > questionnaire > interrupt turn > cancel idle manual compaction > no-op.
 - `/pending` is the Tab equivalent: only available while a turn is open; a queued message is an ordinary user message (opens a count slot, reports `[排队消息] 已拉起新回合` when picked up) but does not trigger the temporary zero interval.
-- `/set-window-here` is the only backend-handled command (invisible to core, absent from `/help`): it pins the window to the current chat. The first valid message after startup also auto-pins the window; afterwards, input from other chats is silently ignored.
+- `/set-window-here` is the only backend-handled command (core only lists it in `/help` and does not process it): it pins the window to the current chat. The first valid message after startup also auto-pins the window; afterwards, input from other chats is silently ignored.
 - `/reply` is not a command; it is the custom-answer syntax used while a questionnaire is waiting.
 - Unregistered `/xxx` is not an error: while running it steers; when idle it enters the model as a follow-up.
 - Running gates, arguments, replies, and failure texts: see [Commands & Config](docs/requirements/commands-and-config.md) (Chinese).
@@ -257,7 +302,7 @@ Common keys:
 | key | default | description |
 |---|---|---|
 | `backend` | required | backend short name: `fake-tui` / `qq` / `wechat` / `telegram` / `feishu` / `wecom` / `dingtalk` / `discord` / `slack` / `whatsapp` |
-| `allowedUsers` | `[]` | user allowlist allowed to operate the bot; empty = no restriction (**must be set in production**, see [Limitations](#limitations)) |
+| `allowedUsers` | `[]` | user allowlist allowed to operate the bot; empty means no restriction unless the backend's docs say otherwise (e.g. [WeChat](backends/wechat/README.md)); **must be set in production**, see [Limitations](#limitations) |
 | `provider` / `model` | DSH default | default route when no preference exists |
 | `reasoningEffort` | `max` | default reasoning effort when no preference exists |
 | `permissionPreset` | DSH default | default permission when no preference exists |
@@ -290,7 +335,7 @@ dsh-imi is in **early preview**: core behavior, configuration, and docs may all 
 - npm: [`@deepseek-harness-imi/dsh-imi`](https://www.npmjs.com/package/@deepseek-harness-imi/dsh-imi) is published with every backend included; changes in [CHANGELOG.md](CHANGELOG.md).
 - Core modules (window/session, input, interactions, output flow control, agent presets) are complete.
 - Test layers: core unit tests, requirement acceptance (L1/L2), backend unit tests, fake-gateway; the L3 real chain has passed (opt-in by default, never blocks normal tests).
-- QQ / WeChat / Telegram / Feishu / WeCom / DingTalk / Discord / Slack / WhatsApp backends are implemented; live-account bring-up (QR login / tokens / app permissions / long connections, passive replies, platform quotas, `context_token`) is still in progress. The WhatsApp Baileys and Feishu SDK dependencies are installed manually per their docs.
+- The nine QQ / WeChat / Telegram / Feishu / WeCom / DingTalk / Discord / Slack / WhatsApp backends are implemented; all of them have been rewritten in TypeScript and pass automated tests, but none of them has been tried with a real account yet (QR login / tokens / app permissions / long connections, passive replies, platform quotas, etc.). The WhatsApp Baileys and Feishu SDK dependencies are installed manually per their docs.
 - Set the `allowedUsers` allowlist and validate in a small scope before production use.
 
 ## Limitations
@@ -300,13 +345,13 @@ dsh-imi is in **early preview**: core behavior, configuration, and docs may all 
 - Approvals / questionnaires are modal: while waiting, ordinary messages, commands, and steering are paused; only valid answers and `/esc` are accepted (exception: `/set-window-here` is backend-handled and can move the window during a modal).
 - `/new` and `/resume` dispose the old session on switch — no background sessions; `/resume` does not replay history.
 - No images, attachments, voice, rich text, or interactive cards yet — text only.
-- The window is pinned to one chat: the first valid message after startup pins it; only `/set-window-here` can move it afterwards (usable from any chat, subject to `allowedUsers`); input from other chats is silently ignored. Output never leaks to other chats; messages already in flight during a switch still land in the old window. **When `allowedUsers` is empty, any group member can seize the window — fill the allowlist in production.**
+- The window is pinned to one chat: the first valid message after startup pins it; only `/set-window-here` can move it afterwards (usable from any chat, subject to `allowedUsers`); input from other chats is silently ignored. Output never leaks to other chats; messages already in flight during a switch still land in the old window. **When `allowedUsers` is empty it means no restriction unless the backend's docs say otherwise (e.g. [WeChat](backends/wechat/README.md)); then any group member can seize the window — fill the allowlist in production.**
 - A session that has started its first turn cannot switch presets in place; only the default for the next new session can be saved.
 - The L3 real chain does not run by default; it must be enabled explicitly.
 - Telegram forum topics and Feishu topics act only as output routing — no separate sessions or thread panels.
-- Platform quotas / rate limits: QQ passive replies ~4 per 60 min (C2C) and 5 per 5 min (groups); WeChat ~10 `sendmessage` per `context_token`; Telegram groups ~20/min; Feishu roughly 5/s/chat; Discord per 429/`Retry-After`; Slack ~1/s/channel; DingTalk `sessionWebhook` has a validity window; WeCom proactive messages expire. For tool-heavy turns, reduce bubbles with `/show-tools` or aggregate with `/output-interval`.
-- New backends ship text-only in their first release: no Markdown rich rendering, no approval/questionnaire button cards — those stay with core's text modals.
-- WhatsApp uses Baileys (an unofficial WhatsApp Web protocol) with account-risk/ToS implications; by default it only answers your own self-chat, and `open` mode exposes the agent and approvals to anyone who can DM that account. Baileys is installed manually and pulls GPL/native transitive dependencies.
+- Platform quotas / rate limits (exact figures in each backend's README): QQ passive replies ~4 per 60 min (C2C) and 5 per 60 min (groups); WeChat ~10 `sendmessage` per `context_token`; Telegram groups ~20/min; Feishu roughly 5/s/chat; Discord per 429/`Retry-After`; Slack ~1/s/channel; DingTalk `sessionWebhook` has a validity window; WeCom proactive messages expire. For tool-heavy turns, reduce bubbles with `/show-tools` or aggregate with `/output-interval`.
+- Backends send and receive text only and provide no approval/questionnaire button cards — those stay with core's text modals. Markdown rendering varies by platform: QQ / Feishu / DingTalk / Slack enable it with the core `markdown` key, WeCom / Discord always render it on the platform side, and on WeChat / Telegram / WhatsApp the key has no rendering effect; see each backend's README.
+- WhatsApp uses Baileys (an unofficial WhatsApp Web protocol) with account-risk/ToS implications. When `allowedUsers` is empty only the account owner is answered; add someone to the list to let them use the bot. Baileys is installed manually at the pinned version 7.2.3 (it and the crypto library it depends on are MIT-licensed; older versions depend on a GPL-licensed one and should not be used).
 
 ## Docs
 
@@ -317,18 +362,18 @@ All detailed documentation is currently written in Chinese.
 - [Requirements](docs/requirements/README.md): windows / sessions, input / steering / `/esc`, approvals / questionnaires, output flow, status, footer, tool rendering, commands, presets.
 - [Design](docs/design/README.md): design principles / boundaries, the backend contract, FIFO / flow control / the send chain.
 - [Research](docs/research/README.md): DSH / dsh-tui event sequences, async, compaction, input, output channels, thinking, tools, metrics.
-- [fake-tui backend](backends/fake-tui/docs/README.md): the local fake chat server / TUI, config and verification.
-- [QQ backend](backends/qq/docs/README.md): QQ Open Platform bot setup, login, quotas.
-- [WeChat backend](backends/wechat/docs/README.md): personal-account iLink QR login, DMs and limits.
+- [Backends conventions](backends/README.md): conventions shared by all backends, the directory layout, build and tests, and the `/set-window-here` rules.
+- [fake-tui backend](backends/fake-tui/README.md): the local fake chat server / TUI, config and verification.
+- [QQ backend](backends/qq/README.md): QQ Open Platform bot setup, login, quotas.
+- [WeChat backend](backends/wechat/README.md): personal-account iLink QR login, DMs and limits.
 - [AGENTS.md](AGENTS.md): repo collaboration and coding principles.
-- [fake-tui protocol](backends/fake-tui/docs/protocol.md), [QQ protocol](backends/qq/docs/protocol.md), [WeChat protocol](backends/wechat/docs/protocol.md).
-- [Telegram backend](backends/telegram/docs/README.md) (protocol: [protocol.md](backends/telegram/docs/protocol.md), login check: [login/README.md](backends/telegram/login/README.md)).
-- [Feishu backend](backends/feishu/docs/README.md) (protocol: [protocol.md](backends/feishu/docs/protocol.md), credential check: [login/README.md](backends/feishu/login/README.md)).
-- [WeCom backend](backends/wecom/docs/README.md) (protocol: [protocol.md](backends/wecom/docs/protocol.md)).
-- [DingTalk backend](backends/dingtalk/docs/README.md) (protocol: [protocol.md](backends/dingtalk/docs/protocol.md)).
-- [Discord backend](backends/discord/docs/README.md) (protocol: [protocol.md](backends/discord/docs/protocol.md)).
-- [Slack backend](backends/slack/docs/README.md) (protocol: [protocol.md](backends/slack/docs/protocol.md)).
-- [WhatsApp backend](backends/whatsapp/docs/README.md) (protocol: [protocol.md](backends/whatsapp/docs/protocol.md)).
+- [Telegram backend](backends/telegram/README.md): BotFather token, long polling, group @ / quotes / topics.
+- [Feishu backend](backends/feishu/README.md): self-built app, long connection, permissions, quotes / topics; SDK installation and the credential-check script are documented there.
+- [WeCom backend](backends/wecom/README.md): smart-bot WebSocket, botId/Secret, group @ and quotes.
+- [DingTalk backend](backends/dingtalk/README.md): enterprise internal app Stream Mode, Client ID/Secret, sessionWebhook; the credential-check script is documented there.
+- [Discord backend](backends/discord/README.md): Gateway v10 + REST v10, MESSAGE_CONTENT, group @ and quotes.
+- [Slack backend](backends/slack/README.md): Socket Mode, Bot/App tokens, DM / app_mention / thread; the credential-check script is documented there.
+- [WhatsApp backend](backends/whatsapp/README.md): Baileys QR login, allowlist, quotes; dependencies installed manually.
 
 ## Contributing
 

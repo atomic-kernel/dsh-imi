@@ -8,13 +8,14 @@
 1. 先看 [需求](requirements/README.md)：用户能看到的行为、命令、输出、失败提示；各专用工具的渲染规则在 [requirements/tools/](requirements/tools/) 下一工具一文件。
 2. 再看 [设计](design/README.md)：只保留设计原则/边界、core↔backend API、事件队列与处理循环。
 3. 需要理解 DSH/dsh-tui 为什么这么设计，再看 [研究](research/README.md)。
-4. fake-tui 的本地服务和协议见 [backends/fake-tui/docs](../backends/fake-tui/docs/README.md)。
-5. 真实 IM backend 见 [QQ](../backends/qq/docs/README.md) / [WeChat](../backends/wechat/docs/README.md) /
-   [Telegram](../backends/telegram/docs/README.md) / [Feishu](../backends/feishu/docs/README.md) /
-   [企业微信](../backends/wecom/docs/README.md) / [钉钉](../backends/dingtalk/docs/README.md) /
-   [Discord](../backends/discord/docs/README.md) / [Slack](../backends/slack/docs/README.md) /
-   [WhatsApp](../backends/whatsapp/docs/README.md)；
-   协议调研在各自 `docs/protocol.md`，登录/凭据检查在各自 `login/README.md`（如有）。
+4. fake-tui 的本地服务见 [backends/fake-tui/README.md](../backends/fake-tui/README.md)。
+5. 全部 backend 的公共约定（目录布局、构建与测试、`/set-window-here` 的规则）见 [backends/README.md](../backends/README.md)。
+6. 真实 IM backend 见 [QQ](../backends/qq/README.md) / [WeChat](../backends/wechat/README.md) /
+   [Telegram](../backends/telegram/README.md) / [Feishu](../backends/feishu/README.md) /
+   [企业微信](../backends/wecom/README.md) / [钉钉](../backends/dingtalk/README.md) /
+   [Discord](../backends/discord/README.md) / [Slack](../backends/slack/README.md) /
+   [WhatsApp](../backends/whatsapp/README.md)；
+   登录步骤与凭据检查脚本的用法写在各自的 README 里，平台调研与设计在各自的 `docs/research/`、`docs/design/`。
 
 ## 目录
 

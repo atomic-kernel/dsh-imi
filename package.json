@@ -51,14 +51,16 @@
     "dist",
     "backends/*/src",
     "backends/*/login",
+    "backends/*/README.md",
+    "backends/README.md",
     "cordis.patch.yml",
     "README.md",
     "CHANGELOG.md",
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test tests/*.test.mjs tests/acceptance/*.test.mjs backends/*/tests/*.test.mjs tools/*/tests/*.test.mjs",
+    "build": "tsc -p tsconfig.json && tsc -p backends/tsconfig.json",
+    "test": "npm run build && node --test tests/*.test.mjs tests/acceptance/*.test.mjs backends/*/tests/*.test.js tools/*/tests/*.test.mjs",
     "test:l4": "npm run build && node --test tests/l4/*.test.mjs tests/l4/lib/*.test.mjs tests/l4/model/*.test.mjs",
     "prepublishOnly": "npm test",
     "setup-profile": "node scripts/setup-profile.mjs"

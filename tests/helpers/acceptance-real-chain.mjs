@@ -36,8 +36,8 @@ export function realChainSkipReason() {
     return 'L3 real-chain smoke is opt-in: set DSH_IMI_REAL_CHAIN_READY=1 to allow a real dsh process'
   }
   const requirements = [
-    ['fake-tui backend', 'backends/fake-tui/src/index.mjs'],
-    ['fake-tui chat server', 'backends/fake-tui/app/chat-server/src/main.mjs'],
+    ['fake-tui backend', 'backends/fake-tui/src/index.js'],
+    ['fake-tui chat server', 'backends/fake-tui/app/chat-server/src/main.js'],
     ['profile setup', 'scripts/setup-profile.mjs'],
     ['dsh binary', '/usr/local/bin/dsh'],
   ]
@@ -251,7 +251,7 @@ export async function runRealChainSmoke() {
     { connectChat, waitForBotMessage, waitFor },
   ] = await Promise.all([
     import('../../tools/fake-gateway/src/index.mjs'),
-    import('../../backends/fake-tui/app/chat-server/src/server.mjs'),
+    import('../../backends/fake-tui/app/chat-server/src/server.js'),
     import('./acceptance-chat-client.mjs'),
   ])
   const startedAt = Date.now()

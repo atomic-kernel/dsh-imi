@@ -36,7 +36,7 @@
 
 - `/stop`、`/cancel`、`/whoami` 已删除；`/tree-list` 已改名为 `/trees`，不保留旧名，输入旧名按普通文本处理。
 - `/rewind`、`/fork`、`/tree`、`/trees` 管理会话家族（rewind/fork 产生的分支）；家族与分支语义见 [窗口与会话](window-and-sessions.md) §5.5。`/trees` 只读查看；`/tree` 只做回退；分支切换走 `/resume`。
-- `/set-window-here` 是唯一由 backend 处理的命令（不是核心命令）：`/help` 不列出；在哪个聊天发送就把窗口固定到哪里并回 `[窗口] 已固定在此处。`；详见 [消息与输入](messages-and-output.md) §1 与本文 §3。
+- `/set-window-here` 是唯一由 backend 处理的命令（不是核心命令）：`/help` 列出它，但核心不执行；在哪个聊天发送就把窗口固定到哪里并回 `[窗口] 已固定在此处。`；详见 [消息与输入](messages-and-output.md) §1 与本文 §3。
 - 一次用户气泡最多处理一条核心命令；核心命令本身不作为 agent user message（唯一例外：`/pending [add] <消息内容>` 产生一条普通用户消息，见 `/pending`）。
 - 命令名语法：`/` + 小写字母开头、可含小写字母/数字/`_`/`-`，后面必须是空白或结束。空白指任意空白字符，不限于普通空格：部分客户端在联想补全命令后会插入 `U+2005` 之类的空白，`/trees` 后跟它仍识别为 `/trees`。紧跟命令名的空白不计入参数；需要拆分多个参数的命令，参数之间也按任意空白字符分隔。问卷等待时的 `/reply` 同样适用。
 - 斜杠输入只查核心命令；命中即执行，未命中时按普通文本处理：running 时是插话，空闲时是 followup。
@@ -127,7 +127,7 @@
 ```
 
 - 帮助内容按实时命令发送，不带 footer；不做额外装饰。
-- `/set-window-here` 是 backend 命令，不在 `/help` 输出中。
+- `/set-window-here` 是 backend 命令：`/help` 列出它，但核心不执行。
 
 ### `/skills`
 
@@ -496,7 +496,7 @@ ctx: 13k/64k (20%)
 
 ### `/set-window-here`
 
-- 唯一由 backend 处理的命令，core 不感知：`/help` 不列出，`/` 补全由 backend 自行附加。
+- 唯一由 backend 处理的命令，核心不执行：`/help` 列出它，`/` 补全用的命令目录里也有它。
 - 任何状态可用（agent 运行中、空闲、等待审批/问卷时都有效），优先级高于审批/问卷模态。
 - 在哪个聊天发送，窗口就固定到哪里；固定后回实时气泡 `[窗口] 已固定在此处。`（不带 footer）。
 - 识别规则：剔除 `@bot` 后整条消息去首尾空白后恰好是 `/set-window-here`；引用回复以正文识别；带参数/多余文字不算命令，按普通输入处理。
@@ -514,7 +514,7 @@ dsh plugin --profile <profile-name> add <dsh-imi源码目录>
 - 之后只在各自 `cordis.patch.yml` 里写 `backend: <短名>` 和后端配置。
 - `backend` 是短名，不是包名；决定实例化哪个 backend。内置短名：
   `fake-tui`、`qq`、`wechat`、`telegram`、`feishu`、`wecom`、`dingtalk`、`discord`、`slack`、`whatsapp`；具体配置见各自
-  `backends/<短名>/docs/README.md`。
+  `backends/<短名>/README.md`。
 - backend 专用配置和通用配置在同一个 `config` 下扁平排列。
 - 同一 profile 可以用环境变量跑多个 bot 进程；不同 backend 用不同 profile。
 
@@ -551,7 +551,7 @@ dsh plugin --profile <profile-name> add <dsh-imi源码目录>
 | `server` | 必填（fake-tui） | fake-tui 聊天服务地址 |
 | `usernameEnv` | `DSH_IMI_USERNAME` | bot 用户名环境变量名 |
 | `passwordEnv` | `DSH_IMI_PASSWORD` | bot 密码环境变量名 |
-| `allowedUsers` | `[]` | 空 = 不限制；否则按用户名白名单 |
+| `allowedUsers` | `[]` | 空 = 不限制，除非该 backend 的文档另有说明；否则按该 backend 文档定义的用户标识匹配 |
 | `outboundQuote` | `none` | `none` / `last-input` |
 | `preset` | `standard`（名册默认） | 新会话的 preset 默认值；共享偏好 `agent-preset.json` 优先 |
 | `provider` / `model` | DSH 默认 | 偏好缺失时的默认路由 |

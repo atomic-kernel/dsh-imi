@@ -13,7 +13,8 @@ export interface CatalogEntry {
   description: string
 }
 
-const COMMANDS: readonly CatalogEntry[] = Object.freeze([
+/** 核心自己执行的命令（与 commands.ts 的 handlers 一一对应）。 */
+const CORE_COMMANDS: readonly CatalogEntry[] = Object.freeze([
   { name: 'help', description: '显示帮助' },
   { name: 'new', usage: '[路径]', description: '准备新会话' },
   { name: 'resume', usage: '<序号|id>', description: '恢复会话' },
@@ -41,4 +42,12 @@ const COMMANDS: readonly CatalogEntry[] = Object.freeze([
   { name: 'show-subagent-result', usage: '[on/off]', description: '子 agent 结论显示' },
 ].map(command => Object.freeze(command)))
 
+/** 由 backend 处理、核心没有 handler 的命令：核心只在 /help 与联想目录里列出，不路由、不执行。 */
+const BACKEND_COMMANDS: readonly CatalogEntry[] = Object.freeze([
+  { name: 'set-window-here', description: '把窗口固定到当前聊天' },
+].map(command => Object.freeze(command)))
+
+const COMMANDS: readonly CatalogEntry[] = Object.freeze([...CORE_COMMANDS, ...BACKEND_COMMANDS])
+
 export { COMMANDS }
+export { BACKEND_COMMANDS }

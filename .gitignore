@@ -4,3 +4,6 @@ node_modules/
 *.log
 /package-lock.json
 dist/
+
+# backends/*.ts compiled in place by `tsc -p backends/tsconfig.json`
+backends/**/*.js

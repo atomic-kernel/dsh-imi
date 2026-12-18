@@ -122,7 +122,8 @@ backend 不负责：创建/恢复会话、解析命令、审批/问答业务语�
 ## 5. 安全与限制
 
 - fake-tui/本地服务只监听回环；生产环境使用真实 IM 网关时由 backend 负责安全。
-- `allowedUsers` 为空表示不限制；生产环境应填白名单。过滤在 backend 做。
+- `allowedUsers` 为空表示不限制，个别 backend 在为空时有更安全的默认值（见该 backend 的文档）；
+  生产环境应填白名单。过滤在 backend 做。
 - **`allowedUsers` 同时是窗口固定的安全边界**：名单为空时，任何能驱动 bot 的聊天
   成员都可用 `/set-window-here` 抢走窗口；生产环境必须填白名单。
 - 审批策略来自窗口 `permissionPreset`；`workspace-write` 会要求聊天内批准，
@@ -141,4 +142,4 @@ backend 不负责：创建/恢复会话、解析命令、审批/问答业务语�
 - [事件队列与处理循环](output-flow.md)：单一事件队列、单串行处理循环、send actor、交互事件化、逐条丢失提示、唤醒归因、宿主行为假设。
 - [需求索引](../requirements/README.md)：窗口/会话、输入/插话/`/esc`、交互、输出、底栏、工具、命令。
 - [研究索引](../research/README.md)：DSH 事件序列、异步消息、dsh-tui 行为证据。
-- [fake-tui backend](../../backends/fake-tui/docs/README.md)：本地聊天环境、配置、验证。
+- [fake-tui backend](../../backends/fake-tui/README.md)：本地聊天环境、配置、验证。
