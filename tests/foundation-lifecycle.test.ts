@@ -16,6 +16,7 @@ import type { Core, MachineDeps, StreamHelpers, MetricsHelpers } from '../src/ou
 import type { RenderPrefs } from '../src/output/render.js'
 import type { InputController, InputControllerDeps } from '../src/input/index.js'
 import type { Interactions } from '../src/interactions/index.js'
+import type { CuaController } from '../src/cua.js'
 import type { SessionController } from '../src/session/controller.js'
 
 /** 入站文本视图：fake input 收到 Bubble（合法入站）。 */
@@ -65,6 +66,7 @@ interface HarnessState {
   machineDeps?: MachineDeps
   interactionsDeps?: InteractionsDeps
   inputDeps?: InputControllerDeps
+  cuaDeps?: { ctx: HostContext; logger: Logger }
 }
 
 interface HarnessOptions {
@@ -83,6 +85,7 @@ interface Harness {
   machine: FakeMachine
   session: FakeSession
   interactions: Interactions
+  cua: CuaController
   input: InputController
   modules: ModuleFactories
 }
@@ -204,6 +207,13 @@ function createHarness({ startError = null, onStart = null, failInit = false }: 
     },
   }
 
+  const cua: CuaController = {
+    async init() { calls.push('cua.init') },
+    status: () => ({ code: 'unavailable' }),
+    async set() { return { code: 'unavailable' } },
+    dangerFullAccess: () => false,
+  }
+
   // 假模块工厂：machine/session 返回本文件的 fake（按 Core/SessionController 视图收窄）。
   const stage: Stage = {
     stage: async () => { calls.push('stage.stage'); return '/tmp/staged' },
@@ -243,6 +253,11 @@ function createHarness({ startError = null, onStart = null, failInit = false }: 
       state.inputDeps = deps
       return input
     },
+    createCuaController(deps) {
+      calls.push('cua')
+      state.cuaDeps = deps
+      return cua
+    },
     render: () => [],
     footer: () => '',
     formatCtx: () => '--/-- (--%)',
@@ -262,6 +277,7 @@ function createHarness({ startError = null, onStart = null, failInit = false }: 
     machine,
     session,
     interactions,
+    cua,
     input,
     modules,
   }
@@ -282,6 +298,8 @@ test('assembly order: load -> machine/session.init -> interactions/input -> wire
     const expected = [
       'load:fake-tui',
       'machine',
+      'cua',
+      'cua.init',
       'session',
       'session.init',
       'interactions',
@@ -305,6 +323,12 @@ test('assembly order: load -> machine/session.init -> interactions/input -> wire
     assert.equal(h.state.interactionsDeps.machine, h.machine)
     assert.equal(h.state.interactionsDeps.logger, h.logger)
     assert.equal(h.state.interactionsDeps.getMainAgent(), null)
+    // cua 在 session 之前装配（provider 按 Agent 注册工具），其“不再询问”开关接到 interactions，
+    // 控制器本身接到 input（/cua）。
+    assert.equal(h.state.cuaDeps?.ctx, h.ctx)
+    assert.equal(h.state.cuaDeps?.logger, h.logger)
+    assert.equal(h.state.interactionsDeps.getDangerFullAccess?.(), false)
+    assert.equal(h.state.inputDeps.cua, h.cua)
 
     // input gets the final frozen deps shape (no config; presentation.formatCtx only).
     assert.equal(h.state.inputDeps.session, h.session)
@@ -442,6 +466,8 @@ test('backend.start failure cleans up without stop and rethrows the original err
   assert.deepEqual(cleanup, [
     'load:fake-tui',
     'machine',
+    'cua',
+    'cua.init',
     'session',
     'session.init',
     'interactions',

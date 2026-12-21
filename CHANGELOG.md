@@ -7,6 +7,14 @@
 
 ### 新增
 
+- 操作电脑（DSH Computer Use，cua）：dsh-imi 启动时从安装的 DSH 引用 `dsh-web-app/cua.patch.yml` 的 provider
+  分组并挂载（不复制进 bundle 层），模型由此获得 cua 工具；新增 `/cua` 管理三个独立开关——
+  `/cua on|off`（总开关）、`/cua system-input on|off`（是否允许模型请求系统鼠标键盘）与 dsh web 同一条通路，
+  经宿主 config editor 写进 profile `cordis.patch.yml` 的 `ui-cua` 行；`/cua danger-full-access on|off`
+  （对 cua 不再询问）保存在 `~/.dsh-imi/cua.json`。cua 的确认以问卷形式转进 IM 且不会超时
+  （provider 行 `approvalTimeoutMs: false`）；
+  审批类问题不再显示 `/reply` 提示。仅支持 Windows / macOS。`danger-full-access` 开启后任何能驱动 bot 的
+  人都能让模型不经确认操作电脑，生产环境务必填写 `allowedUsers`。
 - 图片 / 文件支持（对标 dsh-web）：一条 IM 消息里的文字 + 图片 + 文件按原顺序成为一次输入（引用回复的媒体一并交给模型，
   引用文字以 `> ` 开头）；模型正文里的 `![](/abs/path)` 原位换成图片发回，`present` 交付的文件发回 IM；`/pending [add]`
   可带附件，`/pending list` 显示排队消息的图片、文件只列名字。语音 / 视频等不支持的类型按 backend 留一行占位或忽略。

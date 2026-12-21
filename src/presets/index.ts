@@ -7,17 +7,14 @@
 // package resolution anchor to the host install. No generated data to keep
 // in sync across DSH upgrades.
 
-import { createRequire } from 'node:module'
-import { join } from 'node:path'
-import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-
-import { parse } from 'yaml'
 
 import { PRESET_IDS, PRESET_PATCH_MODULE } from './meta.js'
 import { PrefsStore } from '../window/prefs.js'
-import type { Logger, HostContext, Agent, LoaderEntry } from '../host.js'
+import { readInsertRows, resolveDshFile } from '../upstream.js'
+import type { Logger, HostContext, Agent } from '../host.js'
 
 export { PRESET_IDS, PRESET_PATCH_MODULE }
 
@@ -162,49 +159,13 @@ export function applyRowPatches(
  * check. Throws on an invalid declaration.
  */
 export function readPresetPatch(path: string): PresetDefinition {
-  const patches: unknown = parse(readFileSync(path, 'utf8'), {
-    customTags: [{ tag: 'tag:yaml.org,2002:js', resolve: (value: string) => ({ __jsExpr: value }) }],
-  })
-  if (Array.isArray(patches) && patches.length === 1) {
-    const row = (patches[0] as { insert?: Array<{ name?: unknown; config?: unknown }> | undefined })?.insert?.[0]
-    const config = row?.config as { id?: unknown; plugins?: unknown } | undefined
-    if (row?.name === '@deepseek-ai/dsh-agent-preset'
-      && typeof config?.id === 'string' && Array.isArray(config?.plugins)) {
-      return config as PresetDefinition
-    }
+  const row = readInsertRows(path)?.[0] as { name?: unknown; config?: unknown } | undefined
+  const config = row?.config as { id?: unknown; plugins?: unknown } | undefined
+  if (row?.name === '@deepseek-ai/dsh-agent-preset'
+    && typeof config?.id === 'string' && Array.isArray(config?.plugins)) {
+    return config as PresetDefinition
   }
   throw new Error(`dsh-imi: invalid upstream preset declaration: ${path}`)
-}
-
-/**
- * 宿主安装锚点（定位装在哪的 DSH），按命中概率排序：
- * profileContext.installAnchor → DSH_INSTALL_DIR → 插件 baseUrl → loader 行。
- * 插件经 `dsh plugin add` 装进 profile 树，profile pnpm 里没有 dsh-web-app；dsh 进程内
- * 宿主有解析拦截可补上（research/dsh-profile-resolution.md），但裸 node 的测试链没有——
- * 所以第一锚点取宿主自己提供的 `profileContext`（profile boot 在 hostCtx 上 provide；
- * `installAnchor` = `<安装>/package.json`，dsh-shell-env 派生 DSH_INSTALL_DIR 用同一事实源），
- * 任何安装形态、进程内外都指向宿主自己的 yml。
- */
-function installAnchors(ctx: HostContext): string[] {
-  const anchors: string[] = []
-  const profileContext = safe(
-    () => (ctx as { get?: (name: string) => unknown }).get?.('profileContext'),
-    undefined,
-  ) as { installAnchor?: unknown } | undefined
-  if (typeof profileContext?.installAnchor === 'string' && profileContext.installAnchor !== '') {
-    anchors.push(profileContext.installAnchor)
-  }
-  const install = process.env.DSH_INSTALL_DIR
-  if (typeof install === 'string' && install.trim() !== '') {
-    anchors.push(join(install.trim(), 'package.json'))
-  }
-  if (typeof ctx.baseUrl === 'string' && ctx.baseUrl !== '') anchors.push(ctx.baseUrl)
-  // 任意 dsh-base 行的安装相对锚（含 /node_modules/ 的 baseUrl）。
-  for (const entry of safe<LoaderEntry[]>(() => [...ctx.loader.entries()], [])) {
-    const base = entry?.parent?.tree?.ctx?.baseUrl
-    if (typeof base === 'string' && base.includes('/node_modules/') && !anchors.includes(base)) anchors.push(base)
-  }
-  return anchors
 }
 
 /**
@@ -213,15 +174,7 @@ function installAnchors(ctx: HostContext): string[] {
  * without `@deepseek-ai/dsh-web-app`, or an unexpected install layout).
  */
 export function resolvePresetYml(ctx: HostContext, id: string): string | undefined {
-  const spec = `@deepseek-ai/dsh-web-app/presets/${id}.patch.yml`
-  for (const anchor of installAnchors(ctx)) {
-    try {
-      return createRequire(anchor).resolve(spec)
-    } catch {
-      // next anchor
-    }
-  }
-  return undefined
+  return resolveDshFile(ctx, `@deepseek-ai/dsh-web-app/presets/${id}.patch.yml`)
 }
 
 /** 持久化 handle 视图（readRecordedPreset 消费面）。 */

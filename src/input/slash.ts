@@ -2,6 +2,7 @@
 // 但分隔符更宽：任意空白字符（\s），客户端联想补全后可能插入 U+2005 之类的空白。
 
 import { DEFAULT_THINKING_LINES, DEFAULT_THINKING_WIDTH, MIN_WIDTH } from '../output/format.js'
+import type { CuaSwitch } from '../cua.js'
 import type { SessionsWindow } from '../session/controller.js'
 import type { TreeWindowSpec } from '../session/family.js'
 
@@ -131,6 +132,29 @@ export function parsePendingArgs(args: string): PendingArgs | null {
     return text === '' ? null : { kind: 'add', text }
   }
   return { kind: 'add', text: args }
+}
+
+/** /cua 参数（args 已 trim）。 */
+export type CuaArgs =
+  | { kind: 'status' }
+  | { kind: 'set'; name: CuaSwitch; value: boolean }
+
+/** 命令里的子开关名 → cua.json 的字段名（总开关没有前缀）。 */
+const CUA_SWITCHES: Readonly<Record<string, CuaSwitch>> = { 'system-input': 'systemInput', 'danger-full-access': 'dangerFullAccess' }
+
+/**
+ * /cua 参数：空 → 三开关状态；`on|off` → 总开关；`system-input on|off`、`danger-full-access on|off` → 对应开关。
+ * 其它（单个子命令、未知子命令、多余 token、值不是 on/off）回 null（用法错误）。
+ */
+export function parseCuaArgs(args: string): CuaArgs | null {
+  const tokens = args.split(/\s+/u).filter(token => token !== '')
+  if (tokens.length === 0) return { kind: 'status' }
+  const [head, rest, extra] = tokens as [string, string | undefined, string | undefined]
+  if (extra !== undefined || (rest !== undefined && !Object.hasOwn(CUA_SWITCHES, head))) return null
+  const name = rest === undefined ? 'enabled' : CUA_SWITCHES[head]!
+  const value = rest ?? head
+  if (value !== 'on' && value !== 'off') return null
+  return { kind: 'set', name, value: value === 'on' }
 }
 
 /**

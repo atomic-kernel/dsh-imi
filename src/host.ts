@@ -211,13 +211,48 @@ export interface AgentPresetsRegistry {
   mount?(session: SessionRef, preset: unknown, options?: unknown): unknown
 }
 
-/** ctx.loader.entries() 的条目（presets/index 只读 baseUrl）。 */
+/** loader 行选项使用面（EntryOptions 子集）：`!!js` 节点是不求值的 `{ __jsExpr }`，由宿主 loader 求值。 */
+export interface LoaderRowOptions {
+  id?: string
+  name: string
+  disabled?: boolean | { __jsExpr: string }
+  group?: boolean
+  inject?: string[]
+  config?: unknown
+  [key: string]: unknown
+}
+
+/** ctx.loader.entries() 的条目（presets/index 只读 baseUrl；cua 读行 id / disabled）。 */
 export interface LoaderEntry {
+  /** 完整行 id：根树行无前缀，include 树的行带 `include:`。 */
+  id?: string
+  /** 行自身或祖先被禁用（`!!js` 每次读取时求值）。 */
+  disabled?: boolean
+  options?: LoaderRowOptions
   parent?: { tree?: { ctx?: { baseUrl?: string } } }
 }
 
 export interface LoaderService {
   entries(): Iterable<LoaderEntry>
+  /** 在 loader 根树（内存树，不落盘）创建一行；返回完整行 id。 */
+  create(options: LoaderRowOptions): Promise<string>
+  /** 停止并移除一行。 */
+  remove(id: string): void
+}
+
+/** ctx.get('configEditor') 使用面（/cua 改 ui-cua 行的配置，与 dsh web 同一条通路）。 */
+export interface ConfigEditorService {
+  /** 可编辑的行（id 不唯一的行会被宿主剔除）。 */
+  entries(): Iterable<LoaderEntry>
+  /**
+   * 校验、写进 profile 自己的 cordis.patch.yml 并在进程内应用（volatile 字段原地生效）；
+   * 行不在任何 profile 层、被更高层覆盖或插件拒绝配置时抛错，文件不变。
+   * `change` 收到该行当前的原始 config，返回完整的新 config。
+   */
+  edit(
+    entry: LoaderEntry,
+    change: (current: Record<string, unknown>, inherited: Record<string, unknown>) => Record<string, unknown>,
+  ): Promise<void>
 }
 
 // ---- ctx.attachments 使用面（media.md §3.2）：只为入站 admission 与 /pending list 出图。

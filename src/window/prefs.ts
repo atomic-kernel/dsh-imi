@@ -1,5 +1,7 @@
 // 共享偏好：~/.dsh-imi/{model,effort,permission}.json 与 agent-preset.json。
 // 窗口属性：~/.dsh-imi/window.json（/output-interval 与 /show-*）。
+// cua 的 danger-full-access 开关：~/.dsh-imi/cua.json（/cua on|off 与 system-input 不在这里，
+// 它们是 profile 里 ui-cua 行的配置，见 src/cua.ts）。
 // 用户级共享；读取逐项回退；写入原地覆盖（best-effort，坏文件按缺失回退）；不写 cwd/session id/密码。
 // 零 DSH import。
 
@@ -12,6 +14,7 @@ export const PREF_FILE = Object.freeze({
   effort: 'effort.json',
   permission: 'permission.json',
   preset: 'agent-preset.json',
+  cua: 'cua.json',
 })
 
 export const WINDOW_FILE = 'window.json'
@@ -55,6 +58,21 @@ export function parsePermission(raw: unknown): string | undefined {
 export function parsePreset(raw: unknown): string | undefined {
   if (!isRecord(raw)) return undefined
   return nonEmpty(raw.preset) ? raw.preset : undefined
+}
+
+/** `/cua danger-full-access` 开关；默认仍询问（与 DSH Web 一致）。 */
+export interface CuaPrefs {
+  /** 对 cua 不再询问（问卷应答者代答）。 */
+  dangerFullAccess: boolean
+}
+
+export const CUA_DEFAULTS: Readonly<CuaPrefs> = Object.freeze({ dangerFullAccess: false })
+
+/** 逐字段读取布尔值；缺失、损坏或非布尔的字段回默认值。 */
+export function parseCua(raw: unknown): CuaPrefs {
+  const record = isRecord(raw) ? raw : {}
+  const flag = (key: keyof CuaPrefs): boolean => (typeof record[key] === 'boolean' ? record[key] : CUA_DEFAULTS[key]) as boolean
+  return { dangerFullAccess: flag('dangerFullAccess') }
 }
 
 /** resolveSettings 的输入形状。 */
@@ -183,6 +201,15 @@ export class PrefsStore {
 
   async writePreset(preset: string): Promise<void> {
     await this.#write(PREF_FILE.preset, { preset })
+  }
+
+  /** `/cua danger-full-access` 开关；缺失/损坏的文件按默认值，永不抛。 */
+  async readCua(): Promise<CuaPrefs> {
+    return parseCua(await readJson(join(this.dir, PREF_FILE.cua), this.logger))
+  }
+
+  async writeCua(prefs: CuaPrefs): Promise<void> {
+    await this.#write(PREF_FILE.cua, { ...prefs })
   }
 
   /** Raw persisted window object; missing/corrupt reads resolve undefined. */

@@ -5,6 +5,7 @@ import { createHost } from './input-helpers.js'
 const COMMANDS = [
   ['help', ''], ['skills', ''], ['sessions', ''], ['status', ''], ['esc', ''],
   ['new', ''], ['resume', '1'], ['model', ''], ['effort', ''], ['permission', ''], ['preset', ''],
+  ['cua', ''],
   ['pending', ''],
   ['output-interval', '1'], ['show-tools', ''], ['show-tools-result', ''],
   ['show-thinking', ''], ['show-compact-summary', ''], ['show-subagent-result', ''],
@@ -12,7 +13,7 @@ const COMMANDS = [
   ['goal', ''], ['compact', ''],
 ]
 
-test('all 23 core commands are recognized and never delivered as user messages', async () => {
+test('every core command is recognized and never delivered as a user message', async () => {
   const host = createHost()
   for (const [name, args] of COMMANDS) {
     await host.controller.handleInput(`/${name}${args === '' ? '' : ` ${args}`}`)
@@ -22,7 +23,7 @@ test('all 23 core commands are recognized and never delivered as user messages',
   assert.equal(host.warnings.length, 0)
 })
 
-test('running gate rejects /new, /model, /compact and /preset', async () => {
+test('running gate rejects /new, /model, /compact, /preset and /cua', async () => {
   const host = createHost()
   host.setRunning(true)
   host.state.executeResult = { commandId: 'c', result: { kind: 'success', text: '' } }
@@ -31,11 +32,13 @@ test('running gate rejects /new, /model, /compact and /preset', async () => {
   await host.controller.handleInput('/model')
   await host.controller.handleInput('/compact')
   await host.controller.handleInput('/preset')
+  await host.controller.handleInput('/cua')
   assert.deepEqual(host.sends(), [
     '当前回合运行中，先 /esc 中断后再 /new。',
     '模型切换仅在空闲时可用。',
     '当前回合运行中，先 /esc 中断后再 /compact。',
     '当前回合运行中，先 /esc 中断后再 /preset。',
+    '当前回合运行中，先 /esc 中断后再 /cua。',
   ])
   assert.equal(host.calls.filter(call => call.type === 'prepareNew').length, 0)
   assert.equal(host.calls.filter(call => call.type === 'setModel').length, 0)
@@ -55,7 +58,7 @@ test('running gate rejects /new, /model, /compact and /preset', async () => {
   assert.equal(host.calls.filter(call => call.type === 'setShowCompactSummary').length, 1)
 })
 
-test('manual compaction gate rejects /new, /resume, /goal, /compact until /esc cancels', async () => {
+test('manual compaction gate rejects /new, /resume, /goal, /compact, /preset, /cua until /esc cancels', async () => {
   const host = createHost()
   let resolveExecute: ((value: unknown) => void) | undefined
   host.ctx.commands.execute = (...args) => {
@@ -71,7 +74,9 @@ test('manual compaction gate rejects /new, /resume, /goal, /compact until /esc c
   await host.controller.handleInput('/goal x')
   await host.controller.handleInput('/compact')
   await host.controller.handleInput('/preset')
+  await host.controller.handleInput('/cua')
   assert.deepEqual(host.sends(), [
+    '压缩进行中，先 /esc 取消压缩。',
     '压缩进行中，先 /esc 取消压缩。',
     '压缩进行中，先 /esc 取消压缩。',
     '压缩进行中，先 /esc 取消压缩。',

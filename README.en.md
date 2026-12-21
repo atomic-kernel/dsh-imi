@@ -269,6 +269,7 @@ bot [bash] (npm test)
 /effort <effort>
 /permission [name]
 /preset [id|status]
+/cua [on|off | system-input on|off | danger-full-access on|off]
 /esc
 /pending [add <message> | list | remove <index>]
 /skills
@@ -290,6 +291,7 @@ bot [bash] (npm test)
 - `/esc` replaces `/stop` and `/cancel`; one `/esc` = one press of the Esc key, handled in layers: approval > questionnaire > interrupt turn > cancel idle manual compaction > no-op.
 - `/pending` is the Tab equivalent: only available while a turn is open; a queued message is an ordinary user message (opens a count slot, reports `[排队消息] 已拉起新回合` when picked up) but does not trigger the temporary zero interval.
 - `/set-window-here` is the only backend-handled command (core only lists it in `/help` and does not process it): it pins the window to the current chat. The first valid message after startup also auto-pins the window; afterwards, input from other chats is silently ignored.
+- `/cua` manages the three switches of Computer Use (DSH "operate the computer"): the main switch, whether the system mouse and keyboard may be requested, and whether to stop asking. The cua tools and app consent come from DSH; the provider rows are referenced from the installed DSH at startup. The first two switches work exactly like dsh web and live in the profile's `cordis.patch.yml` (the `ui-cua` row); the third lives in `~/.dsh-imi`. Windows / macOS only.
 - `/reply` is not a command; it is the custom-answer syntax used while a questionnaire is waiting.
 - Unregistered `/xxx` is not an error: while running it steers; when idle it enters the model as a follow-up.
 - Running gates, arguments, replies, and failure texts: see [Commands & Config](docs/requirements/commands-and-config.md) (Chinese).
@@ -319,6 +321,7 @@ model.json           { provider, model }
 effort.json          { reasoningEffort }
 permission.json      { permissionPreset }
 agent-preset.json    { preset }
+cua.json             { dangerFullAccess }
 window.json          { outputIntervalSec, showTools, showToolsResult,
                        showThinking, showCompactSummary, showSubagentResult }
 ```
@@ -351,6 +354,7 @@ dsh-imi is in **early preview**: core behavior, configuration, and docs may all 
 - Platform quotas / rate limits (exact figures in each backend's README): QQ passive replies ~4 per 60 min (C2C) and 5 per 60 min (groups); WeChat ~10 `sendmessage` per `context_token`; Telegram groups ~20/min; Feishu roughly 5/s/chat; Discord per 429/`Retry-After`; Slack ~1/s/channel; DingTalk `sessionWebhook` has a validity window; WeCom proactive messages expire. For tool-heavy turns, reduce bubbles with `/show-tools` or aggregate with `/output-interval`.
 - Backends send and receive text plus images / files and provide no approval/questionnaire button cards — those stay with core's text modals. Markdown rendering varies by platform: QQ / Feishu / DingTalk / Slack enable it with the core `markdown` key, WeCom / Discord always render it on the platform side, and on WeChat / Telegram / WhatsApp the key has no rendering effect; see each backend's README.
 - WhatsApp uses Baileys (an unofficial WhatsApp Web protocol) with account-risk/ToS implications. When `allowedUsers` is empty only the account owner is answered; add someone to the list to let them use the bot. Baileys is installed manually at the pinned version 7.2.3 (it and the crypto library it depends on are MIT-licensed; older versions depend on a GPL-licensed one and should not be used).
+- Computer use (`/cua`) is not read-only by default: with the system mouse and keyboard `off`, the model can still type, paste, scroll and take screenshots in apps it was granted. After `/cua danger-full-access on`, cua stops asking and **anyone who can drive the bot can make the model operate this computer unasked** — fill in `allowedUsers` before using it in production.
 
 ## Docs
 

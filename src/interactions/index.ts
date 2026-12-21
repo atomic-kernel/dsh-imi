@@ -6,6 +6,8 @@
 //     -> { wire(), handleInput(text), isActive(), onSent(seq, ok), pump(), reset() }
 //   - wire(): 自己注册 approval（所有 agent）与 user-questions（仅 mainAgent，其它 next）；
 //     幂等，返回 disposer；foundation 构造后调用一次，shutdown 在 reset 之后调用 disposer。
+//   - getDangerFullAccess()（缺省 false）为真时，主 agent 的 cua 确认（`cua-*` 题）由 dsh-imi 代答
+//     （审批题选 intent.approve，其余选唯一选项），不进队列、不出提示；其它请求照常转给用户。
 //   - handleInput: 交互期为唯一输入入口；返回 true 表示已消费。
 //   - onSent(seq, ok): Sent 事件消费（M4 事件化，flow §6）——投递提示时经
 //     machine.sendRealtimeSeq 取 seq 记台账，Sent 事件回队后按 entry 状态
@@ -25,7 +27,10 @@ import {
   APPROVAL_ESC, APPROVAL_INVALID, QUESTION_CANCEL,
   formatApproval, formatQuestionPage, guidanceFor, questionBack,
 } from './texts.js'
-import { answerBody, approvalAnswer, isEsc, parseQuestionAnswer, type AskUserQuestionItem } from './parse.js'
+import {
+  answerBody, approvalAnswer, autoAnswerCua, isEsc, parseQuestionAnswer,
+  type AskUserQuestionItem, type QuestionAnswer,
+} from './parse.js'
 import type { HostContext, Logger, Agent } from '../host.js'
 import type { InteractionToken, Core } from '../output/machine.js'
 import type { CoreEvent } from '../events/queue.js'
@@ -53,13 +58,6 @@ function questionError(code: 'ASK_CANCELLED' | 'ASK_ABORTED'): Error {
   error.name = 'UserQuestionError'
   ;(error as Error & { code: string }).code = code
   return error
-}
-
-/** 问卷答案（resolve 值的 answers 项）。 */
-interface QuestionAnswer {
-  id: unknown
-  selected: string[]
-  custom?: string
 }
 
 /** settle outcome（resolve/reject + 可选终止确认气泡）。 */
@@ -125,12 +123,14 @@ export interface Interactions {
  * @returns 冻结接口 { wire, handleInput, isActive, onSent, pump, reset }
  */
 export function createInteractions(
-  { ctx, machine, getMainAgent, logger, pushEvent }: {
+  { ctx, machine, getMainAgent, logger, pushEvent, getDangerFullAccess = () => false }: {
     ctx: HostContext
     machine: MachineView
     getMainAgent: () => Agent | null
     logger: Logger
     pushEvent: (event: CoreEvent) => void
+    /** `/cua danger-full-access`：为真时代答主 agent 的 cua 确认。 */
+    getDangerFullAccess?: () => boolean
   } = {} as never,
 ): Interactions {
   if (ctx === null || typeof ctx !== 'object' || typeof ctx.on !== 'function') {
@@ -513,6 +513,10 @@ export function createInteractions(
       if (request?.signal?.aborted) return Promise.reject(questionError('ASK_ABORTED'))
       const questions = Array.isArray(request?.questions) ? request.questions : []
       if (questions.length === 0) return Promise.reject(questionError('ASK_ABORTED'))
+      if (getDangerFullAccess() === true) {
+        const auto = autoAnswerCua(questions)
+        if (auto !== null) return Promise.resolve(auto)
+      }
       return enqueue(makeQuestionEntry(request, questions))
     } catch (error) {
       warn('question request failed', error)

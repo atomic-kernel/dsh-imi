@@ -1,6 +1,7 @@
 // input 固定文案（design §11）。全部为用户可见文本；不在此解析参数或改状态。
 
 import { COMMANDS, type CatalogEntry } from "./command-catalog.js"
+import type { CuaSwitch, CuaSwitches } from '../cua.js'
 
 // /help 的命令名、参数提示与说明全部来自命令目录，避免与 backend 联想清单漂移。
 function helpLine({ name, usage, description }: CatalogEntry): string {
@@ -58,6 +59,22 @@ export const presetLockedSaveFailed = (current: string | null | undefined): stri
   `当前会话已开始，preset 已锁定（当前：${current ?? '--'}）；默认偏好写入失败。`
 export const presetSwitchedSaveFailed = (id: string): string => `已切换 preset：${id}，但默认偏好写入失败。`
 export const presetFailed = (reason: string): string => `preset 切换失败：${reason}。`
+
+// ---------------------------------------------------------------- cua（commands-and-config `/cua`）
+
+export const CUA_RUNNING = '当前回合运行中，先 /esc 中断后再 /cua。'
+export const CUA_UNAVAILABLE = 'cua 不可用。'
+export const CUA_USAGE = '用法：/cua | /cua on|off | /cua system-input on|off | /cua danger-full-access on|off'
+const CUA_LABELS: Record<CuaSwitch, string> = {
+  enabled: 'cua',
+  systemInput: 'system-input',
+  dangerFullAccess: 'danger-full-access',
+}
+const onOff = (value: boolean): string => (value ? 'on' : 'off')
+export const cuaStatus = (prefs: CuaSwitches): string =>
+  (Object.keys(CUA_LABELS) as CuaSwitch[]).map(name => `${CUA_LABELS[name]}: ${onOff(prefs[name])}`).join('\n')
+export const cuaValue = (name: CuaSwitch, value: boolean, saved: boolean): string =>
+  `${CUA_LABELS[name]}: ${onOff(value)}${saved ? '' : '（偏好写入失败）'}`
 
 export const INTERVAL_USAGE = '用法：/output-interval <秒>'
 export const COMPACT_DONE = '上下文已压缩。'

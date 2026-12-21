@@ -18,6 +18,7 @@ import type { SessionController } from './session/controller.js'
 import type { Interactions } from './interactions/index.js'
 import type { InputController } from './input/index.js'
 import type { PresetController } from './presets/index.js'
+import type { CuaController } from './cua.js'
 import { createStage, type Stage } from './input/stage.js'
 import { isBubble, type BackendModule } from './backends.js'
 import type { ParsedConfig } from './config.js'
@@ -35,6 +36,7 @@ export interface ModuleFactories {
   createInteractions: typeof import('./interactions/index.js').createInteractions
   createInputController: typeof import('./input/index.js').createInputController
   createPresetController?: typeof import('./presets/index.js').createPresetController
+  createCuaController: typeof import('./cua.js').createCuaController
   /** 入站媒体暂存（media.md §4.4）；缺省真实实现，测试注入临时目录。 */
   createStage?: typeof createStage
   render: RenderFn
@@ -52,6 +54,7 @@ const REQUIRED_FACTORIES = Object.freeze([
   'createSessionController',
   'createInteractions',
   'createInputController',
+  'createCuaController',
   'render',
   'footer',
   'formatCtx',
@@ -160,6 +163,7 @@ export async function createRuntime({ ctx, raw, core, modules }: {
   let machine: Core | undefined
   let session: SessionController | undefined
   let presets: PresetController | null = null
+  let cua: CuaController | null = null
 
   let interactions: Interactions | undefined
   let input: InputController | undefined
@@ -303,6 +307,9 @@ export async function createRuntime({ ctx, raw, core, modules }: {
       presets = modules.createPresetController({ ctx, logger, config: core })
       await presets.init()
     }
+    // cua rows mount before the first session too: the provider registers its tools per Agent.
+    cua = modules.createCuaController({ ctx, logger })
+    await cua.init()
     session = modules.createSessionController({
       ctx,
       config: core,
@@ -317,6 +324,7 @@ export async function createRuntime({ ctx, raw, core, modules }: {
       getMainAgent: () => session!.currentAgent(),
       logger,
       pushEvent: (event) => events.push(event),
+      getDangerFullAccess: () => cua?.dangerFullAccess() ?? false,
     })
     input = modules.createInputController({
       ctx,
@@ -326,6 +334,7 @@ export async function createRuntime({ ctx, raw, core, modules }: {
       interactions,
       presentation: { formatCtx: modules.formatCtx },
       discardStaged: stage.discardStaged,
+      cua,
     })
     assertRuntimePieces({ machine, session, interactions, input })
 

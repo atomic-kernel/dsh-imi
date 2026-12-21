@@ -25,6 +25,7 @@ const CORE_COMMANDS: readonly CatalogEntry[] = Object.freeze([
   { name: 'effort', usage: '<effort>', description: '设置推理强度' },
   { name: 'permission', usage: '[名称]', description: '查看/切换权限' },
   { name: 'preset', usage: '[id|status]', description: '查看/切换 Agent preset' },
+  { name: 'cua', usage: '[on|off | system-input on|off | danger-full-access on|off]', description: '查看/设置操作电脑（Computer Use）' },
   { name: 'esc', description: '中断/取消当前交互或回合' },
   { name: 'pending', usage: '[add <消息内容> | list | remove <编号>]', description: '回合运行中排队、查看、撤回排队消息' },
   { name: 'skills', description: '列出可用 skills' },

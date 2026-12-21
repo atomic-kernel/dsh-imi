@@ -26,6 +26,7 @@ import type { SessionController } from '../session/controller.js'
 import type { Core } from '../output/machine.js'
 import type { QueuedMeta } from '../output/delivery.js'
 import type { Interactions } from '../interactions/index.js'
+import type { CuaController } from '../cua.js'
 
 export interface InputControllerDeps {
   ctx: HostContext
@@ -37,6 +38,8 @@ export interface InputControllerDeps {
   presentation: { formatCtx: (used: number | undefined, window: number | undefined) => string }
   /** 入站暂存文件的删除（lifecycle 的 stage 提供）：非投递路径、命令 / 答案无视的 quote 都经此删。 */
   discardStaged: Stage['discardStaged']
+  /** `/cua` 的状态与开关。 */
+  cua: Pick<CuaController, 'status' | 'set'>
 }
 
 export interface InputController {
@@ -55,7 +58,7 @@ function isPendingAdd(parsed: { name: string; rawInput: string }): boolean {
   return parsed.name === 'pending' && parsePendingArgs(parsed.rawInput.trim())?.kind === 'add'
 }
 
-export function createInputController({ ctx, logger, session, output, interactions, presentation, discardStaged }: InputControllerDeps): InputController {
+export function createInputController({ ctx, logger, session, output, interactions, presentation, discardStaged, cua }: InputControllerDeps): InputController {
   const required = [
     ['ctx.commands.execute', ctx?.commands?.execute],
     ['ctx.skills.list', ctx?.skills?.list],
@@ -98,6 +101,8 @@ export function createInputController({ ctx, logger, session, output, interactio
     ['interactions.handleInput', interactions?.handleInput],
     ['presentation.formatCtx', presentation?.formatCtx],
     ['discardStaged', discardStaged],
+    ['cua.status', cua?.status],
+    ['cua.set', cua?.set],
   ]
   for (const [name, value] of required) {
     if (typeof value !== 'function') throw new Error(`createInputController: missing ${name}`)
@@ -157,6 +162,7 @@ export function createInputController({ ctx, logger, session, output, interactio
     reply,
     isClosed: () => closed,
     logger,
+    cua,
   })
 
   async function handleInput(bubble: Bubble, quote: Bubble = []): Promise<void> {

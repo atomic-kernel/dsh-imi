@@ -287,6 +287,7 @@ bot [bash] (npm test)
 /effort <effort>
 /permission [名称]
 /preset [id|status]
+/cua [on|off | system-input on|off | danger-full-access on|off]
 /esc
 /pending [add <消息内容> | list | remove <编号>]
 /skills
@@ -309,6 +310,7 @@ bot [bash] (npm test)
   审批 > 问卷 > 中断 turn > 取消 idle 手动压缩 > 无动作。
 - `/pending` 对应 dsh-tui 的 Tab：只在回合运行中可用；排队的消息是普通用户消息（开计数格、被拉起时发 `[排队消息] 已拉起新回合`），但不触发临时零间隔。
 - `/set-window-here` 是唯一由 backend 处理的命令（core 只在 `/help` 里列出，不处理）：把窗口固定到当前聊天；启动后首条有效消息也会自动固定，固定后其它聊天的输入被静默忽略。
+- `/cua` 管理操作电脑（DSH Computer Use）的三个开关：总开关、是否允许系统鼠标键盘、是否不再询问。cua 的工具与授权由 DSH 提供，provider 行在启动时从安装的 DSH 引用；前两个开关与 dsh web 同款，保存在 profile 的 `cordis.patch.yml`（`ui-cua` 行），第三个保存在 `~/.dsh-imi`；仅支持 Windows / macOS。
 - `/reply` 不是命令；只在问卷等待时作为自定义回答语法。
 - 未注册的 `/xxx` 不报错：running 时作为插话，空闲时作为 followup 进入模型。
 - running gate、参数、回复和失败文案见 [命令与配置](docs/requirements/commands-and-config.md)。
@@ -338,6 +340,7 @@ model.json           { provider, model }
 effort.json          { reasoningEffort }
 permission.json      { permissionPreset }
 agent-preset.json    { preset }
+cua.json             { dangerFullAccess }
 window.json          { outputIntervalSec, showTools, showToolsResult,
                        showThinking, showCompactSummary, showSubagentResult }
 ```
@@ -370,6 +373,7 @@ dsh-imi 处于 **early preview**：核心行为、配置和文档都可能调整
 - 平台额度或频率限制（详细数字见各 backend 的 README）：QQ 被动回复约 C2C 4 条/60 分钟、群 5 条/60 分钟；微信约 10 条 `sendmessage`/每个 `context_token`；Telegram 群约 20 条/分钟；飞书参考约 5 条/秒/chat；Discord 按 429/`Retry-After`；Slack 约 1 条/秒/频道；钉钉 `sessionWebhook` 有时效；企业微信有主动消息时效。多工具回合建议用 `/show-tools` 降低气泡数，或用 `/output-interval` 聚合输出。
 - backend 收发文字与图片 / 文件，不提供审批/问卷按钮卡片，审批/问卷仍用 core 的文本模态。Markdown 是否渲染因平台而异：QQ / 飞书 / 钉钉 / Slack 由核心配置键 `markdown` 开启，企业微信 / Discord 由平台始终渲染，微信 / Telegram / WhatsApp 上该键没有渲染效果；详见各 backend 的 README。
 - WhatsApp 使用 Baileys（非官方 WhatsApp Web 协议），有账号风控/ToS 风险。`allowedUsers` 为空时只响应账号所有者本人，要让别人使用需把对方加入名单。Baileys 需手动安装固定版本 7.2.3（它和它依赖的加密库都是 MIT 许可；旧版本的加密库是 GPL 许可，不要使用）。
+- 操作电脑（`/cua`）默认不是只读：系统鼠标键盘为 `off` 时，模型对已授权的应用仍可输入、粘贴、滚动和截图。`/cua danger-full-access on` 后 cua 不再询问，**任何能驱动 bot 的人都能让模型不经确认操作这台电脑**；生产环境必须先填 `allowedUsers`。
 
 ## 文档
 

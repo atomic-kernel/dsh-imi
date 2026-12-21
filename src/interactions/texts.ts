@@ -1,7 +1,7 @@
 // interactions 文案与格式化（纯函数）。零 DSH import；不读状态、不发送、不写日志。
 // 提示文案基线见 docs/requirements/interactions.md；design §7.2、§6.2/§6.3。
 
-import type { AskUserQuestionItem } from './parse.js'
+import { isApprovalQuestion, type AskUserQuestionItem } from './parse.js'
 
 export const APPROVAL_INVALID = '无效回复。请回复“允许”或“拒绝”；/esc 拒绝。'
 export const APPROVAL_ESC = '[审批] 已拒绝。'
@@ -12,6 +12,8 @@ const GUIDANCE_OPTIONS_FIRST = '请回复选项序号（多选可用逗号，如
 const GUIDANCE_OPTIONS_LATER = '请回复选项序号（多选可用逗号，如 1,2），或 /reply <自定义回答>；/esc 返回上一页。'
 const GUIDANCE_TEXT_FIRST = '请使用 /reply <自定义回答>；/esc 取消问卷。'
 const GUIDANCE_TEXT_LATER = '请使用 /reply <自定义回答>；/esc 返回上一页。'
+/** 审批决定的题只有序号可答；/esc 到提问方即拒绝。 */
+const GUIDANCE_APPROVAL = '请回复选项序号；/esc 拒绝。'
 
 /** 宿主 approval request 的消费面（formatApproval 只读这几项）。 */
 export interface ApprovalRequestView {
@@ -55,6 +57,7 @@ export function formatApproval(req: ApprovalRequestView | undefined): string {
 /**
  * 问卷一页提示：`[问卷] (<n>/<N>) <问题>` + 选项 + `/reply <自定义回答>`。
  * 问题可多行；选项只显示 label；无选项时只有第一行 + reply 提示。
+ * 审批决定的题不显示 reply 提示（自由文本不能作为答案）。
  */
 export function formatQuestionPage(
   question: AskUserQuestionItem | undefined,
@@ -66,14 +69,16 @@ export function formatQuestionPage(
   for (let i = 0; i < options.length; i += 1) {
     lines.push(`${i + 1}. ${String(options[i]?.label ?? '')}`)
   }
-  lines.push(QUESTION_REPLY_HINT)
+  if (!isApprovalQuestion(question)) lines.push(QUESTION_REPLY_HINT)
   return lines.join('\n')
 }
 
 /**
  * 无效问卷输入的指导气泡（hasOptions × 首页/后续页四选一）。
+ * 审批决定的题单独一条（没有 /reply）。
  */
 export function guidanceFor(question: AskUserQuestionItem | undefined, firstPage: boolean): string {
+  if (isApprovalQuestion(question)) return GUIDANCE_APPROVAL
   const hasOptions = Array.isArray(question?.options) && question.options.length > 0
   if (hasOptions) return firstPage ? GUIDANCE_OPTIONS_FIRST : GUIDANCE_OPTIONS_LATER
   return firstPage ? GUIDANCE_TEXT_FIRST : GUIDANCE_TEXT_LATER

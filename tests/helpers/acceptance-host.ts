@@ -370,6 +370,11 @@ export async function createWindowHost(options: WindowHostOptions = {}): Promise
     interactions,
     presentation: { formatCtx },
     discardStaged,
+    // cua 行的挂载不属于本 harness；`/cua` 一律按不可用回复。
+    cua: {
+      status: () => ({ code: 'unavailable' }),
+      set: async () => ({ code: 'unavailable' }),
+    },
   })
 
   const unwireMachine = machine.wire(hostCtx)

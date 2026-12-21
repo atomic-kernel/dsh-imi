@@ -1,4 +1,4 @@
-// 25 条核心命令：gate、参数、session 结果码→文案（design §7、§11、§12）。
+// 26 条核心命令：gate、参数、session 结果码→文案（design §7、§11、§12）。
 // 命令不产生 agent user message（唯一例外 /pending [add]：经 deliverQueued 产生排队消息）；
 // 回复一律走 reply（sendRealtime，不 await）。
 // markdown 段落化白名单含 /rewind 列表（走 reply 默认路径）；/trees 树文本走 fence
@@ -8,21 +8,23 @@ import { BACKEND_COMMANDS, COMMANDS } from './command-catalog.js'
 import { runEsc } from './esc.js'
 import { isUserInvocable, renderSkills, skillView } from './skills.js'
 import {
-  parseIndexToken, parseLineLimit, parseOutputInterval, parsePendingArgs, parseSessionsWindow, parseShowRule, parseShowThinking,
-  parseTreeWindowSpec,
+  parseCuaArgs, parseIndexToken, parseLineLimit, parseOutputInterval, parsePendingArgs, parseSessionsWindow, parseShowRule,
+  parseShowThinking, parseTreeWindowSpec,
 } from './slash.js'
 import * as T from './texts.js'
 import { previewOf, renderTreeText, resolveTreeWindow, type TreeLabels, type TreeModel } from '../session/family.js'
 import { textBubble, type Bubble, type BubblePart } from '../backends.js'
 import { mergeTextParts, textPart } from '../output/format.js'
 import type { PendingMark } from '../output/delivery.js'
+import type { CuaController } from '../cua.js'
 
-const COMPACTION_GATED = new Set(['new', 'resume', 'goal', 'preset', 'rewind', 'fork', 'tree'])
-const RUNNING_GATED = new Set(['new', 'model', 'preset', 'rewind', 'fork', 'tree'])
+const COMPACTION_GATED = new Set(['new', 'resume', 'goal', 'preset', 'cua', 'rewind', 'fork', 'tree'])
+const RUNNING_GATED = new Set(['new', 'model', 'preset', 'cua', 'rewind', 'fork', 'tree'])
 const RUNNING_GATE_TEXTS: Record<string, string> = {
   new: T.NEW_RUNNING,
   model: T.MODEL_RUNNING,
   preset: T.PRESET_RUNNING,
+  cua: T.CUA_RUNNING,
   rewind: T.REWIND_RUNNING,
   fork: T.FORK_RUNNING,
   tree: T.TREE_RUNNING,
@@ -53,12 +55,14 @@ export interface CommandsDeps {
   closeSignal: AbortSignal
   /** /pending add 的排队投递（index.ts 绑定：先 admitBubble 入库再同步 deliverQueued）；返回同步投递是否成功。 */
   deliverQueued: (bubble: Bubble, text: string) => Promise<boolean>
+  /** `/cua` 的状态与开关（index.ts 绑定 cua 控制器）。 */
+  cua: Pick<CuaController, 'status' | 'set'>
   reply: (text: string | Bubble, options?: { raw?: boolean; fence?: boolean }) => void
   isClosed: () => boolean
   logger: import('../host.js').Logger
 }
 
-export function createCommands({ ctx, session, output, compact, presentation, closeSignal, deliverQueued, reply, isClosed, logger }: CommandsDeps) {
+export function createCommands({ ctx, session, output, compact, presentation, closeSignal, deliverQueued, cua, reply, isClosed, logger }: CommandsDeps) {
   const { formatCtx } = presentation
 
   function gate(name: string): boolean {
@@ -600,6 +604,31 @@ export function createCommands({ ctx, session, output, compact, presentation, cl
           logUnexpected('setPreset', res)
           reply(T.ERROR_COMMAND)
       }
+    },
+
+    // 门禁先于解析（与 /preset 一致）；开关经 cua 控制器落到 ui-cua 行与 cua.json。
+    async cua(raw) {
+      if (gate('cua')) return
+      const args = parseCuaArgs(raw.trim())
+      if (args === null) {
+        reply(T.CUA_USAGE)
+        return
+      }
+      if (args.kind === 'status') {
+        const status = cua.status()
+        reply(status.code === 'ok' ? T.cuaStatus(status.prefs) : T.CUA_UNAVAILABLE)
+        return
+      }
+      const res = await cua.set(args.name, args.value).catch((error: unknown) => {
+        logger.warn('[dsh-imi:input] cua set failed: %o', error)
+        return null
+      })
+      if (isClosed()) return
+      if (res === null) {
+        reply(T.ERROR_COMMAND)
+        return
+      }
+      reply(res.code === 'ok' ? T.cuaValue(args.name, res.value, res.saved) : T.CUA_UNAVAILABLE)
     },
 
     async 'output-interval'(raw) {

@@ -9,9 +9,41 @@ export interface QuestionOption {
 
 /** 问卷条目（AskUserQuestionItem 消费面）。 */
 export interface AskUserQuestionItem {
+  id?: unknown
   question?: string
   options?: QuestionOption[]
   multiSelect?: boolean
+  /** 宿主给提问的意图（cua 的应用访问 / 系统键鼠确认带 `kind: 'approval'`）。 */
+  intent?: { kind?: unknown; approve?: unknown; reject?: unknown }
+}
+
+/** 问卷答案（resolve 值的 answers 项）。 */
+export interface QuestionAnswer {
+  id: unknown
+  selected: string[]
+  custom?: string
+}
+
+/** 宿主标记为审批决定的题（如 cua 的应用访问确认）：自由文本不能作为答案。 */
+export function isApprovalQuestion(question: AskUserQuestionItem | undefined): boolean {
+  return question?.intent?.kind === 'approval'
+}
+
+/**
+ * cua “不再询问”的代答：整批都是 `cua-*` 题且每题可代答时返回答案——审批题选 `intent.approve`，
+ * 其余（首次使用提示）选唯一选项；否则 null（按普通问卷转给用户）。
+ */
+export function autoAnswerCua(questions: readonly AskUserQuestionItem[]): { answers: QuestionAnswer[] } | null {
+  if (questions.length === 0) return null
+  const answers: QuestionAnswer[] = []
+  for (const question of questions) {
+    if (typeof question.id !== 'string' || !question.id.startsWith('cua-')) return null
+    const approve = question.intent?.kind === 'approval' ? question.intent.approve : undefined
+    const label = typeof approve === 'string' ? approve : question.options?.length === 1 ? question.options[0]?.label : undefined
+    if (label === undefined) return null
+    answers.push({ id: question.id, selected: [label] })
+  }
+  return { answers }
 }
 
 /**
@@ -44,6 +76,7 @@ export function approvalAnswer(body: string): 'allowed-once' | 'rejected' | null
  * - `{kind:'index', labels}`：序号映射为选项 label，保持首次出现顺序；
  * - `{kind:'reply', custom}`：`/reply` 后至少一个空白且内容非空；
  * - `null`：无效（整条不接受，不回退）。
+ *  审批决定的题不接受 `/reply`：自由文本到提问方那里只会被当作未选择任何选项。
  */
 export function parseQuestionAnswer(
   body: string,
@@ -51,6 +84,7 @@ export function parseQuestionAnswer(
 ): { kind: 'index'; labels: string[] } | { kind: 'reply'; custom: string } | null {
   // /reply 先于序号：`/reply 1` 是 custom "1"，不是序号。
   if (/^\/reply(?=\s)/.test(body)) {
+    if (isApprovalQuestion(question)) return null
     const custom = body.slice('/reply'.length).trim()
     return custom === '' ? null : { kind: 'reply', custom }
   }

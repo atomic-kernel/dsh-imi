@@ -14,6 +14,7 @@ const HELP = [
   '/effort <effort> — 设置推理强度',
   '/permission [名称] — 查看/切换权限',
   '/preset [id|status] — 查看/切换 Agent preset',
+  '/cua [on|off | system-input on|off | danger-full-access on|off] — 查看/设置操作电脑（Computer Use）',
   '/esc — 中断/取消当前交互或回合',
   '/pending [add <消息内容> | list | remove <编号>] — 回合运行中排队、查看、撤回排队消息',
   '/skills — 列出可用 skills',

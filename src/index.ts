@@ -21,6 +21,7 @@ import { createSessionController } from './session/index.js'
 import { createInteractions } from './interactions/index.js'
 import { createInputController } from './input/index.js'
 import { createPresetController } from './presets/index.js'
+import { createCuaController } from './cua.js'
 import type { HostContext } from './host.js'
 
 export const name = 'dsh-imi'
@@ -60,6 +61,7 @@ const MODULES = Object.freeze({
   createInteractions,
   createInputController,
   createPresetController,
+  createCuaController,
   render,
   footer,
   formatCtx,

@@ -13,10 +13,12 @@ import type {
 import type { SessionController, SessionsWindow, StatusFields } from '../src/session/controller.js'
 import type { SessionResult } from '../src/session/results.js'
 import type { PresetSelectResult } from '../src/presets/index.js'
+import type { CuaController, CuaSwitch } from '../src/cua.js'
 import type { Interactions } from '../src/interactions/index.js'
 import type { Core, InputBeginOptions } from '../src/output/machine.js'
 import type { PendingMark } from '../src/output/delivery.js'
 import type { RenderPrefs } from '../src/output/render.js'
+import type { CuaSwitches } from '../src/cua.js'
 
 /** 投递内容的文字视图：所有 text 块按 \n 连接（媒体块不显示），供断言。 */
 export function textOf(content: UserContent): string {
@@ -62,6 +64,8 @@ export type HostCall =
   | { type: 'interactionReset' }
   | { type: 'execute'; args: Parameters<CommandsService['execute']> }
   | { type: 'skillsList'; view: SkillView | undefined }
+  | { type: 'cuaStatus' }
+  | { type: 'cuaSet'; name: CuaSwitch; value: boolean }
 
 /** fake agent：input 的投递面（status/steer/followup/cancel）；缺 id/session/model，注入时按 Agent 视图收窄。 */
 export interface FakeAgent {
@@ -113,6 +117,9 @@ export type FakeOutput = Pick<Core,
 /** fake interactions：分流消费面 + reset。 */
 export type FakeInteractions = Pick<Interactions, 'isActive' | 'handleInput'> & { reset(): void }
 
+/** fake cua 控制器：`/cua` 消费面（status / set）；dangerFullAccess 由 interactions 消费，这里不需要。 */
+export type FakeCua = Pick<CuaController, 'status' | 'set'>
+
 /** fake ctx.attachments：图片回显引用，文件消费流后给引用；imageHostPath 可编程。 */
 export interface FakeAttachments extends AttachmentService {
   calls: HostCall[]
@@ -163,6 +170,11 @@ export interface HostState {
   executeResult: unknown
   executeThrows: boolean
   presetAvailable: boolean
+  cuaAvailable: boolean
+  /** fake cua 的运行中值（set 成功后更新）。 */
+  cuaPrefs: CuaSwitches
+  cuaSaveFailed: boolean
+  cuaSetThrows: boolean
   presetList: Array<{ id: string; order: number }>
   presetCurrent: string | null
   results: HostResults
@@ -190,6 +202,7 @@ export interface HostOverrides {
   output?: Partial<FakeOutput>
   ctx?: Partial<FakeCtx>
   presentation?: Partial<InputControllerDeps['presentation']>
+  cua?: Partial<FakeCua>
 }
 
 export interface FakeHost {
@@ -205,6 +218,7 @@ export interface FakeHost {
   session: FakeSession
   output: FakeOutput
   interactions: FakeInteractions
+  cua: FakeCua
   ctx: FakeCtx
   logger: Logger
   presentation: InputControllerDeps['presentation']
@@ -280,6 +294,10 @@ export function createHost(overrides: HostOverrides = {}): FakeHost {
     executeResult: { commandId: 'c-1', result: { kind: 'success', text: '宿主输出' } },
     executeThrows: false,
     presetAvailable: true,
+    cuaAvailable: true,
+    cuaPrefs: { enabled: true, systemInput: false, dangerFullAccess: false },
+    cuaSaveFailed: false,
+    cuaSetThrows: false,
     presetList: [
       { id: 'standard', order: 1 },
       { id: 'minimal', order: 3 },
@@ -422,6 +440,20 @@ export function createHost(overrides: HostOverrides = {}): FakeHost {
     reset: () => record({ type: 'interactionReset' }),
   }
 
+  const cua: FakeCua = {
+    status: () => {
+      record({ type: 'cuaStatus' })
+      return state.cuaAvailable ? { code: 'ok', prefs: { ...state.cuaPrefs } } : { code: 'unavailable' }
+    },
+    set: async (name, value) => {
+      record({ type: 'cuaSet', name, value })
+      if (state.cuaSetThrows) throw new Error('cua set boom')
+      if (!state.cuaAvailable) return { code: 'unavailable' }
+      state.cuaPrefs = { ...state.cuaPrefs, [name]: value }
+      return { code: 'ok', value, saved: !state.cuaSaveFailed }
+    },
+  }
+
   const attachments: FakeAttachments = {
     calls,
     async saveImage(input) {
@@ -498,6 +530,7 @@ export function createHost(overrides: HostOverrides = {}): FakeHost {
   if (overrides.output) Object.assign(output, overrides.output)
   if (overrides.ctx) Object.assign(ctx, overrides.ctx)
   if (overrides.presentation) Object.assign(presentation, overrides.presentation)
+  if (overrides.cua) Object.assign(cua, overrides.cua)
 
   // 假宿主：session 缺 init/release、ctx 缺 logger/on/agents 等服务（input 不消费），按接口视图注入。
   // 假 discardStaged：只记录路径，不碰文件系统。
@@ -519,6 +552,7 @@ export function createHost(overrides: HostOverrides = {}): FakeHost {
     interactions,
     presentation,
     discardStaged,
+    cua,
   })
 
   return {
@@ -537,6 +571,7 @@ export function createHost(overrides: HostOverrides = {}): FakeHost {
     session,
     output,
     interactions,
+    cua,
     ctx,
     logger,
     presentation,

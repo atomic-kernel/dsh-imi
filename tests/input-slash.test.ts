@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  parseIndexToken, parsePendingArgs, parseSessionsWindow, parseSlash, parseTreeWindowSpec,
+  parseCuaArgs, parseIndexToken, parsePendingArgs, parseSessionsWindow, parseSlash, parseTreeWindowSpec,
 } from '../dist/src/input/slash.js'
 import { createHost } from './input-helpers.js'
 
@@ -174,4 +174,21 @@ test('empty and whitespace-only input are ignored (non-bubbles are rejected upst
   await host.controller.handleInput('   \n ')
   assert.deepEqual(host.calls, [])
   assert.equal(host.warnings.length, 0)
+})
+
+test('parseCuaArgs: bare = status; on|off = main switch; named switches take on|off', () => {
+  assert.deepEqual(parseCuaArgs(''), { kind: 'status' })
+  assert.deepEqual(parseCuaArgs('   '), { kind: 'status' })
+  assert.deepEqual(parseCuaArgs('on'), { kind: 'set', name: 'enabled', value: true })
+  assert.deepEqual(parseCuaArgs(' off'), { kind: 'set', name: 'enabled', value: false })
+  assert.deepEqual(parseCuaArgs('system-input\u2005on'), { kind: 'set', name: 'systemInput', value: true })
+  assert.deepEqual(parseCuaArgs('danger-full-access off'), { kind: 'set', name: 'dangerFullAccess', value: false })
+})
+
+test('parseCuaArgs rejects bare sub-commands, unknown switches, extra tokens and non on/off values', () => {
+  for (const args of ['status', 'system-input', 'danger-full-access', 'on off', 'foo on', 'on extra',
+    'system-input on extra', 'system-input maybe', 'danger-full-access yes', 'ON',
+    'constructor on', 'toString off', '__proto__ on', 'hasOwnProperty off']) {
+    assert.equal(parseCuaArgs(args), null, `args=${JSON.stringify(args)}`)
+  }
 })

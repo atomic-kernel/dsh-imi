@@ -63,6 +63,7 @@
 - [Agent preset](dsh-tui-presets.md)：官方名册来源与注册、preset-patch 行、`/preset` 与 `switchPreset`、`agentPresets` 服务面（按 0.21.3 写成，无 0.20.2 行号）。
 - [会话树、分叉与时间回溯](dsh-tui-tree-fork-rewind.md)：`/tree` / `/fork` / `/rewind` 的行为与实现：统一 create-with-seed 机制、切口算法（turnBoundary / rewindTarget / forkTarget）、三动作等价性、seed 构造与合成闭合、会话家族事实（按 0.21.2 源码写成）。
 - [图片 / 文件附件](dsh-attachments.md)：DSH `ctx.attachments` 子系统——输入图片 / 输入文件 / 输出图片三条链路、会话日志里的 block 形状、官方 `experimental/im` 的入站出站做法、暂存与落盘细节，以及 dsh-imi 实现前的现状（按 0.3.0-rc.4 源码写成）。
+- [Computer Use（cua）栈](dsh-cua.md)：`cua.patch.yml` 的 7 行、`ui-cua` 的 volatile 开关、`blockSystemInput` 的确切语义、走 User Questions 的审批与超时、不询问的两个办法、config editor 的运行时写入规则（按 0.3.0-rc.4 写成）。
 - [证据索引](evidence-index.md)：所有关键路径和行号。
 
 ## 外部 IM 协议调研

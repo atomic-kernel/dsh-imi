@@ -20,6 +20,15 @@
       name: '@deepseek-ai/dsh-cordis-host-runner'
       disabled: !!js "[...ctx.loader.entries()].some(entry => entry.options.id === 'cordis-host-runner' && entry.options.name === '@deepseek-ai/dsh-cordis-host-runner' && !entry.disabled)"
 
+    # Computer Use 的开关载体行，与 dsh-web-app 的 cua.patch.yml 是同一行：`/cua on|off` 和
+    # `/cua system-input on|off` 经宿主 config editor 改它的 volatile 配置（enabled /
+    # blockSystemInput），覆盖项写进 profile 自己的 cordis.patch.yml——与 dsh web 同款。
+    # 其余 cua 行（cua-runtime 分组）不在这里复制：src/cua.ts 启动时引用宿主安装里的
+    # cua.patch.yml 挂载。
+    - id: ui-cua
+      name: '@deepseek-ai/dsh-cua'
+      disabled: !!js "process.platform !== 'darwin' && process.platform !== 'win32'"
+
     - id: dsh-imi
       name: '@deepseek-harness-imi/dsh-imi'
       config:

@@ -16,6 +16,7 @@
 /effort <effort>
 /permission [名称]
 /preset [id|status]
+/cua [on|off | system-input on|off | danger-full-access on|off]
 /esc
 /pending [add <消息内容> | list | remove <编号>]
 /skills
@@ -37,6 +38,7 @@
 - `/stop`、`/cancel`、`/whoami` 已删除；`/tree-list` 已改名为 `/trees`，不保留旧名，输入旧名按普通文本处理。
 - `/rewind`、`/fork`、`/tree`、`/trees` 管理会话家族（rewind/fork 产生的分支）；家族与分支语义见 [窗口与会话](window-and-sessions.md) §5.5。`/trees` 只读查看；`/tree` 只做回退；分支切换走 `/resume`。
 - `/set-window-here` 是唯一由 backend 处理的命令（不是核心命令）：`/help` 列出它，但核心不执行；在哪个聊天发送就把窗口固定到哪里并回 `[窗口] 已固定在此处。`；详见 [消息与输入](messages-and-output.md) §1 与本文 §3。
+- `/cua` 管理操作电脑（DSH Computer Use）的三个开关；只切换 dsh-imi 自己挂载的 cua，详见本文 `/cua` 一节。
 - 一次用户气泡最多处理一条核心命令；核心命令本身不作为 agent user message（唯一例外：`/pending [add] <消息内容>` 产生一条普通用户消息，见 `/pending`）。
 - 命令名语法：`/` + 小写字母开头、可含小写字母/数字/`_`/`-`，后面必须是空白或结束。空白指任意空白字符，不限于普通空格：部分客户端在联想补全命令后会插入 `U+2005` 之类的空白，`/trees` 后跟它仍识别为 `/trees`。紧跟命令名的空白不计入参数；需要拆分多个参数的命令，参数之间也按任意空白字符分隔。问卷等待时的 `/reply` 同样适用。
 - 斜杠输入只查核心命令；命中即执行，未命中时按普通文本处理：running 时是插话，空闲时是 followup。
@@ -68,6 +70,7 @@
 | `/effort` | 允许 | 下一步生效 |
 | `/permission` | 允许 | 立即生效 |
 | `/preset` | **拒绝** | 运行中不能切换；先 `/esc`；已经开始的会话只保存下一次默认 |
+| `/cua` | **拒绝** | 运行中不改 cua 开关（关掉会当场撤回模型正在用的工具）；先 `/esc` |
 | `/esc` | 允许 | 分层中断，见 input-turn-control |
 | `/pending` | **仅回合运行中可用** | 门禁是“存在开放回合”，比“运行中”更严：空闲、无会话、idle 手动压缩中、turn 间隙都拒绝；见 `/pending` |
 | `/skills` | 允许 | 实时输出；不需要会话 |
@@ -86,12 +89,12 @@
 
 - 核心命令优先于插话。核心命令被拒绝时回错误，不退化成插话。
 - 等待审批/问卷时，上表命令不适用：审批只接受 `允许`/`拒绝` 和 `/esc`；问卷只接受选项序号、`/reply <自定义回答>` 和 `/esc`（例外：`/set-window-here` 由 backend 处理，模态期间同样有效，见 §3）。
-- idle 手动压缩进行中：`/new`、`/resume`、`/goal`、`/compact`、`/preset`、`/rewind`、`/fork`、`/tree` 都拒绝，回 `压缩进行中，先 /esc 取消压缩。`；不取消压缩、不等待 `compaction/end`；`/trees` 只读，压缩中可用；`/pending` 在 idle 压缩中同样拒绝（没有开放回合），回它自己的门禁文案。`/esc` 取消压缩后该 gate 立即清除，不等 end；迟到的 end 忽略。
+- idle 手动压缩进行中：`/new`、`/resume`、`/goal`、`/compact`、`/preset`、`/cua`、`/rewind`、`/fork`、`/tree` 都拒绝，回 `压缩进行中，先 /esc 取消压缩。`；不取消压缩、不等待 `compaction/end`；`/trees` 只读，压缩中可用；`/pending` 在 idle 压缩中同样拒绝（没有开放回合），回它自己的门禁文案。`/esc` 取消压缩后该 gate 立即清除，不等 end；迟到的 end 忽略。
 - `/resume` 目标=当前会话时不中断、不 reset；上表的“先中断旧 turn”只适用于实际切换。校验失败保留当前会话；实际切换时先 abort、释放旧会话，再加载目标；加载失败不回退旧会话。
 
 ## 3. 各命令
 
-- 命令回复：dsh-imi 生成的多行列表（`/help`、`/status`、`/sessions`、`/models`、`/skills`、`/preset`、`/rewind` 列表、`/pending list`）在 markdown 下用空行连接；宿主透传的 `result.text`（`/goal`、`/compact`）原样显示，不做段落化或改写。例外：`/trees` 的树文本在 markdown 下整体放进一个 `text` 代码块，见 `/trees`。
+- 命令回复：dsh-imi 生成的多行列表（`/help`、`/status`、`/sessions`、`/models`、`/skills`、`/preset`、`/cua`、`/rewind` 列表、`/pending list`）在 markdown 下用空行连接；宿主透传的 `result.text`（`/goal`、`/compact`）原样显示，不做段落化或改写。例外：`/trees` 的树文本在 markdown 下整体放进一个 `text` 代码块，见 `/trees`。
 
 ### `/help`
 
@@ -109,6 +112,7 @@
 /effort <effort> — 设置推理强度
 /permission [名称] — 查看/切换权限
 /preset [id|status] — 查看/切换 Agent preset
+/cua [on|off | system-input on|off | danger-full-access on|off] — 查看/设置操作电脑（Computer Use）
 /esc — 中断/取消当前交互或回合
 /pending [add <消息内容> | list | remove <编号>] — 回合运行中排队、查看、撤回排队消息
 /skills — 列出可用 skills
@@ -246,6 +250,45 @@ ctx: 13k/64k (20%)
 - 已经是当前：`当前已经是 preset：<id>。`
 - 默认偏好写入失败时明确提示“默认偏好写入失败”；preset 切换本身仍生效。
 - 详见 [Agent presets 与 `/preset`](agent-presets.md)。
+
+### `/cua [on|off | system-input on|off | danger-full-access on|off]`
+
+管理操作电脑（DSH Computer Use）的三个相互独立的开关。cua 的工具、应用授权与系统键鼠确认由 DSH 提供；
+dsh-imi 只负责挂载和开关。
+
+- 无参数：显示三个开关的当前值，例如
+
+  ```text
+  cua: on
+  system-input: off
+  danger-full-access: off
+  ```
+
+- `/cua on|off`：操作电脑总开关，对应 Web 的“Computer use”插件开关。`off` 时模型拿不到 cua 工具
+  （正在运行的应用授权保留），`on` 恢复；立即生效，不需要重启。
+- `/cua system-input on|off`：是否允许模型请求使用**系统**鼠标和键盘，对应 Web 的“允许请求使用系统鼠标和键盘”。
+  它只管 `mouseMove`、`toggleMouse`、`click`、`drag`、`pressKey`、`sendKeyEvent` 的显式“系统输入”选项；
+  `off`（默认）时模型看不到也用不了这个选项。**`off` 不是只读模式**：对已授权的应用，输入文字、粘贴、
+  滚动、截图和读取界面元素仍可用（Windows 上输入、粘贴、滚动本身就走系统输入）。`on` 后首次使用系统键鼠时
+  仍会询问一次（每个会话一次），除非 `danger-full-access` 为 `on`。
+- `/cua danger-full-access on|off`：对 cua 不再询问——应用访问、系统键鼠、首次使用提示都自动同意
+  （应用访问按“本次会话允许”同意）。它只影响 cua 的提问，与 `/permission` 无关：`/permission danger-full-access`
+  不会放行 cua，本开关也不改变其它工具的审批。默认 `off`。**开启后，任何能驱动 bot 的人都能让模型不经询问
+  操作这台电脑上的应用，生产环境务必先填 `allowedUsers`。**
+- 切换成功回该开关的新值，例如 `/cua system-input on` 回 `system-input: on`。偏好写入失败时值已经生效，
+  回复追加 `（偏好写入失败）`。
+- 运行中回 `当前回合运行中，先 /esc 中断后再 /cua。`；idle 手动压缩中回 `压缩进行中，先 /esc 取消压缩。`；
+  四种写法（含不带参数的 `/cua`）都受此门禁。
+- 其它参数回 `用法：/cua | /cua on|off | /cua system-input on|off | /cua danger-full-access on|off`。
+- cua 不可用时（四种写法都）回 `cua 不可用。`：当前 DSH 安装没有 `@deepseek-ai/dsh-web-app`、
+  当前平台不是 Windows/macOS、宿主没有 config editor，或 `ui-cua` 行被禁用。profile 自己的
+  `cordis.patch.yml` 已声明 `cua-runtime` 分组时，dsh-imi 不再挂第二份：开关仍可用，确认超时由该文件负责。
+- cua 的确认（应用访问、系统键鼠）以问卷形式出现，选项由 DSH 给出，回复选项序号；这类问题不接受
+  `/reply`，`/esc` 等于拒绝。dsh-imi 没有倒计时卡片，所以 cua 的确认在 IM 里一直等待回答，不会超时。
+- `/cua on|off` 与 `/cua system-input on|off` 与 dsh web 是同一条通路：改 `ui-cua` 行的配置，覆盖项由宿主写进
+  profile 自己的 `cordis.patch.yml`（`- id: ui-cua` / `name: "@deepseek-ai/dsh-cua"` / `config: { enabled,
+  blockSystemInput }`），重启后保持。`/cua danger-full-access` 保存在 `~/.dsh-imi/cua.json`（见 §6）。
+- 仅支持 Windows 与 macOS；Windows 需要已登录且未锁定的桌面会话。
 
 ### `/esc`
 
@@ -585,12 +628,16 @@ dsh plugin --profile <profile-name> add <dsh-imi源码目录>
 ~/.dsh-imi/effort.json       { reasoningEffort }
 ~/.dsh-imi/permission.json   { permissionPreset }
 ~/.dsh-imi/agent-preset.json { preset }
+~/.dsh-imi/cua.json           { dangerFullAccess }
 ~/.dsh-imi/window.json       { outputIntervalSec, showTools, showToolsResult,
                                showThinking, showCompactSummary: { maxLines }, showSubagentResult }
 ```
 
 - model/effort/permission/preset 用户级共享，只共享“下一次新会话的默认值”，不覆盖另一个进程的活动会话。
 - 优先级：model/effort/permission/preset 为共享偏好 > profile 配置 > DSH 默认；窗口属性为 `window.json` > profile 配置/默认值。
+- `cua.json` 只保存 `/cua danger-full-access` 开关（`dangerFullAccess`，布尔值，默认 `false`，与 Web 一致）；
+  缺失或损坏按默认值处理。`/cua on|off` 与 `system-input` 不在偏好里：它们是 profile `cordis.patch.yml` 中
+  `ui-cua` 行的配置（与 dsh web 同款）。
 - `/model`、`/effort`、`/permission` 写偏好 + 窗口；有活动会话时按 running gate 应用。
 - `/new` 重新读共享偏好；`/resume` 会话覆盖显示但不回写偏好；两者都不重读 `window.json`。
 - `window.json` 是窗口属性，不是“下一次新会话默认值”：启动时读取并应用到当前窗口，命令修改立即写回；缺失/损坏字段逐项回退到 profile 配置或默认值。多个 bot 进程共享同一文件，运行中不跨进程同步，last-write-wins。

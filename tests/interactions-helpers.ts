@@ -105,10 +105,12 @@ export interface QuestionRequestView {
   [key: string]: unknown
 }
 
-/** createHarness 选项：main = 主 agent 身份对象（任意形状）；getMainAgent 可替换判定。 */
+/** createHarness 选项：main = 主 agent 身份对象（任意形状）；getMainAgent 可替换判定；
+ *  getDangerFullAccess = `/cua danger-full-access` 的开关（缺省关）。 */
 export interface HarnessOptions {
   main?: unknown
   getMainAgent?: () => Agent | null
+  getDangerFullAccess?: () => boolean
 }
 
 /** wire 后的 interactions + fakes（Sent 事件回发已接线）。 */
@@ -285,7 +287,7 @@ export function hostErrorShape(error: unknown): { name: unknown; message: unknow
 }
 
 /** 构造 wire 后的 interactions + fakes（Sent 事件回发已接线）。 */
-export function createHarness({ main = {}, getMainAgent }: HarnessOptions = {}): InteractionsHarness {
+export function createHarness({ main = {}, getMainAgent, getDangerFullAccess }: HarnessOptions = {}): InteractionsHarness {
   const fake = makeFakeCtx()
   const machine = makeFakeMachine()
   const logger = makeLogger()
@@ -297,6 +299,7 @@ export function createHarness({ main = {}, getMainAgent }: HarnessOptions = {}):
     machine,
     getMainAgent: getMainAgent ?? (() => mainAgent as Agent | null),
     logger,
+    getDangerFullAccess,
     // 单测无事件循环：PromoteInteraction 标记同步消费（等价 machine-event-pump 的
     // drain-on-push）；真实 loop 的顺序语义由 interactions-events 的队列用例覆盖。
     pushEvent(event) {
