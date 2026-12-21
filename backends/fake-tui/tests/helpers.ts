@@ -17,6 +17,8 @@ import {
   type DirectMessage,
   type GroupMessage,
 } from '../src/protocol/index.js'
+import type { Bubble } from '../../../src/backends.js'
+import { bubbleToText } from '../../shared/src/bubble.js'
 import { createRuntime, type Runtime } from '../src/runtime.js'
 
 export interface LogEntry {
@@ -224,13 +226,15 @@ export interface Harness {
   runtime: Runtime
   fake: FakeClient
   core: string[]
+  /** 每条气泡的引用文本；没有引用时 undefined。 */
+  quotes: Array<string | undefined>
   logger: TestLogger
 }
 
 export interface HarnessOptions {
   config?: Partial<BackendConfig>
   script?: RequestScript
-  input?: (text: string) => unknown
+  input?: (bubble: Bubble, quote?: Bubble) => unknown
   sendTimeoutMs?: number
   /** Log the bot in right away (default true). */
   login?: boolean
@@ -240,16 +244,20 @@ export async function setupRuntime(options: HarnessOptions = {}): Promise<Harnes
   const fake = createFakeClient(options.script)
   const logger = silentLogger()
   const core: string[] = []
+  const quotes: Array<string | undefined> = []
   const runtime = createRuntime({
     config: { host: '127.0.0.1', port: 7474, username: 'dshbot', password: 'botpass1234', allowedUsers: [], ...options.config },
     logger,
-    input: options.input ?? ((text: string) => void core.push(text)),
+    input: options.input ?? ((bubble: Bubble, quote?: Bubble) => {
+      core.push(bubbleToText(bubble))
+      quotes.push(quote === undefined ? undefined : bubbleToText(quote))
+    }),
     createClient: fake.createClient,
     sendTimeoutMs: options.sendTimeoutMs,
   })
   await runtime.start()
   if (options.login !== false) fake.login()
-  return { runtime, fake, core, logger }
+  return { runtime, fake, core, quotes, logger }
 }
 
 export function groupMessage(overrides: Partial<GroupMessage> = {}): GroupMessage {

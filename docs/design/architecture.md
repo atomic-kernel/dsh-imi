@@ -3,7 +3,7 @@
 > 本文只保留设计原则、进程/窗口边界和文档分工。
 > 用户可见的最终行为在 [requirements](../requirements/README.md)；
 > core/backend API 在 [backend-contract.md](backend-contract.md)；
-> 事件队列与处理循环在 [output-flow.md](output-flow.md)；
+> 事件队列与处理循环在 [output-flow.md](output-flow.md)；图片 / 文件在 [media.md](media.md)；
 > DSH/dsh-tui 的事实与证据在 [research](../research/README.md)。
 
 ## 1. 定位
@@ -21,12 +21,13 @@ dsh-imi 是 DSH 的**界面/窗口**，不是第二套 agent、工具或配置�
 2. **一个 dsh 进程 = 一个 backend 实例 = 一个 bot 账号 = 一个前台窗口 = 最多一个会话。**
    一个进程只加载一个 backend、只登录一个账号；多个 bot 用多个进程；窗口同一时间只维护一个当前会话，
    切换时旧会话 dispose，不并存。
-3. **只有文本过界，依赖方向单向。**
+3. **只有气泡过界，依赖方向单向。**
    核心不知道平台 message id、sender、群/私聊、输出点和平台能力；backend 不知道
    DSH 会话、命令语义、agent 和审批语义；只可静态读取核心命令目录做输入补全。
    依赖方向 core → backend：backend 导出 `start`/`stop`/`send`，核心在 `start` 的
-   context 里注入 `input` 回调；backend 不 import 核心运行时模块（命令目录是只读
-   数据，不受此限）。核心只知道自己的 DSH `UserMessage` id，用于输出流控的插话
+   context 里注入 `input` 回调与 `stage` 暂存函数；backend 不 import 核心运行时模块、
+   不直接读写文件系统（命令目录是只读数据，不受此限）。媒体的数据流与接口见
+   [媒体](media.md)。核心只知道自己的 DSH `UserMessage` id，用于输出流控的插话
    锚点，不把它当作平台身份。唯一例外：`/set-window-here` 是 backend 自有命令
    （窗口物理位置是纯渠道概念，与 DSH 语义无关），在进入 core 前由 backend
    截获处理，见 [backend 合同 §15](backend-contract.md)；除它之外 backend
@@ -36,7 +37,7 @@ dsh-imi 是 DSH 的**界面/窗口**，不是第二套 agent、工具或配置�
    可替换 transcript、dock 等）时，先记录到需求定义记录，不自行发明。
    斜杠输入只查核心命令；未命中即当普通输入投递，与 dsh-tui 的可观察行为一致。
 5. **一次用户气泡 = 一次 input 回调 = 一次 dsh-tui 输入框 Enter 提交。**
-   多行、引用、附件仍是一条输入；backend 不得把一条用户气泡拆成多次 core 输入，
+   多行、引用、图片、文件仍是一条输入；backend 不得把一条用户气泡拆成多次 core 输入，
    也不得把多条用户气泡合并成一次输入。
 6. **一次 `/esc` = 按一次 Esc 键。**
    Esc 是分层的：先取消当前交互面板；没有面板且 agent 在运行时中断当前 turn；
@@ -46,9 +47,9 @@ dsh-imi 是 DSH 的**界面/窗口**，不是第二套 agent、工具或配置�
    timer、call registry、数据结构和算法；实现方式由实现者自由决定。
    例外：output-flow/status-flow 可以引用 DSH 事件名、生效 interval 和时序约束；具体数据结构、
    timer、算法仍只写在 design。
-8. **核心设计基线只保留三份文档。**
+8. **核心设计基线只保留四份文档。**
    设计原则/边界（本文）、core↔backend API（`backend-contract.md`）、事件队列与
-   处理循环（`output-flow.md`）。备选方案单独存放、明确标注不进入基线；其余内容
+   处理循环（`output-flow.md`）、媒体（`media.md`）。备选方案单独存放、明确标注不进入基线；其余内容
    都属于需求或研究，不写成实现设计。
 9. **输出是单窗口的取舍。**
    模型不感知消息来源；输出发给固定窗口（[backend 合同 §7](backend-contract.md)）。
@@ -82,7 +83,7 @@ IM 客户端 ── IM 协议 ── IM 服务器/网关
 │ dsh 进程（一个进程 = 一个 backend = 一个 bot = 一个窗口）  │
 │  ┌──────────────────────┐        ┌───────────────────────┐  │
 │  │ dsh-imi 核心         │◄──────►│ 选中的 backend 实现   │  │
-│  │ 窗口/命令/审批/输出  │ 文本+  │ 连接/过滤/引用/发送   │  │
+│  │ 窗口/命令/审批/输出  │ 气泡+  │ 连接/过滤/引用/发送   │  │
 │  │ （唯一事件队列/循环）│ 回调   │                       │  │
 │  └──────────────────────┘        └───────────────────────┘  │
 │              ▲                                               │
@@ -104,11 +105,11 @@ IM 客户端 ── IM 协议 ── IM 服务器/网关
 
 | 层 | 负责 |
 |---|---|
-| 核心 | 单事件队列与处理循环、单窗口、窗口设置、偏好、命令、审批/问答、会话创建/恢复、preset 选择/持久化、DSH Host 调用、输出流控、send actor |
-| backend | IM 连接/登录/重连、消息过滤、剔除 `@bot`、引用拼装、输出点与窗口固定（`/set-window-here` 截获 + 固定窗口过滤 + 固定回执）、长文本分段、顺序发送（串行合同）、平台限长/重试、可选的输入联想（只读核心命令目录） |
+| 核心 | 单事件队列与处理循环、单窗口、窗口设置、偏好、命令、审批/问答、会话创建/恢复、preset 选择/持久化、DSH Host 调用、输出流控、send actor、入站媒体 admission 与暂存文件、出站正文抽图与 `present` 文件 |
+| backend | IM 连接/登录/重连、消息过滤、剔除 `@bot`、引用拼装、平台媒体下载（流交 `stage`）与上传（流式）、带媒体气泡的物理拆分、输出点与窗口固定（`/set-window-here` 截获 + 固定窗口过滤 + 固定回执）、长文本分段、顺序发送（串行合同）、平台限长/重试、可选的输入联想（只读核心命令目录） |
 | DSH Host | agent、工具、会话、命令、permission、working directory、审批/问答 waterfall、agent preset 注册/挂载 |
 
-核心不负责：判断是否 `@`/私聊/引用、记录 sender/message id、维护输出点、平台分段、重放 `send`。
+核心不负责：判断是否 `@`/私聊/引用、记录 sender/message id、维护输出点、平台分段、重放 `send`、媒体转码 / 压缩 / 持久化（DSH 附件服务负责）。
 
 Agent preset 的实现边界：dsh-imi 在启动时从宿主安装读取官方 preset 声明
 （`@deepseek-ai/dsh-web-app/presets/<id>.patch.yml`；`!!js` 表达式不求值原样透传，注册锚
@@ -117,7 +118,7 @@ profile 的 `@deepseek-harness-imi/dsh-imi/preset-patch` 行，按 row id 替换
 DSH `agentPresets` 负责编译、激活、挂载和会话记录。dsh-imi 不实现工具/提示词，也不在会话
 切换时重放历史 preset 组成。
 
-backend 不负责：创建/恢复会话、解析命令、审批/问答业务语义、窗口状态、偏好文件。
+backend 不负责：创建/恢复会话、解析命令、审批/问答业务语义、窗口状态、偏好文件、附件 admission、暂存文件的写入与删除。
 
 ## 5. 安全与限制
 
@@ -131,7 +132,7 @@ backend 不负责：创建/恢复会话、解析命令、审批/问答业务语�
 - 机器人密码只从 backend 配置的环境变量读取，不写日志、不写偏好、不写窗口状态。
 - 一个窗口最多一个会话；切换后旧会话 dispose，没有后台会话。
 - 不支持向已经运行的 dsh 晚加载插件；插件必须随 dsh 同一次启动加载。
-- 暂不支持线程、图片/文件/富文本。
+- 暂不支持线程、富文本。图片 / 文件的设计见 [媒体](media.md)：入站暂存文件只在投递期间存在，正常退出时删除、崩溃残留不清扫；大小上限只来自平台。
 - preset 只注册官方四个 id；dsh-tui 的 `liangshen` 不在名册中。已开始的会话不能原地切换 preset。
 - preset-patch 行是 profile 配置，能执行 preset 内的插件配置；preset 不是安全沙箱。
 - 多个 bot 进程共享 `DSH_HOME` 的 sessions/credentials；`/sessions` 会看到所有 bot 的会话。
@@ -140,6 +141,7 @@ backend 不负责：创建/恢复会话、解析命令、审批/问答业务语�
 
 - [backend 合同](backend-contract.md)：三个导出函数、注入的 `input` 回调、核心命令目录、过滤、引用、输出点、串行发送、窗口固定与自有命令（§15）。
 - [事件队列与处理循环](output-flow.md)：单一事件队列、单串行处理循环、send actor、交互事件化、逐条丢失提示、唤醒归因、宿主行为假设。
+- [媒体](media.md)：图片 / 文件的数据流、核心内部接口、暂存文件规则、正文抽图、失败语义、决策记录。
 - [需求索引](../requirements/README.md)：窗口/会话、输入/插话/`/esc`、交互、输出、底栏、工具、命令。
 - [研究索引](../research/README.md)：DSH 事件序列、异步消息、dsh-tui 行为证据。
 - [fake-tui backend](../../backends/fake-tui/README.md)：本地聊天环境、配置、验证。

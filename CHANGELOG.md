@@ -3,6 +3,60 @@
 记录 dsh-imi 的用户可见变更；格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循语义化版本。
 
+## [未发布]
+
+### 新增
+
+- 图片 / 文件支持（对标 dsh-web）：一条 IM 消息里的文字 + 图片 + 文件按原顺序成为一次输入（引用回复的媒体一并交给模型，
+  引用文字以 `> ` 开头）；模型正文里的 `![](/abs/path)` 原位换成图片发回，`present` 交付的文件发回 IM；`/pending [add]`
+  可带附件，`/pending list` 显示排队消息的图片、文件只列名字。语音 / 视频等不支持的类型按 backend 留一行占位或忽略。
+  入站文件经 `~/.dsh-imi/inbound/<进程 uuid>/` 暂存后交给 DSH 附件库存档。已实现：telegram、feishu、qq、wechat、wecom、dingtalk、
+  discord、slack、whatsapp（`fake-tui` 只做签名切换）。设计与平台限制见 `docs/design/media.md` 与各 backend README。
+- `pwsh` 工具专用渲染：与 `bash` 同形——调用头是命令行（`description` 等其它参数不进调用头），结果拆成
+  stdout/stderr，末尾状态行不占行数额度，`[exit code: 0]` 不显示。DSH 的 pwsh 渲染器本就是 bash 渲染器的
+  twin，模型可见文本同形，所以两者共用一个模块，只差工具名与 markdown 多行命令的 fence 语言（`powershell`）。
+  `/show-tools`、`/show-tools-result` 的正则按工具名匹配：只写了 `^bash` 的规则不会隐藏 pwsh。
+
+### 变更
+
+- Node.js 要求从 `>= 22` 改为 `^24.22.3 || >=26.13.1`（与 DSH 0.3.0-rc.4 相同）；开发依赖
+  `@types/node` 升到 24。
+- `~/.dsh-imi/` 下的偏好文件（`model.json`、`effort.json`、`permission.json`、`agent-preset.json`、
+  `window.json`、`last-used.json`）改为原地覆盖，不再 temp + rename。Windows 下多个 bot 进程
+  同时读写同一文件时，不再因 rename 覆盖一个被打开的目标而写入失败（与 dsh-tui 的
+  `model.json` / `effort.json` 同法）。代价：进程在写入中途被杀、或多进程并发写交错时会留下
+  损坏文件，读取时按缺失回退默认值，下一次成功写入即恢复。
+- 构建合并到仓库根的 tsconfig：核心与全部 backend 由同一次 `tsc -p tsconfig.build.json`
+  （继承根 `tsconfig.json`）按仓库目录镜像编译到 `dist/`。
+  包入口随之从 `dist/index.js` 移到 `dist/src/index.js`，backend 的编译产物从源码旁的 `.js` 移到
+  `dist/backends/<短名>/`（`main` / `exports` 已更新，经包导出使用的不受影响；直接 import
+  `dist/` 内部路径的用法需要同步调整）。
+- 发布包不再附带 backend 的 `.ts` 源码，只含编译产物；运行时文件与之前一致。
+- 从包目录直接运行的脚本，路径相应变化（backend 的提示文案与各文档已同步）：
+  - 登录与凭据检查脚本：`node backends/<短名>/login/<脚本>.js` 改为
+    `node dist/backends/<短名>/login/<脚本>.js`；
+  - fake-tui 的聊天服务器与客户端：`node backends/fake-tui/app/…` 改为
+    `node dist/backends/fake-tui/app/…`。
+
+### 内部
+
+- backend 的测试不再编译：`npm run test:backends` 用 tsx 直接运行 `backends/*/tests/*.test.ts`
+  的源码，类型检查由根 `tsconfig.json` 负责（`npm run typecheck:test`）；它覆盖全部源码（含测试），
+  只做类型检查，也是编辑器使用的配置。`tsx` 是新增的开发依赖，不进入发布包。
+- `npm run build` 会先清空 `dist/` 再编译。更新到本版本后，已有的检出请手动删除一次旧的就地
+  编译产物 `backends/**/*.js`（它们不再被 `.gitignore` 忽略）。
+- 核心、验收、L4 与 tools 的测试全部改为 TypeScript（`tests/**/*.test.ts`、
+  `tools/*/tests/*.test.ts`），与 backend 测试同一约定：由 tsx 直接运行源码
+  （`npm run test:core`、`npm run test:l4`），类型检查由根 `tsconfig.json` 负责
+  （`npm run typecheck:test` 现覆盖全部测试）。测试只检查不编译，不进 `dist/` 与发布包；
+  核心 / L4 测试的运行时值仍取自 `dist/`（`npm test`、`npm run test:l4` 仍先构建）。
+  `scripts/*.mjs` 保持 JavaScript。测试用例与断言零变化。
+- TypeScript 的 `target` / `lib` 从 ES2023 升到 ES2024（Node 24 完整支持）。编译产物不变；
+  ES2024 的类型（`Object.groupBy`、`Promise.withResolvers`、`Set` 新方法等）可在源码中直接使用。
+- 源码允许 import `@deepseek-ai/*` 等 DSH 依赖，前提是 bare 包名在 `package.json` 的某个依赖段
+  声明（`@deepseek-ai/dsh*` 走 `peerDependencies` 供宿主兼容门校验，测试用的走 `devDependencies`）。
+  `foundation-imports` 的零导入源码扫描相应改为声明检查；本版本没有新增任何 DSH 导入。
+
 ## [0.2.2] - 2026-12-17
 
 ### 新增

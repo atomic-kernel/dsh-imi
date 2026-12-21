@@ -3,7 +3,7 @@
 // 登录成功后把登录凭据（登录凭据 creds 和一组密钥 keys）以单行 JSON 和一行可以直接执行的 export 命令
 // 输出到标准输出。不写任何文件；之后用这个环境变量启动 dsh。
 //
-//   node backends/whatsapp/login/login.js [--timeout <seconds>]
+//   node dist/backends/whatsapp/login/login.js [--timeout <seconds>]
 //
 // Baileys 和 qrcode-terminal 都在运行到这里时才加载；脚本不打印二维码的内容，账号只打印脱敏的形式。
 // 登录成功后凭据会打印到终端，它等同于账号的密钥。脚本不调用 logout()（那会移除手机上的关联设备）。
@@ -19,7 +19,7 @@ import type { WASocket } from '@whiskeysockets/baileys'
 import { defaultSleep, isRecord, reasonOf, withTimeout } from '../src/util.js'
 
 export const USAGE = `用法：
-  node backends/whatsapp/login/login.js [--timeout <seconds>]
+  node dist/backends/whatsapp/login/login.js [--timeout <seconds>]
 
 选项：
   --timeout <seconds>  整体登录超时，默认 180 秒；0 表示不限制

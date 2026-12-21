@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
+import { textBubble } from '../../shared/src/bubble.js'
 import { SlackApiError } from '../src/api.js'
 import {
   BOT_USER_ID,
@@ -33,13 +34,13 @@ test('lifecycle: a rejected bot token fails start', async () => {
   await assert.rejects(rejected.runtime.start(), /the bot token was rejected \(slack auth\.test failed \(HTTP 200\): invalid_auth\); check the environment variable/)
   const noUserId = makeFixture({ apiOptions: { auth: () => Promise.resolve({ userId: '', teamId: 'T1', scopes: [] }) } })
   await assert.rejects(noUserId.runtime.start(), /the bot token was rejected \(auth\.test returned no user_id\)/)
-  assert.equal(await rejected.runtime.send('x'), false)
+  assert.equal(await rejected.runtime.send(textBubble('x')), false)
   assert.equal(rejected.state.openCalls, 0, 'no connection is attempted without a bot id')
 })
 
 test('lifecycle: missing bot scopes are reported as a warning', async (t) => {
   const fixture = await started(t, { apiOptions: { auth: () => Promise.resolve({ userId: BOT_USER_ID, teamId: 'T1', scopes: ['chat:write'] }) } })
-  assert.ok(fixture.logger.warns().some((line) => /missing Slack scopes: app_mentions:read, im:history/.test(line)))
+  assert.ok(fixture.logger.warns().some((line) => /missing Slack scopes: app_mentions:read, im:history, files:read, files:write/.test(line)))
   const unknown = await started(t, { apiOptions: { auth: () => Promise.resolve({ userId: BOT_USER_ID, teamId: 'T1', scopes: [] }) } })
   assert.equal(unknown.logger.warns().length, 0, 'without the header nothing is claimed')
 })
@@ -71,7 +72,7 @@ test('lifecycle: stop during the start-up token check leaves no warning behind',
   await starting
   assert.deepEqual(fixture.logger.warns(), [], 'an aborted check is not a failure')
   assert.equal(fixture.state.openCalls, 0, 'no connection is attempted after stop')
-  assert.equal(await fixture.runtime.send('x'), false)
+  assert.equal(await fixture.runtime.send(textBubble('x')), false)
 })
 
 test('lifecycle: token and configuration errors while opening the connection are fatal', async (t) => {
@@ -194,5 +195,5 @@ test('lifecycle: stop closes the connection, ends the backoff and is idempotent'
   assert.deepEqual(live.sockets[0]?.closeCalls, [{ code: 1000, reason: 'backend stopped' }])
   live.sockets[0]?.frame(envelope(dm({ text: 'late' })))
   assert.deepEqual(live.inputs, [])
-  assert.equal(await live.runtime.send('x'), false)
+  assert.equal(await live.runtime.send(textBubble('x')), false)
 })

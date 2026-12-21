@@ -40,6 +40,7 @@ export const inject = [
   'agentDefaultModel',
   'agentPresets',
   'loader',
+  'attachments',
 ]
 
 const STREAM = Object.freeze({

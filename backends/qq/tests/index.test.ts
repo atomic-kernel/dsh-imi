@@ -3,10 +3,11 @@ import { readdir, readFile } from 'node:fs/promises'
 import test from 'node:test'
 
 import * as backend from '../src/index.js'
+import { textBubble } from '../../shared/src/bubble.js'
 
 import { makeLogger } from './helpers.js'
 
-const context = { logger: makeLogger(), input: () => {} }
+const context = { logger: makeLogger(), input: () => {}, stage: async () => '' }
 
 test('index: exports exactly the three backend contract functions', () => {
   const functions = Object.keys(backend).filter((key) => typeof (backend as Record<string, unknown>)[key] === 'function')
@@ -18,10 +19,11 @@ test('index: a missing logger or input fails start with the contract message', a
   await assert.rejects(backend.imi_backend_start({}, { input: () => {} } as never), /imi_backend_start: missing context\.logger/)
   await assert.rejects(backend.imi_backend_start({}, { logger: { info: 'nope' } } as never), /imi_backend_start: missing context\.logger/)
   await assert.rejects(backend.imi_backend_start({}, { logger: makeLogger() } as never), /imi_backend_start: missing context\.input/)
+  await assert.rejects(backend.imi_backend_start({}, { logger: makeLogger(), input: () => {} } as never), /imi_backend_start: missing context\.stage/)
 })
 
 test('index: send before start and stop without start are safe', async () => {
-  assert.equal(await backend.imi_backend_send('nobody started me'), false)
+  assert.equal(await backend.imi_backend_send(textBubble('nobody started me')), false)
   await backend.imi_backend_stop()
 })
 
@@ -40,12 +42,13 @@ test('index: missing credentials fail start before anything is connected', async
   }
 })
 
-test('index: the compiled backend never imports the SDK statically', async () => {
+test('index: no source file imports the SDK statically', async () => {
   const directory = new URL('../src/', import.meta.url)
   for (const file of await readdir(directory)) {
-    if (!file.endsWith('.js')) continue
+    if (!file.endsWith('.ts')) continue
     const source = await readFile(new URL(file, directory), 'utf8')
-    assert.doesNotMatch(source, /^\s*import\s[^;]*@tencent-connect/m, `${file} must not statically import the SDK`)
-    assert.doesNotMatch(source, /^\s*export\s[^;]*from\s+['"]@tencent-connect/m, `${file} must not re-export the SDK`)
+    // `import type` / `export type` are erased when compiling, so they never load the SDK.
+    assert.doesNotMatch(source, /^\s*import\s+(?!type\b)(?:[^'"]*from\s+)?['"]@tencent-connect/m, `${file} must not statically import the SDK`)
+    assert.doesNotMatch(source, /^\s*export\s+(?!type\b)[^'"]*from\s+['"]@tencent-connect/m, `${file} must not re-export the SDK`)
   }
 })

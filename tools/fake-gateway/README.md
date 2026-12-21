@@ -20,7 +20,7 @@ test-acceptance 推荐直接 import，在同一进程里起停网关：
 
 ```js
 // 从 tests/acceptance/ 或 tests/helpers/ 文件出发：
-import { createFakeGateway } from '../../tools/fake-gateway/src/index.mjs'
+import { createFakeGateway } from '../../tools/fake-gateway/src/index.js'
 
 const gateway = await createFakeGateway({ scenario: 'text' })
 // gateway.url === 'http://127.0.0.1:<随机端口>'
@@ -76,7 +76,7 @@ overlay 里一起重述（通常测试 profile 保持默认即可）。
 ## 2. CLI（手动 smoke）
 
 ```sh
-node tools/fake-gateway/src/cli.mjs --port 0 --scenario text
+node --import tsx/esm tools/fake-gateway/src/cli.ts --port 0 --scenario text
 # stdout 一行：
 {"url":"http://127.0.0.1:51234","port":51234,"scenario":"text"}
 # 保持运行，Ctrl-C 退出。可选：--host、--scenario-dir、--help
@@ -264,17 +264,18 @@ assert.equal(chat.body.output_config.effort, 'high')
 ## 5. 测试
 
 ```sh
-node --test tools/fake-gateway/tests/*.test.mjs
+node --import tsx/esm --test tools/fake-gateway/tests/*.test.ts
 ```
 
 覆盖：协议帧顺序、场景校验/匹配、HTTP 集成（title/compaction 默认、错误、abort、gate、
 控制面、reset、limit），以及 CLI 冒烟。
+测试与 fake-gateway 源码都是 TypeScript，由 tsx 直接运行（`npm run test:core` 已包含）。
 
 可选的“真实 DSH adapter”兼容 smoke：
 
 ```sh
 DSH_LLM_DEEPSEEK_PATH=/path/to/dsh-llm-deepseek/lib/index.js \
-  node --test tools/fake-gateway/tests/adapter-smoke.test.mjs
+  node --import tsx/esm --test tools/fake-gateway/tests/adapter-smoke.test.ts
 ```
 
 默认尝试本机 `/usr/local/lib/node_modules/@deepseek-ai/dsh/.../dsh-llm-deepseek/lib/index.js`；

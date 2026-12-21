@@ -352,3 +352,123 @@ client.replyStream(frame, streamId, content, finish)                        // �
 - **智能机器人（API 模式 / 长连接）**：官方文档**没有**写明每个企业或每个成员最多能创建多少个智能机器人——**未确认**。平台侧限制的是**谁能创建**（§3.1 的「可配置长连接方式接入的成员」权限），不是数量。
 - 查过的页面（访问日期均为 2026-12-18）：开发者文档 https://developer.work.weixin.qq.com/document/path/101039（「智能机器人 → 概述」：*API设置* / *接收回调与被动回复*）、https://developer.work.weixin.qq.com/document/path/101463（「智能机器人长连接」：*概述* / *长连接配置说明*）、https://developer.work.weixin.qq.com/document/path/101468（「API模式机器人文档使用说明」）、https://developer.work.weixin.qq.com/document/path/101521（「自建应用与智能机器人的对接」）、https://developer.work.weixin.qq.com/document/path/100719（「接收消息」）、https://developer.work.weixin.qq.com/document/path/101031（「被动回复消息」）；帮助中心 https://open.work.weixin.qq.com/help2/pc/21704（「API模式机器人」目录，共 8 条）、https://open.work.weixin.qq.com/help2/pc/21653（「创建智能机器人时出现报错提示的处理方式」——列了 6 种报错，没有“数量达上限”）、https://open.work.weixin.qq.com/help2/pc/21669（「长连接方式智能机器人创建权限管理」）、https://open.work.weixin.qq.com/help2/pc/21661（「通过长连接配置智能机器人」）。
 - **能否提升**：以上页面都没有提额、认证或申请提高数量的说明——**未确认**存在提额途径。
+
+## 9. 媒体与引用：开放平台事实与参考（2026-12-20 补查）
+
+> 目的：为「图片 / 文件 + 引用」的设计（[设计 §11](../design/wecom.md#11-媒体与引用设计2026-12-20-追加)）核实平台事实。
+> 官方两页于 2026-12-20 重新抓取并逐段核对（[S35] 长连接、[S36] 接收消息；下文用「小节名」指页内标题）。SDK 事实来自仓库已安装的
+> `@wecom/aibot-node-sdk@1.0.7` 的编译产物 `node_modules/@wecom/aibot-node-sdk/dist/index.esm.js` 与 `dist/types/*.d.ts`（[S49]–[S51]，
+> 行号以该产物为准，与 §1.1 引用的 GitHub `main`（1.0.6）源码行号不同）。dsh-im 事实来自仓库 `https://github.com/xmanrui/dsh-im`（commit 与 §1.1 相同，`608e46c`）。
+
+### 9.1 入站：消息类型与媒体结构体
+
+| `msgtype` | 投递场景 | 媒体结构体 | 可取的文字 | 来源 |
+| --- | --- | --- | --- | --- |
+| `text` | 群里 @机器人 / 单聊 | — | `text.content` | [S35][S36] |
+| `mixed` | 群里 @机器人 / 单聊 | `mixed.msg_item[]`，子项 `msgtype` **只有 `text` / `image` 两种** | 子项 `text.content` | [S35][S36][S51] |
+| `image` | **仅单聊** | `image: { url, aeskey }` | — | [S35][S36][S51] |
+| `file` | **仅单聊**，回调 **≤ 100 MB** | `file: { url, aeskey }` | — | [S35][S36][S51] |
+| `voice` | 仅单聊 | — | `voice.content`（转写文本） | [S35][S36] |
+| `video` | 仅单聊，≤ 100 MB | `video: { url, aeskey }` | — | [S35][S36] |
+
+- **`image` / `file` / `video` 结构体只有 `url` 和 `aeskey` 两个字段**：没有 `md5`，也没有文件名字段 [S36]「结构体说明」[S51] `message.d.ts:30-55`。
+  `aeskey` 是长连接模式**额外**返回的（回调地址模式用统一的 `EncodingAESKey`）；每个下载链接的 `aeskey` 唯一 [S35]「多媒体资源解密」。
+- **`mixed` 里没有 file 子项**：官方「图文混排」结构体与 SDK `MixedMsgItem` 都只有 `text` / `image` [S36][S51] `message.d.ts:56-64`；文件只以独立的
+  `msgtype: file` 消息出现。dsh-im 同样只从 `mixed` 取图片、从独立 `file` 消息取文件（`wecom-bridge.mjs:171-184`）[S53]。
+- **下载 URL**：5 分钟内有效 [S35][S36]。示例是腾讯云 COS 的预签名地址（`…cos.ap-guangzhou.myqcloud.com/<key>?sign=q-sign-algorithm%3Dsha1%26q-ak%3D…%26q-sign-time%3D1733467811%3B1733468111%26…%26q-signature%3D…`，
+  `q-sign-time` 跨度 300 s）[S36]。下载**不需要任何鉴权头**：SDK 用裸 GET（`index.esm.js:137-142`），dsh-im 的 `fetch` 也不带头（`wecom-bridge.mjs:271-287`）[S49][S54]。
+  host 是否固定未说明；dsh-im 只要求 `https:`（`wecom-bridge.mjs:272-275`）[S54]。
+- **加密方式**：AES-256-CBC，PKCS#7 填充至 **32 字节**的倍数，IV 取 aeskey 解码后的前 16 字节 [S35][S36]。aeskey 的编码官方没写；SDK 按 **Base64** 解码
+  （`Buffer.from(aesKey, 'base64')`，`index.esm.js:846`，注释「Base64 编码的 AES-256 密钥」`:834`）[S49]，即 44 个 Base64 字符 → 32 字节。
+- **入站文件名**：官方结构体没有。SDK 与 dsh-im 都从下载响应的 `Content-Disposition` 头解析（RFC 5987 `filename*=UTF-8''…` 优先，其次 `filename="…"`）
+  （`index.esm.js:143-159`；`wecom-bridge.mjs:258-269`）[S49][S54]。该头**没有官方文档依据——未查到**；dsh-im 另防御性地尝试 `file.filename ?? file.file_name ?? file.name`
+  （`wecom-bridge.mjs:340`），这两个字段在文档与 SDK 类型里都不存在 [S51][S55]。
+- **入站图片大小上限**：**未查到**（官方只给了文件 / 视频 100 MB）。
+- **引用**（`body.quote`）：结构体与消息体相同，`msgtype` 取 `text / image / mixed / voice / file / video`，带对应结构体（`file: { url }`）[S36]「引用」
+  [S51] `message.d.ts:70-84`。引用消息在群里 @机器人 或单聊都会投递 [S36]。长连接下 quote 内的 image / file 按同一规则带 `aeskey`
+  （「各消息类型的 body 结构与回调地址模式一致」+「image、file 和 video 结构体中会额外返回 aeskey」[S35]）；dsh-im 依赖这一点下载被引用的文件
+  （`wecom-bridge.mjs:201-210`）[S53]。被引用消息已撤回时 quote 的形态**未查到**。
+
+### 9.2 下载与解密：SDK 做了什么，能不能流式
+
+- `decryptFile(encryptedBuffer, aesKey)`（`index.esm.js:837-874`，随包导出 `:1543`）：key = `Buffer.from(aesKey, 'base64')`，IV = key 前 16 字节，
+  `createDecipheriv('aes-256-cbc', key, iv)`，`setAutoPadding(false)`，手工去 PKCS#7（末字节 `padLen` 须在 1–32 且填充字节一致）。**只接受整块 Buffer**，没有流式版本 [S49]。
+- `downloadFile(url, aesKey)`（`:1328-1348`）：调 `WeComApiClient.downloadFileRaw(url)`（axios，`responseType: 'arraybuffer'`，`:137-167`）**整块**下载，
+  从 `Content-Disposition` 取 `filename`，没给 `aesKey` 就原样返回，给了就 `decryptFile`。没有 `AbortSignal`、没有流式接口；HTTP 超时取
+  `WSClientOptions.requestTimeout`（默认 **10000 ms**，`:911`、`:124-133`、`:920`）[S49]。
+- **SDK 不提供流式解密，但 AES-256-CBC 算法本身可以流式**：`createDecipheriv('aes-256-cbc')` 的 `update(chunk)` 逐块吐出整块明文、`final()` 收尾；
+  关闭自动填充后只需扣留输出末尾 ≤ 32 字节、到 `final()` 后手工去填充——与 wechat 的 `decryptStream`（`backends/wechat/src/crypto.ts:30-38`）同一骨架，
+  差别只是 CBC 带 IV、填充块长 32 而非 16。密文总长不是 16 的倍数时 `final()` 抛错，天然的完整性检查。
+- dsh-im 的实践（`wecom-bridge.mjs:289-304`）[S54]：优先 SDK `downloadFile`；捕获到 axios 的 `Protocol "https:" not supported. Expected "http:"`
+  （某些宿主上 SDK 的 axios 走错 Node HTTP 适配器，`:229-248`）就回退到自己的 `fetch`（整块 `arrayBuffer`）+ SDK `decryptFile`。两条路都整块。
+- 平台允许入站文件到 100 MB（§9.1），整块下载意味着最多 ~100 MB 同时在内存里；入站图片没有官方上限。
+
+### 9.3 出站：`aibot_send_msg` 支持的消息类型与字段
+
+- 长连接文档「主动推送消息 → 请求字段说明」写 `body.msgtype` 支持 `template_card`、`markdown`，而同一页「消息类型格式说明」列出 **`template_card` / `markdown` /
+  `file` / `image` / `voice` / `video` 六种**，并给出各自的请求示例 [S35]；「回复普通消息」也写明支持「文件消息、语音消息、图片消息和视频消息」[S35]。
+  SDK `SendMsgBody = SendMarkdownMsgBody | SendTemplateCardMsgBody | SendMediaMsgBody`（`api.d.ts:382`）[S50]；dsh-im 生产环境用 `sendMediaMessage` 主动发图 / 发文件
+  （`wecom-bridge.mjs:596-659`）[S56]。结论：主动推送可以发 `image` / `file`。
+- **`image` / `file` 的字段是 `{ media_id }`，不是 base64**：`{ "msgtype": "image", "image": { "media_id": "MEDIA_ID" } }`、`{ "msgtype": "file", "file": { "media_id": "…" } }`，
+  `media_id` 来自「上传临时素材」（§9.4）[S35]；SDK `SendMediaMsgBody`（`api.d.ts:395-418`）[S50]。没有 `name`、caption 或引用字段；文件名只在上传时给（`filename`）。
+- **`base64 + md5` 形态只存在于流式回复的 `msg_item`**：`stream.msg_item[] = { msgtype: 'image', image: { base64, md5 } }`，仅 `finish=true` 时、最多 10 项、
+  base64 前 ≤ 10 MB、JPG / PNG（`api.d.ts:59-70`；SDK README `:613-623`）[S50][S52][S37]。而长连接文档明确「目前暂不支持 `msg_item` 字段」[S35]，
+  本 backend 也不用流式回复（设计 §4.1）。**结论：这条路不可用，也不需要。**
+- `chat_type`（1 单聊 / 2 群聊）与文字消息相同；SDK 的 `sendMediaMessage` 与 `sendMessage` 一样**不设 `chat_type`**（`index.esm.js:1301-1313`、`:1149-1156`）[S49]，
+  本 backend 继续自己带上（设计 §3.1）。
+
+### 9.4 上传临时素材：三步分片
+
+| 步骤 | `cmd` | 请求 `body` | 响应 `body` |
+| --- | --- | --- | --- |
+| 初始化 | `aibot_upload_media_init` | `type`（`file` / `image` / `voice` / `video`）、`filename`（≤ 256 字节）、`total_size`、`total_chunks`（≤ 100）、`md5`（可选） | `upload_id` |
+| 分片 | `aibot_upload_media_chunk` | `upload_id`、`chunk_index`（**从 0 开始**）、`base64_data` | — |
+| 完成 | `aibot_upload_media_finish` | `upload_id` | `type`、`media_id`、`created_at` |
+
+- 来源 [S35]「上传临时素材」。上限：`total_size` **最少 5 字节**；**图片 ≤ 10 MB**（png / jpg / jpeg / gif）、语音 ≤ 2 MB（amr）、视频 ≤ 10 MB（mp4）、
+  **普通文件 ≤ 20 MB**；单个分片 ≤ 512 KB（Base64 编码前）、最多 100 片；上传会话 30 分钟；`media_id` **3 天**有效；上传频率 **30 次/分钟、1000 次/小时**
+  （单个机器人，与会话的消息频率分开计）。分片可乱序、重复上传幂等、断线后 30 分钟内可续传；`md5` 官方为可选（「建议提供」，合并后校验）。
+- **`chunk_index` 从 0 开始**（官方文档）[S35]；SDK 类型注释写「从 1 开始」（`api.d.ts:442-443`）而实现从 0 起（`index.esm.js:1229`、`:1233`）[S50][S49]——以官方与实现为准。
+- SDK `uploadMedia(fileBuffer, options)`（`index.esm.js:1167-1266`；README `:269-299`）[S49][S52]：**只接受整块 `Buffer`**（分片用 `chunk.toString('base64')`，
+  `:1201`——`Uint8Array.prototype.toString` 不认编码参数，传 `Uint8Array` 会得到逗号分隔的字节数而不是 base64）；固定 512 KiB 分片，超过 100 片抛
+  `File too large`；总是计算并上传整块 MD5（`:1177`）；每个分片失败自动重试 2 次（500 / 1000 ms 退避，`:1203-1219`），按分片数 2–4 并发（`:1196`）；
+  init / finish 缺 `upload_id` / `media_id` 时抛 `Error`；每个 WebSocket 命令各自 5 s 回执超时（`replyAckTimeout`，`:229`、`:630-634`）；**没有中止手段**（无 signal）。
+  平台拒绝时 reject 的是回执帧 `{ errcode, errmsg }`（与 `sendMessage` 相同，设计 §4.3）。
+- **流式 vs 整读的分界**：平台协议是分片的，协议层允许流式（`stat` 得 `total_size` / `total_chunks`，逐 512 KiB 读文件 → base64 → `aibot_upload_media_chunk`；
+  `md5` 可省或两遍读），但 SDK 没有暴露逐片方法；`WSClient.reply(frame, body, cmd)`（`:1002-1005`）能发任意 `cmd`，可以当原始入口，但要自己生成 `req_id`、自己管三步。
+  平台上限只有 10 / 20 MB，整块读入的代价极小。
+- dsh-im：`client.uploadMedia(file.bytes, { type, filename })` → `client.sendMediaMessage(chatId, type, media_id)`，整块字节；`AbortSignal.timeout(120 s)`
+  包住两步（只是让等待提前结束，SDK 调用本身继续）（`wecom-bridge.mjs:86`、`:596-650`）[S56]。
+
+### 9.5 引用
+
+- 入站：结构见 §9.1。dsh-im 把 quote 的 `image`、`mixed` 图项、`file` 都当作可下载附件（`wecom-bridge.mjs:186-210`）[S53]，并且在回调被接受时**立即预取**
+  ——理由是 URL 只有 5 分钟，而一条消息可能在队列里排更久（`:1246-1277`）[S57]。
+- 出站：`aibot_send_msg` 没有引用参数（§6.4 已核实 [S35]）。不做。
+
+### 9.6 dsh-im 的 wecom 媒体做法要点
+
+- 入站：`imageContents`（`image` 消息 + `mixed` 图项）、`fileContents`（独立 `file` 消息）、quote 附件同源（`:171-210`）[S53]；下载整块，SDK 优先、`fetch` 回退（`:289-304`）[S54]；
+  文件名取 `Content-Disposition`，缺省 `'file'`（`:258-269`、`:335-358`）[S54][S55]；图片套 dsh-im 自己的 `maxBytes` 策略（`:306-333`）[S55]。
+- 出站：整块 `uploadMedia` + `sendMediaMessage`，120 s 超时（`:596-659`）[S56]。
+- 顺序：dsh-im 把文字与图片分开排队，引用图片并入正文图片但单独保留到命令路由之后（`:1249-1277`）[S57]。本 backend 不照搬：合同 §1 不重排、§6 quote 是独立气泡。
+
+### 9.7 上传形态结论
+
+- **入站**：SDK 只有整块路径；文件上限 100 MB 意味着整块 ≤ 100 MB 进内存，且 SDK 下载不可中止、HTTP 超时默认 10 s（可配）。算法可流式 → 设计建议自写
+  `fetch` + 流式 CBC 解密（图片仍整读，文件流式交 `stage`），见设计 §11.4 与拍板点 1。
+- **出站**：`media_id` 形态；平台上限 10 / 20 MB；SDK `uploadMedia` 整块 → **整读例外**（合同 §1），上限 = 平台上限，见设计 §11.6 与拍板点 2。
+
+### 9.8 本节新增来源
+
+| 编号 | 来源 |
+| --- | --- |
+| S49 | `@wecom/aibot-node-sdk@1.0.7`（仓库 `node_modules/@wecom/aibot-node-sdk/dist/index.esm.js`）：`decryptFile` `:837-874`（导出 `:1543`）；`downloadFileRaw` `:137-167`（axios 实例与默认超时 `:124-133`）；`downloadFile` `:1328-1348`；`uploadMedia` `:1167-1266`；`sendMediaMessage` `:1301-1313`；`sendMessage` `:1149-1156`；`reply(frame, body, cmd)` `:1002-1005`；`sendReply` 与回执超时 `:565-640`、`:229`；`WSClientOptions` 默认值 `:911-920` |
+| S50 | 同包 `dist/types/api.d.ts`：`ReplyMsgItem`（base64 / md5）`:59-70`；`SendMsgBody` `:382`；`SendMediaMsgBody` `:392-418`；`UploadMediaInitBody` `:420-431`；`UploadMediaChunkBody`（注释「从 1 开始」）`:438-445`；`UploadMediaFinishResult`（「3天内有效」）`:452-459` |
+| S51 | 同包 `dist/types/message.d.ts`：`ImageContent` / `FileContent` / `VideoContent` `:30-55`；`MixedMsgItem` `:56-64`；`QuoteContent` `:70-84` |
+| S52 | 同包 `README.md`：`uploadMedia` 说明 `:269-299`；`sendMediaMessage` `:321-335`；`downloadFile` 示例 `:339-348`；流式 `msg_item` base64 图 `:607-624` |
+| S53 | `dsh-im @ 608e46c:src/channels/wecom/wecom-bridge.mjs:171-210`（`imageContents` / `fileContents` / `quoteAttachments` / `quotedFileSources`） |
+| S54 | `dsh-im @ 608e46c:src/channels/wecom/wecom-bridge.mjs:229-304`（axios 协议错误回退、`contentDispositionName`、`fetchWecomMedia`、`downloadWecomMedia`） |
+| S55 | `dsh-im @ 608e46c:src/channels/wecom/wecom-bridge.mjs:306-373`（`imageSource` / `fileSource` / `wecomInboundMessage`） |
+| S56 | `dsh-im @ 608e46c:src/channels/wecom/wecom-bridge.mjs:86, 596-659`（`DEFAULT_FILE_UPLOAD_TIMEOUT_MS = 120_000`、`sendWecomMedia`、`sendWecomImage` / `sendWecomFile`） |
+| S57 | `dsh-im @ 608e46c:src/channels/wecom/wecom-bridge.mjs:1246-1277`（引用媒体随回调预取：URL 5 分钟过期） |

@@ -8,7 +8,7 @@
 // 通过即说明本地声明与真实接口一致。本配置不产出文件。
 
 {
-  "extends": "../../tsconfig.json",
+  "extends": "../../../tsconfig.json",
   "compilerOptions": {
     "noEmit": true
   },

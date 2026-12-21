@@ -76,6 +76,9 @@ function canonicalBundledId(id) {                                               
 - **纯 profile 树形态**（`dsh plugin add` 装进 profile；profile pnpm `autoInstallPeers: false`，optional
   peer 不安装）：实测 profile 树内没有 `dsh-web-app`，从 profile 目录与插件目录都 resolve 不到
   （MODULE_NOT_FOUND）。
+  - **2026-12-19 修正**：此结论与宿主的解析拦截矛盾（[profile 解析](dsh-profile-resolution.md)）——rc.4 实测
+    `dsh-web-app` 是 `@deepseek-ai/dsh` 的直接依赖，按机制应可从 profile 树内解析；当时实测很可能是在
+    dsh 进程外用裸 node 做的。待在 dsh 进程内复测后改写本条。
 
 ## 3. preset-patch 行
 
@@ -198,7 +201,7 @@ dsh-tui 的 `switchPreset` 绕过 `select()`（自己做锁定判定、自己 ap
 
 | # | 偏差 | 原因 |
 |---|---|---|
-| 1 | 解析入口不同（见表上行 3）：dsh-tui 依赖「与 dsh 并排安装」形态解析 yml（§2.3）；dsh-imi 以 `profileContext.installAnchor` 为第一锚 | dsh-imi 不声明 `dsh-web-app` peer（用户裁决；profile pnpm `autoInstallPeers: false` 也满足不了 optional peer，§2.3 实测纯 profile 树解析不到），插件永远装在 profile 树内，故取宿主事实源 `profileContext`（宿主自己派生 `DSH_INSTALL_DIR` 用的同一来源）——任何安装形态都指向宿主自己的 yml，天然不漂移 |
+| 1 | 解析入口不同（见表上行 3）：dsh-tui 依赖「与 dsh 并排安装」形态解析 yml（§2.3）；dsh-imi 以 `profileContext.installAnchor` 为第一锚 | dsh-imi 不声明 `dsh-web-app` peer（用户裁决；profile pnpm `autoInstallPeers: false` 也满足不了 optional peer；§2.3 当时实测纯 profile 树解析不到，该结论已在 §2.3 末修正、待复测），插件永远装在 profile 树内，故取宿主事实源 `profileContext`（宿主自己派生 `DSH_INSTALL_DIR` 用的同一来源）——任何安装形态都指向宿主自己的 yml，天然不漂移 |
 | 2 | 去重事实源：dsh-tui 扫 loader 行（§2.2 第 2 步）；dsh-imi 用 `registry.list()` 快照 | 简化；语义等价，注册失败有 per-id try/catch 兜底（历史行为，非本次引入） |
 | 3 | 不移植 `liangshen` packaged preset（§1） | dsh-imi 名册刻意排除（README / requirements 已文档化） |
 | 4 | 不移植 `deferRest` / `awaitBundledPresetsReady` 后台并行注册（§2.2 第 4 步） | dsh-imi 无 TUI 启动延迟压力，四个 preset 串行注册即可 |

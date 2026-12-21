@@ -1,16 +1,26 @@
 // WeChat backend runtime: the long-poll loop, inbound filtering, window
-// pinning, the reply-budget gate, segmented sending and stop (design §3–§4).
+// pinning, the reply-budget gate, media download / upload, segmented sending
+// and stop (design §3–§4, §13).
 //
 // The runtime never imports the HTTP client: `api` is injected, so tests run
 // it against a fake. The core serializes `send` calls (contract §1), so there
 // is no queue here; call order is bubble order.
 
+import type { Bubble, BubblePart, StageFn } from '../../../src/backends.js'
+import { mediaPlaceholder, textBubble } from '../../shared/src/bubble.js'
 import { segmentText } from '../../shared/src/segment.js'
+import { readFile, stat } from 'node:fs/promises'
+import { basename } from 'node:path'
 import { describeError, ilinkCodeOf, IlinkError } from './api.js'
+import type { MediaItem } from './api.js'
+import { aesEcbEncrypt, aesEcbPaddedSize, decryptEcb, decryptStream, md5Hex, randomAesKey, randomFileKey } from './crypto.js'
 import { CREDENTIALS_ENV, LOGIN_COMMAND } from './config.js'
 import type { BackendConfig } from './config.js'
 import type { Credentials } from './config.js'
-import { escapeAngleBrackets, extractBody, idString, isRecord, isWindowCommand, quoteBlock } from './text.js'
+import {
+  escapeAngleBrackets, extractBody, idString, isRecord, isWindowCommand, mediaRefs, quoteText,
+} from './text.js'
+import type { DownloadableRef, MediaRef } from './text.js'
 import type { IlinkApi } from './api.js'
 
 /** `sendmessage` calls allowed after one user message (an observed value, not a platform promise). */
@@ -21,6 +31,23 @@ export const TEXT_MAX = 1800
 export const SEND_DEADLINE_MS = 60_000
 /** Timeout of one `sendmessage` request. */
 export const HTTP_SEND_TIMEOUT_MS = 15_000
+/** One inbound media (response headers and the whole body) has this long; `stop()` ends it earlier (design §13.2). */
+export const DOWNLOAD_TIMEOUT_MS = 60_000
+/** Inbound files above `file_item.len` are not downloaded: the bubble gets a placeholder (design §13.2). */
+export const DOWNLOAD_FILE_MAX_BYTES = 200 * 1024 * 1024
+/**
+ * Whole-file limit of one outbound media part (contract §1 exception, noted in the README):
+ * `getuploadurl` needs the plaintext MD5 and the ciphertext length before the upload, so the file
+ * is read whole. Larger files become a placeholder without a request (design §13.6).
+ */
+export const UPLOAD_MAX_BYTES = 100 * 1024 * 1024
+/**
+ * Upper bound of one outbound media part's three requests. With the deadline below it never
+ * binds today (`SEND_DEADLINE_MS + MEDIA_BUDGET_MS` < this); it is kept as the documented cap.
+ */
+export const UPLOAD_TIMEOUT_MS = 300_000
+/** Added to the send deadline per outbound media part (design §13.6). */
+export const MEDIA_BUDGET_MS = 120_000
 /**
  * A message created this long before startup or earlier was received while dsh was not
  * running and is dropped. The margin tolerates a clock offset between this machine and
@@ -39,6 +66,8 @@ const TAG = '[dsh-imi:backend:wechat]'
 const SET_WINDOW_HERE = '/set-window-here'
 /** Copied per backend on purpose (backends/README.md §4). */
 const WINDOW_RECEIPT = '[窗口] 已固定在此处。'
+/** The line a video leaves in the bubble: it is announced, never downloaded (lead decision 1). */
+const VIDEO_NOTICE = '[视频]'
 /** Sent first when the user's next message opens a closed gate (design §4.3). */
 export const NOTICE_TEXT = Object.freeze({
   budget: '[微信] 上一轮有回复没能发出：微信对一条消息最多回复约 10 条。',
@@ -60,7 +89,8 @@ export interface Clock {
 export interface Runtime {
   start(): Promise<void>
   stop(): Promise<void>
-  send(text: string): Promise<boolean>
+  /** One logical bubble in part order (contract §1); `false` when a text part could not go out. */
+  send(bubble: Bubble): Promise<boolean>
 }
 
 export interface RuntimeDeps {
@@ -68,12 +98,22 @@ export interface RuntimeDeps {
   credentials: Credentials
   logger: RuntimeLogger
   /** The core's inbound callback: sync enqueue, never rejects. */
-  input: (text: string) => void | Promise<void>
+  input: (bubble: Bubble, quote?: Bubble) => void | Promise<void>
+  /** The core's staging of inbound files (contract §16): the download stream goes in, a temp path comes out. */
+  stage: StageFn
   /** The platform calls the runtime makes; tests inject a fake with the same shape. */
-  api: Pick<IlinkApi, 'getUpdates' | 'sendText' | 'notifyStart' | 'notifyStop'>
+  api: Pick<IlinkApi, 'getUpdates' | 'sendText' | 'notifyStart' | 'notifyStop' | 'getUploadUrl' | 'uploadCdn' | 'sendMedia'>
+  /** Downloads inbound media from the CDN; defaults to the global fetch (design §13.4). */
+  fetch?: FetchLike
   /** Test seam; defaults to the real clock. */
   clock?: Clock
+  /** Test seams for the media limits; the constants above are the defaults and are not configurable. */
+  downloadTimeoutMs?: number
+  uploadTimeoutMs?: number
+  mediaBudgetMs?: number
 }
+
+export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>
 
 /** Why sends are currently blocked until the pinned user's next message (or a restart). */
 type Gate = 'budget' | 'rejected' | 'stale'
@@ -83,6 +123,9 @@ interface Target {
   userId: string
   contextToken: string | undefined
 }
+
+/** An outbound media part: the core only produces the `path` form (contract §16). */
+type MediaPart = Extract<BubblePart, { path: string }>
 
 const realClock: Clock = {
   now: () => Date.now(),
@@ -127,8 +170,12 @@ function createTimeMs(message: unknown): number | null {
 }
 
 export function createRuntime(deps: RuntimeDeps): Runtime {
-  const { credentials, input, api } = deps
+  const { credentials, input, stage, api } = deps
   const clock = deps.clock ?? realClock
+  const fetchImpl: FetchLike = deps.fetch ?? ((url, init) => globalThis.fetch(url, init))
+  const downloadTimeoutMs = deps.downloadTimeoutMs ?? DOWNLOAD_TIMEOUT_MS
+  const uploadTimeoutMs = deps.uploadTimeoutMs ?? UPLOAD_TIMEOUT_MS
+  const mediaBudgetMs = deps.mediaBudgetMs ?? MEDIA_BUDGET_MS
   // Messages created before this instant reached the platform while dsh was not running (design §4).
   const cutoffMs = clock.now() - STARTUP_SKEW_MS
   // An empty allow-list means "whoever scanned the QR code" (design §12.1).
@@ -153,6 +200,10 @@ export function createRuntime(deps: RuntimeDeps): Runtime {
   let untimedLogged = false
   /** Texts sent recently, by platform message id: the quote source when a bot message is quoted by id. */
   const sentTexts = new Map<string, string>()
+  /** Inbound messages are handled one at a time on this chain, so downloads cannot reorder them; it never rejects. */
+  let inboundTail: Promise<void> = Promise.resolve()
+  /** Aborted by `stop()`; ends the inbound download in flight. */
+  const inboundAbort = new AbortController()
   /** Abort controllers of in-flight sends, receipts and notices. */
   const active = new Set<AbortController>()
   const pollAbort = new AbortController()
@@ -181,9 +232,9 @@ export function createRuntime(deps: RuntimeDeps): Runtime {
     }
   }
 
-  function callInput(text: string): void {
+  function callInput(bubble: Bubble, quote?: Bubble): void {
     try {
-      const result = input(text)
+      const result = input(bubble, quote)
       if (result !== null && typeof result === 'object' && typeof (result as Promise<void>).then === 'function') {
         void (result as Promise<void>).catch((error) => log('warn', `核心处理入站消息失败（${describeError(error)}）`))
       }
@@ -215,8 +266,79 @@ export function createRuntime(deps: RuntimeDeps): Runtime {
     if (notice !== null && pin !== null) sendNotice(pin, notice)
   }
 
-  /** One inbound message, synchronously (design §3.2). */
-  function handle(message: unknown): void {
+  // ---- inbound ----
+
+  /** Append a line of text to the bubble, merging with the text before it: no two adjacent text parts (contract §16). */
+  function pushText(parts: BubblePart[], text: string): void {
+    const last = parts.at(-1)
+    if (last?.type === 'text') parts[parts.length - 1] = { type: 'text', text: `${last.text}\n${text}` }
+    else parts.push({ type: 'text', text })
+  }
+
+  /** The text a media that could not be downloaded leaves in the bubble (contract §5); the reason only goes to the log. */
+  function downloadPlaceholder(ref: DownloadableRef): string {
+    return ref.kind === 'image' ? '[图片: 平台不支持下载]' : `[文件 ${ref.name ?? '未命名'}: 平台不支持下载]`
+  }
+
+  /** Text (when non-empty) first, media in `item_list` order after; one failed media becomes a line of text merged with the text before it (design §13.3). */
+  async function bubbleOf(text: string, refs: readonly MediaRef[]): Promise<Bubble> {
+    const parts: BubblePart[] = text === '' ? [] : [{ type: 'text', text }]
+    for (const ref of refs) {
+      if (stopped) break
+      if (ref.kind === 'video') {
+        pushText(parts, VIDEO_NOTICE)
+        continue
+      }
+      try {
+        parts.push(await load(ref))
+      } catch (error) {
+        if (stopped) break // a download cut short by stop() is not a failure
+        log('warn', `inbound ${ref.kind} download failed (${describeError(error)})`)
+        pushText(parts, downloadPlaceholder(ref))
+      }
+    }
+    return parts
+  }
+
+  /**
+   * One inbound media: a bare GET on the CDN (no credentials, research §9.2)
+   * under one clock that covers the headers and the body, ended by `stop()` too.
+   * Images are read whole and decrypted (the core sniffs the format); files are
+   * decrypted as a stream and handed to the core's `stage`, never buffered here.
+   */
+  async function load(ref: DownloadableRef): Promise<BubblePart> {
+    if (ref.url === null) throw new Error(`${ref.kind} has no download URL`)
+    if (ref.aesKey === null) throw new Error(`${ref.kind} has no usable AES key`)
+    if (ref.kind === 'file' && ref.size !== undefined && ref.size > DOWNLOAD_FILE_MAX_BYTES) {
+      throw new Error(`file is ${ref.size} bytes, the limit is ${DOWNLOAD_FILE_MAX_BYTES}`)
+    }
+    const signal = AbortSignal.any([inboundAbort.signal, AbortSignal.timeout(downloadTimeoutMs)])
+    try {
+      const response = await fetchImpl(ref.url, { method: 'GET', signal, redirect: 'error' })
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => {})
+        throw new Error(`download failed with HTTP ${response.status}`)
+      }
+      if (response.body === null) throw new Error('download returned no body')
+      if (ref.kind === 'image') {
+        const data = decryptEcb(new Uint8Array(await response.arrayBuffer()), ref.aesKey)
+        return { type: 'image', data }
+      }
+      const path = await stage(ref.name ?? 'file', decryptStream(response.body, ref.aesKey))
+      return ref.name === undefined ? { type: 'file', path } : { type: 'file', path, name: ref.name }
+    } catch (error) {
+      if (!stopped && signal.aborted) throw new Error(`download exceeded ${downloadTimeoutMs} ms`)
+      throw error
+    }
+  }
+
+  /**
+   * One inbound message (design §3.2, §13.4). Every filter runs synchronously
+   * before the first `await`, so their order and the window pinning are the
+   * same as on the text-only path; only once they all passed is anything
+   * downloaded (contract §16). Runs on the arrival-order chain.
+   */
+  async function handle(message: unknown): Promise<void> {
     if (stopped || !isRecord(message)) return
     if (message.message_type === 2 || message.message_type === '2') return // the bot's own message
     const from = idString(message.from_user_id)
@@ -241,11 +363,16 @@ export function createRuntime(deps: RuntimeDeps): Runtime {
       return
     }
     if (pin !== null && pin !== from) return // another chat: silently ignored
-    if (body.trim() === '') return // no text: no input, and no pin
+    const media = mediaRefs(message.item_list)
+    if (body.trim() === '' && media.length === 0) return // no text and no media: no input, and no pin
     acceptFrom(from, message) // pins the window when nothing is pinned yet
     flushPendingNotice()
     log('info', `accepted message from user ${from}`)
-    callInput(`${quoteBlock(message, sentTexts)}${body}`)
+    // The quote is its own text bubble (contract §6); the core adds `> `. Quoted media is not downloaded (lead decision 6).
+    const quote = quoteText(message, sentTexts)
+    const bubble = await bubbleOf(body, media)
+    if (stopped || bubble.length === 0) return // after stop nothing reaches the core
+    callInput(bubble, quote === '' ? undefined : textBubble(quote))
   }
 
   async function runLoop(): Promise<void> {
@@ -284,11 +411,10 @@ export function createRuntime(deps: RuntimeDeps): Runtime {
           dropped += 1
           continue
         }
-        try {
-          handle(message)
-        } catch (error) {
-          log('warn', `处理入站消息失败（${describeError(error)}）`)
-        }
+        // The chain handles one message at a time, downloads included, so `input` is still called in arrival order.
+        inboundTail = inboundTail
+          .then(() => handle(message))
+          .catch((error) => log('warn', `处理入站消息失败（${describeError(error)}）`))
       }
       if (dropped > 0) log('info', `已丢弃 ${dropped} 条启动前到达的消息；dsh 不在线时收到的消息需要重发`)
       if (batch.msgs.length === 0 && clock.now() - began < EMPTY_POLL_MIN_MS) {
@@ -299,37 +425,125 @@ export function createRuntime(deps: RuntimeDeps): Runtime {
 
   // ---- outbound ----
 
-  /** One `sendmessage`. Counts against the reply budget when dispatched, whatever the outcome. */
-  async function post(target: Target, text: string, deadline: number, signal: AbortSignal): Promise<boolean> {
+  /** The request fields every `sendmessage` variant shares. */
+  interface SendRequest {
+    toUserId: string
+    contextToken?: string
+    signal: AbortSignal
+    timeoutMs: number
+  }
+
+  /** -2 and -14 close the gate until the pinned user's next message (or a restart), whichever call reported them. */
+  function closeGateOn(error: unknown): void {
+    if (isRejection(error, '-2')) closeGate('rejected')
+    else if (ilinkCodeOf(error) === 'stale') closeGate('stale')
+  }
+
+  /**
+   * One `sendmessage`. Counts against the reply budget when dispatched, whatever
+   * the outcome. `send` is the text or the media call; `quotedAs` is what a
+   * later quote of this message resolves to.
+   */
+  async function post(target: Target, deadline: number, signal: AbortSignal, send: (request: SendRequest) => Promise<{ messageId?: string }>, quotedAs: string): Promise<boolean> {
     replies += 1
     if (replies >= REPLY_BUDGET) closeGate('budget')
     if (target.contextToken === undefined) log('warn', 'sendmessage 不带 context_token：固定用户还没有发过消息')
     try {
-      const result = await api.sendText({
-        baseUrl,
-        token: botToken,
+      const result = await send({
         toUserId: target.userId,
-        text,
         contextToken: target.contextToken,
         signal,
         timeoutMs: Math.max(1, Math.min(HTTP_SEND_TIMEOUT_MS, deadline - clock.now())),
       })
-      if (result.messageId !== undefined) rememberSent(result.messageId, text)
+      if (result.messageId !== undefined) rememberSent(result.messageId, quotedAs)
       return true
     } catch (error) {
-      if (isRejection(error, '-2')) closeGate('rejected')
-      else if (ilinkCodeOf(error) === 'stale') closeGate('stale')
-      else if (ilinkCodeOf(error) !== 'aborted') log('warn', `sendmessage 失败（${describeError(error)}）`)
+      closeGateOn(error)
+      if (ilinkCodeOf(error) !== 'aborted') log('warn', `sendmessage 失败（${describeError(error)}）`)
       return false
     }
   }
 
-  /** Send one logical message as ordered segments to the snapshotted target. */
-  async function deliver(text: string, target: Target, deadline: number, signal: AbortSignal): Promise<boolean> {
+  /** One text part (or a placeholder line) as ordered segments to the snapshotted target. */
+  async function deliverText(text: string, target: Target, deadline: number, signal: AbortSignal): Promise<boolean> {
     for (const chunk of segmentText(text, TEXT_MAX)) {
       if (stopped || signal.aborted || clock.now() >= deadline) return false
       if (gate !== null) return false // nothing reaches the platform while the gate is closed
-      if (!(await post(target, escapeAngleBrackets(chunk), deadline, signal))) return false
+      const sent = await post(target, deadline, signal, (request) => api.sendText({ baseUrl, token: botToken, text: escapeAngleBrackets(chunk), ...request }), chunk)
+      if (!sent) return false
+    }
+    return true
+  }
+
+  /** What a sent media message is quoted by later: a label, never "未发送" (design §13.12). */
+  function mediaLabel(part: MediaPart, name: string): string {
+    return part.type === 'image' ? '[图片]' : `[文件 ${name}]`
+  }
+
+  /**
+   * One outbound media part: `stat` first (unreadable, empty or over the
+   * whole-file limit → placeholder, no request), then the three-step upload of
+   * design §13.6: `getuploadurl`, the ciphertext POST to the CDN, one
+   * `sendmessage` carrying the item. Only the last one counts against the reply
+   * budget. Any failure becomes a placeholder (contract §1); only `stop()` or
+   * the deadline give up.
+   */
+  async function sendMedia(part: MediaPart, target: Target, deadline: number, signal: AbortSignal): Promise<'sent' | 'placeholder' | 'gave-up'> {
+    try {
+      if (stopped || signal.aborted) return 'gave-up'
+      const { size } = await stat(part.path)
+      if (size === 0) throw new Error('file is empty')
+      if (size > UPLOAD_MAX_BYTES) throw new Error(`file is ${size} bytes, the whole-file limit is ${UPLOAD_MAX_BYTES}`)
+      const bytes = new Uint8Array(await readFile(part.path)) // whole-file exception (contract §1): see UPLOAD_MAX_BYTES
+      if (bytes.byteLength > UPLOAD_MAX_BYTES) throw new Error(`file grew to ${bytes.byteLength} bytes, the whole-file limit is ${UPLOAD_MAX_BYTES}`)
+      if (stopped || signal.aborted) return 'gave-up'
+      const aesKey = randomAesKey()
+      const timeoutMs = Math.max(1, Math.min(deadline - clock.now(), uploadTimeoutMs))
+      const { uploadUrl } = await api.getUploadUrl({
+        baseUrl,
+        token: botToken,
+        toUserId: target.userId,
+        mediaType: part.type === 'image' ? 1 : 3,
+        rawSize: bytes.byteLength,
+        rawFileMd5: md5Hex(bytes),
+        aesKey,
+        fileKey: randomFileKey(),
+        signal,
+        timeoutMs,
+      })
+      const { downloadParam } = await api.uploadCdn({ url: uploadUrl, bytes: aesEcbEncrypt(bytes, aesKey), signal, timeoutMs })
+      const media = { encrypt_query_param: downloadParam, aes_key: Buffer.from(aesKey.toString('hex')).toString('base64'), encrypt_type: 1 as const }
+      const name = part.name ?? basename(part.path)
+      const item: MediaItem = part.type === 'image'
+        ? { type: 2, image_item: { media, mid_size: aesEcbPaddedSize(bytes.byteLength) } }
+        : { type: 4, file_item: { media, file_name: name, len: String(bytes.byteLength) } }
+      const sent = await post(target, deadline, signal, (request) => api.sendMedia({ baseUrl, token: botToken, item, ...request }), mediaLabel(part, name))
+      return sent ? 'sent' : stopped ? 'gave-up' : 'placeholder'
+    } catch (error) {
+      if (stopped || signal.aborted) return 'gave-up' // only stop / the deadline fail the whole send
+      closeGateOn(error)
+      log('warn', `发送媒体 ${part.path} 失败（${describeError(error)}）；原位改发占位`)
+      return 'placeholder'
+    }
+  }
+
+  /**
+   * One logical bubble in part order: text as segments, each media as its own
+   * message after its upload (no caption merging, design §13.6). A media that
+   * could not go out is replaced, in place, by one line of text; only that text
+   * failing fails the send.
+   */
+  async function deliver(bubble: Bubble, target: Target, deadline: number, signal: AbortSignal): Promise<boolean> {
+    for (const part of bubble) {
+      if (stopped || signal.aborted || clock.now() >= deadline) return false
+      if (gate !== null) return false // nothing reaches the platform while the gate is closed
+      if (part.type === 'text') {
+        if (!(await deliverText(part.text, target, deadline, signal))) return false
+        continue
+      }
+      const outcome = await sendMedia(part as MediaPart, target, deadline, signal)
+      if (outcome === 'gave-up') return false
+      if (outcome === 'placeholder' && !(await deliverText(mediaPlaceholder(part), target, deadline, signal))) return false
     }
     return true
   }
@@ -351,11 +565,11 @@ export function createRuntime(deps: RuntimeDeps): Runtime {
    * timer is cancelled as soon as the operation settles, so a finished send
    * leaves nothing behind that could hold the process open. Never rejects.
    */
-  function launch(run: (signal: AbortSignal) => Promise<boolean>): Promise<boolean> {
+  function launch(run: (signal: AbortSignal) => Promise<boolean>, deadline: number): Promise<boolean> {
     const controller = new AbortController()
     const timer = new AbortController()
     active.add(controller)
-    void clock.sleep(SEND_DEADLINE_MS, timer.signal).then(() => controller.abort(), () => {})
+    void clock.sleep(Math.max(0, deadline - clock.now()), timer.signal).then(() => controller.abort(), () => {})
     const operation = Promise.resolve()
       .then(() => run(controller.signal))
       .catch((error: unknown) => {
@@ -368,21 +582,29 @@ export function createRuntime(deps: RuntimeDeps): Runtime {
     })
   }
 
-  function send(text: string): Promise<boolean> {
-    if (!started || stopped || gate !== null || pin === null || typeof text !== 'string') {
-      return Promise.resolve(false)
-    }
-    const target: Target = { userId: pin, contextToken } // the output point, snapshotted with its token
-    const deadline = clock.now() + SEND_DEADLINE_MS
-    return launch((signal) => deliver(text, target, deadline, signal))
+  /** The deadline of one logical bubble: the base budget plus the media budget per media part (design §13.6). */
+  function deadlineOf(bubble: Bubble): number {
+    const mediaCount = bubble.filter((part) => part?.type !== 'text').length
+    return clock.now() + SEND_DEADLINE_MS + mediaBudgetMs * mediaCount
   }
 
-  /** A backend-originated bubble (receipt or notice): not awaited, failure only logs. */
+  function send(bubble: Bubble): Promise<boolean> {
+    if (!started || stopped || gate !== null || pin === null || !Array.isArray(bubble)) {
+      return Promise.resolve(false)
+    }
+    if (bubble.length === 0) return Promise.resolve(true)
+    const target: Target = { userId: pin, contextToken } // the output point, snapshotted with its token
+    const deadline = deadlineOf(bubble)
+    return launch((signal) => deliver(bubble, target, deadline, signal), deadline)
+  }
+
+  /** A backend-originated text (receipt or notice): not awaited, failure only logs. */
   function sendNotice(userId: string, text: string): void {
     if (stopped || gate !== null) return
     const target: Target = { userId, contextToken }
     const deadline = clock.now() + SEND_DEADLINE_MS
-    void launch((signal) => post(target, text, deadline, signal))
+    const sent = (request: SendRequest) => api.sendText({ baseUrl, token: botToken, text, ...request })
+    void launch((signal) => post(target, deadline, signal, sent, text), deadline)
   }
 
   // ---- lifecycle ----
@@ -413,6 +635,7 @@ export function createRuntime(deps: RuntimeDeps): Runtime {
     stopped = true
     started = false
     pollAbort.abort() // the in-flight poll ends; the loop sees `stopped` and exits
+    inboundAbort.abort() // and the inbound download in flight
     for (const controller of active) controller.abort() // in-flight sends resolve false; notices are dropped
     active.clear()
     if (startedBefore) {

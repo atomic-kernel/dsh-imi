@@ -8,6 +8,8 @@ import {
   isTrustedWeixinHost,
   normalizeBaseUrl,
 } from '../src/api.js'
+import type { MediaItem } from '../src/api.js'
+import { aesEcbEncrypt, aesEcbPaddedSize } from '../src/crypto.js'
 
 type Call = { url: URL; init: RequestInit }
 type Handler = (call: Call) => Response | Promise<Response>
@@ -231,4 +233,129 @@ test('api: an untrusted base URL is refused before any request is made', async (
   await assert.rejects(api.notifyStart({ baseUrl: BOT.baseUrl, token: '' }),
     (error: unknown) => error instanceof IlinkError && error.code === 'invalid')
   assert.equal(calls.length, 0)
+})
+
+const KEY = Buffer.from('00112233445566778899aabbccddeeff', 'hex')
+const PLAIN = Buffer.from('the quick brown fox jumps over the lazy dog')
+const UPLOAD_URL = new URL('https://novac2c.cdn.weixin.qq.com/c2c/upload?encrypted_query_param=up_1&filekey=fk_1')
+const UPLOAD_INPUT = { ...BOT, toUserId: 'u1', mediaType: 3 as const, rawSize: PLAIN.length, rawFileMd5: 'd41d8cd98f00b204e9800998ecf8427e', aesKey: KEY, fileKey: 'fk_1', signal: new AbortController().signal, timeoutMs: 15_000 }
+
+test('api: getUploadUrl posts the upload description with the bot headers and returns a trusted CDN address', async () => {
+  const { calls, fetchImpl } = createFetch(() => json({ ret: 0, upload_param: 'up param/&1' }))
+  const api = createIlinkApi({ fetchImpl })
+  const { uploadUrl } = await api.getUploadUrl(UPLOAD_INPUT)
+
+  const [call] = calls
+  assert.equal(call.url.pathname, '/ilink/bot/getuploadurl')
+  assert.equal(call.init.method, 'POST')
+  assert.equal(headers(call).Authorization, 'Bearer secret-bot-token')
+  assert.ok(headers(call)['X-WECHAT-UIN'])
+  assert.deepEqual(body(call), {
+    filekey: 'fk_1',
+    media_type: 3,
+    to_user_id: 'u1',
+    rawsize: PLAIN.length,
+    rawfilemd5: 'd41d8cd98f00b204e9800998ecf8427e',
+    filesize: aesEcbPaddedSize(PLAIN.length),
+    no_need_thumb: true,
+    aeskey: KEY.toString('hex'),
+    base_info: { channel_version: CHANNEL_VERSION, bot_agent: 'dsh-imi' },
+  })
+  assert.equal(uploadUrl.toString(), `https://novac2c.cdn.weixin.qq.com/c2c/upload?encrypted_query_param=${encodeURIComponent('up param/&1')}&filekey=fk_1`)
+
+  // A full URL from the platform is used as is (without its fragment)
+  const full = createIlinkApi({ fetchImpl: createFetch(() => json({ ret: 0, upload_full_url: 'https://novac2c.cdn.weixin.qq.com/c2c/upload?x=1#frag', upload_param: 'ignored' })).fetchImpl })
+  assert.equal((await full.getUploadUrl(UPLOAD_INPUT)).uploadUrl.toString(), 'https://novac2c.cdn.weixin.qq.com/c2c/upload?x=1')
+})
+
+test('api: getUploadUrl is invalid without a usable address, with an untrusted one, and rejected on a business code', async () => {
+  const signal = new AbortController().signal
+  const attempt = (response: unknown): Promise<unknown> =>
+    createIlinkApi({ fetchImpl: createFetch(() => json(response)).fetchImpl }).getUploadUrl({ ...UPLOAD_INPUT, signal })
+  for (const response of [{ ret: 0 }, { ret: 0, upload_param: '' }, { ret: 0, upload_full_url: '' }]) {
+    await assert.rejects(attempt(response), (error: unknown) => error instanceof IlinkError && error.code === 'invalid', JSON.stringify(response))
+  }
+  for (const full of ['http://novac2c.cdn.weixin.qq.com/c2c/upload', 'https://evil.example.com/c2c/upload', 'https://u:p@novac2c.cdn.weixin.qq.com/c2c/upload', 'https://novac2c.cdn.weixin.qq.com/other/upload']) {
+    await assert.rejects(attempt({ ret: 0, upload_full_url: full, upload_param: 'p' }), (error: unknown) => error instanceof IlinkError && error.code === 'invalid', full)
+  }
+  const fallback = createIlinkApi({ fetchImpl: createFetch(() => json({ ret: 0, upload_full_url: '', upload_param: 'p' })).fetchImpl })
+  assert.match((await fallback.getUploadUrl({ ...UPLOAD_INPUT, signal })).uploadUrl.href, /encrypted_query_param=p&filekey=fk_1$/, 'an empty full URL counts as absent')
+  await assert.rejects(attempt({ ret: -1, upload_param: 'p' }), (error: unknown) => error instanceof IlinkError && error.code === 'rejected' && error.providerCode === '-1')
+  await assert.rejects(attempt({ ret: -14 }), (error: unknown) => error instanceof IlinkError && error.code === 'stale')
+})
+
+test('api: uploadCdn posts the ciphertext bare and returns the x-encrypted-param header', async () => {
+  const cipher = aesEcbEncrypt(PLAIN, KEY)
+  const { calls, fetchImpl } = createFetch(() => new Response(null, { status: 200, headers: { 'x-encrypted-param': 'dp secret' } }))
+  const api = createIlinkApi({ fetchImpl })
+  const result = await api.uploadCdn({ url: UPLOAD_URL, bytes: cipher, signal: new AbortController().signal, timeoutMs: 300_000 })
+
+  assert.deepEqual(result, { downloadParam: 'dp secret' })
+  assert.equal(calls.length, 1)
+  const [call] = calls
+  assert.equal(call.url.href, UPLOAD_URL.href)
+  assert.equal(call.init.method, 'POST')
+  assert.equal(call.init.redirect, 'error')
+  assert.deepEqual(headers(call), { 'content-type': 'application/octet-stream', 'content-length': String(cipher.length) })
+  assert.deepEqual(new Uint8Array(await new Response(call.init.body).arrayBuffer()), new Uint8Array(cipher))
+})
+
+test('api: uploadCdn classifies CDN failures without leaking the URL, and refuses an untrusted address up front', async () => {
+  const cipher = aesEcbEncrypt(PLAIN, KEY)
+  const signal = new AbortController().signal
+  const cases: Array<[Handler, string, (error: IlinkError) => void]> = [
+    [() => new Response(null, { status: 200 }), 'invalid', () => {}],
+    [() => new Response('too large', { status: 413 }), 'http', (error) => assert.equal(error.status, 413)],
+    [() => new Response(null, { status: 503 }), 'http', (error) => assert.equal(error.status, 503)],
+    [() => Promise.reject(new TypeError('fetch failed')), 'network', () => {}],
+    [hanging, 'timeout', () => {}],
+  ]
+  for (const [handler, code, check] of cases) {
+    const { fetchImpl } = createFetch(handler)
+    await assert.rejects(createIlinkApi({ fetchImpl }).uploadCdn({ url: UPLOAD_URL, bytes: cipher, signal, timeoutMs: code === 'timeout' ? 20 : 5_000 }), (error: unknown) => {
+      assert.ok(error instanceof IlinkError, String(error))
+      assert.equal(error.code, code)
+      for (const secret of ['secret', 'up_1', 'fk_1', 'encrypted_query_param', 'https://']) {
+        assert.equal(error.message.includes(secret), false, `${code}: ${error.message}`)
+      }
+      check(error)
+      return true
+    })
+  }
+  const { calls, fetchImpl } = createFetch(() => new Response(null, { status: 200 }))
+  await assert.rejects(createIlinkApi({ fetchImpl }).uploadCdn({ url: new URL('https://evil.example.com/c2c/upload'), bytes: cipher, signal, timeoutMs: 5_000 }),
+    (error: unknown) => error instanceof IlinkError && error.code === 'invalid')
+  assert.equal(calls.length, 0)
+})
+
+test('api: sendMedia posts exactly one media item with the same envelope as sendText', async () => {
+  const { calls, fetchImpl } = createFetch(() => json({ ret: 0, message_id: 55 }))
+  const api = createIlinkApi({ fetchImpl })
+  const media = { encrypt_query_param: 'dp', aes_key: Buffer.from(KEY.toString('hex')).toString('base64'), encrypt_type: 1 as const }
+  const items: MediaItem[] = [
+    { type: 2, image_item: { media, mid_size: 112 } },
+    { type: 4, file_item: { media, file_name: '报告.pdf', len: '100' } },
+  ]
+  for (const item of items) {
+    assert.deepEqual(await api.sendMedia({ ...BOT, toUserId: 'u1', item, contextToken: 'ctx', signal: new AbortController().signal, timeoutMs: 15_000 }), { messageId: '55' })
+  }
+  assert.equal(calls.length, 2)
+  for (const [index, call] of calls.entries()) {
+    assert.equal(call.url.pathname, '/ilink/bot/sendmessage')
+    assert.equal(headers(call).Authorization, 'Bearer secret-bot-token')
+    const sent = body(call) as { msg: Record<string, unknown>; base_info: unknown }
+    assert.equal(sent.msg.from_user_id, '')
+    assert.equal(sent.msg.to_user_id, 'u1')
+    assert.equal(sent.msg.message_type, 2)
+    assert.equal(sent.msg.message_state, 2)
+    assert.equal(sent.msg.context_token, 'ctx')
+    assert.match(String(sent.msg.client_id), /^dsh-imi-/)
+    assert.deepEqual(sent.msg.item_list, [items[index]])
+    assert.deepEqual(sent.base_info, { channel_version: CHANNEL_VERSION, bot_agent: 'dsh-imi' })
+  }
+  const bare = createFetch(() => json({ ret: 0 }))
+  assert.deepEqual(await createIlinkApi({ fetchImpl: bare.fetchImpl }).sendMedia({ ...BOT, toUserId: 'u1', item: items[0]!, signal: new AbortController().signal, timeoutMs: 15_000 }), {})
+  assert.equal('context_token' in (body(bare.calls[0]!) as { msg: Record<string, unknown> }).msg, false)
+  await assert.rejects(createIlinkApi({ fetchImpl: createFetch(() => json({ ret: -2 })).fetchImpl }).sendMedia({ ...BOT, toUserId: 'u1', item: items[0]!, signal: new AbortController().signal, timeoutMs: 15_000 }),
+    (error: unknown) => error instanceof IlinkError && error.code === 'rejected' && error.providerCode === '-2')
 })

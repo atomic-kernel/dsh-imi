@@ -9,7 +9,7 @@
 // steps pass, 1 otherwise, with a hint for the step that failed.
 //
 // 用法：
-//   node backends/slack/login/check.js [--json] [--help]
+//   node dist/backends/slack/login/check.js [--json] [--help]
 //
 // 令牌默认读环境变量 DSH_IMI_SLACK_BOT_TOKEN / DSH_IMI_SLACK_APP_TOKEN（与 backend 相同）。
 
@@ -23,7 +23,7 @@ const DEFAULT_TIMEOUT_MS = 15_000
 const TOKEN_CODES = new Set(['invalid_auth', 'not_authed', 'token_revoked', 'account_inactive', 'token_expired'])
 
 const USAGE = `用法：
-  node backends/slack/login/check.js [--json] [--help]
+  node dist/backends/slack/login/check.js [--json] [--help]
 
 依次检查两个令牌与 Socket Mode 连接。令牌默认从环境变量读取：
   ${DEFAULT_BOT_TOKEN_ENV}   Bot Token（xoxb- 开头）
@@ -177,7 +177,8 @@ export async function main(argv: readonly string[] = process.argv.slice(2), env:
     out(`  Socket Mode：已连接${appId === '' ? '' : `（app_id ${appId}）`}`)
   }
   if (missingScopes.length > 0) {
-    out(`警告：Bot Token 缺少 scope ${missingScopes.join(', ')}：到应用的 OAuth & Permissions 页添加，然后重新安装应用。`)
+    // --json 的 stdout 必须只有一行 JSON；警告走 stderr（JSON 形状不变，`scopes` 字段已带缺失项）。
+    ;(options.json ? err : out)(`警告：Bot Token 缺少 scope ${missingScopes.join(', ')}：到应用的 OAuth & Permissions 页添加，然后重新安装应用。`)
   }
   return 0
 }

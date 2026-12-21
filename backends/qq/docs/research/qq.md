@@ -378,3 +378,117 @@ QQ 官方机器人**不支持**线程或话题。`deepseek-harness` 对线程聊
 - **补充**：同一 FAQ 的 "Q：机器人是个人主体，如何迁移到我的企业主体名下" 要求 "企业主体必须预留机器人迁移名额"，印证名额在企业主体内共享，迁移需邮件 `QQ_BOT_API@tencent.com`；"Q：个人认证怎么升级企主体" 写明个人主体无法直接升级为企业主体，只能用新邮箱重新注册并认证。
 - **未认证开发者能创建几个：未确认。** FAQ 只在 "Q：创建机器人显示创建失败" 提示 "请检查账户主体是否有认证"，在 "Q：如何进入QQ Bot管理端创建机器人" 写 "认证主体后，在机器人入口进入管理端"，没有给未认证的数字；其指向的 "主体认证" 文档 `bot_new_product-intro` 现已重定向到 https://bot.q.qq.com/wiki/develop/api-v2/（启动接入页，无相关内容，2026-12-18）。
 - **能否提升**：FAQ 没有提供个人 5 个或企业 50 个的提额途径；可做的只有把个人主体机器人迁移到企业主体（受企业剩余名额限制）。
+
+## 9. 媒体与引用：开放平台事实与参考（2026-12-20 补查）
+
+> 目的：为 [设计 §12「媒体与引用设计」](../design/qq.md#12-媒体与引用设计2026-12-20-追加) 提供「图片 / 文件 + 引用」的事实依据。
+> 官方页面访问日期均为 **2026-12-20**。SDK 事实来自本仓库安装的 `@tencent-connect/qqbot-nodejs@1.1.0` 随包发布的
+> TypeScript 源码 `src/`（与 `dist/` 一一对应；调研 §2.6 的 [S49] 读的是 `dist/`，结论一致）。新增出处编号从 [S50] 起，清单在 §9.9。
+>
+> 与 §6.4 的关系：§6.4 当时把上传上限标为「SDK 与官方不一致，未确认」，本节用官方接口页补齐——**二进制直传 ≤ 5 MB、
+> 分片上传是官方推荐路径、没有 multipart**，并补充入站附件 / 被引用附件的字段定义。
+
+### 9.1 新增来源
+
+| 简称 | 路径 / 版本 |
+|---|---|
+| `SDK` | `node_modules/@tencent-connect/qqbot-nodejs@1.1.0`：`src/QQBot.ts`、`src/protocol/api/{api-client,media,media-chunked,retry,routes}.ts`、`src/protocol/gateway/event-dispatcher.ts`、`src/protocol/types.ts`、`src/protocol/utils/file-utils.ts`、`src/middleware/quote-ref.ts`、`USAGE.md` |
+| `dsh-im` | 仓库 `https://github.com/xmanrui/dsh-im` @ `608e46c`，`src/channels/qq/qq-bridge.mjs`、`src/channels/shared/file-download.mjs` |
+| `DH` | 仓库 `https://github.com/deepseek-ai/deepseek-harness` @ `9e7a095`，`vendor/im/adapter-qq/src/decode.ts` |
+
+### 9.2 入站附件：形状、鉴权与有效期
+
+- **形状**：事件体 `attachments[]`，每项 `MessageAttachment { url, filename?, width?, height?, size?, content_type, voice_wav_url?, asr_refer_text? }`（单聊事件页 [S54]；群 @ 事件页字段相同 [S33]）。SDK 原样透传到归一化消息的 `msg.attachments`（`event-dispatcher.ts:219, 248, 273, 305`；类型 `InboundAttachment` `:20-33`）[S56]。
+- **`content_type` 取值**：官方列出 `voice`（语音）、`image/jpeg`、`image/png`、`image/gif`、`video/mp4`、`file`（"群文件"）[S54]。注意文件类的值是字面量 `file`，**不是 MIME 类型**。
+- **单聊与群一致**：`C2CMessageEvent` 与 `GroupMessageEvent` 都声明 `attachments?: RawMessageAttachment[]`（`types.ts:319-330`、`:345-373`）[S56]；两个事件页的 `MessageAttachment` 结构相同 [S54][S33]。
+- **鉴权**：官方只写「附件下载 URL」，没有说明是否需要带 token——**未查到**。两处参考实现都是不带任何头直接 GET：dsh-im `fetchQqFileBuffer`（`qq-bridge.mjs:257-269`，`redirect: 'follow'`，整读）[S57]；DH 把 `url` 当元素 `src` 交给宿主拉取（`decode.ts:401-432`）[S58]。
+- **有效期**：官方没有给出 URL 的有效期——**未查到**。dsh-im 的注释写「被引用文件的下载 URL 是为引用快照签名的，排队的回合可能活过它」（`qq-bridge.mjs:326-330`），因此它在消息被接受时立即预取引用文件 [S57]。本设计同样在收到消息后立即下载（设计 §12.4），不缓存 URL。
+- **URL 形态**：dsh-im 处理了协议相对 URL（`//…` → 补 `https:`，`qq-bridge.mjs:258`），并把图片下载限制在平台 host 白名单 `QQ_IMAGE_HOSTS = ['.myqcloud.com', '.qpic.cn', '.qq.com', '.qq.com.cn', '.tencentcos.com', '.ugcimg.cn']`（`:115-122`）[S57]。URL 来自平台推送而非用户文本，本 backend 不做 host 白名单。
+- **入站大小上限**：官方**未查到**。`size` 字段给出字节数，可用来预判但不作为拒绝依据（设计 §12.4）。
+
+### 9.3 引用：平台表示与被引用消息的附件
+
+- **表示**：`message_scene.ext` 里的 `ref_msg_idx=<idx>`，加上 `msg_elements[]` 里 `message_type: 103`（引用消息）的元素，其 `content` 是被引用正文 [S54][S35]。SDK `parseRefIndices` 把 ext 的 `ref_msg_idx` 与元素的 `msg_idx` 归一成 `msg.refMsgIdx`（`event-dispatcher.ts:140-180`）[S56]；本 backend 现有取法见设计 §3.5。
+- **被引用消息的附件**：官方 `MsgElement` 结构声明 `attachments | [](MessageAttachment) | 该元素携带的附件` [S54]（官方三个示例都没有带附件的引用）。SDK 类型同样声明 `InboundMsgElement.attachments`（`event-dispatcher.ts:36-43`、`types.ts:296-308`），其自带的 `quote-ref` 中间件就读 `msgElements[0].attachments`（`middleware/quote-ref.ts:163-169, 209-219`）[S56]。dsh-im 也读它并下载（`qq-bridge.mjs:228-255`，注释「A quoted image or file arrives in msgElements[0] with its own download URL」）[S57]。
+- **相反的观察**：DH 认为被引用的附件「从这里无法重新下载」，只取文字（`decode.ts:434-471`）[S58]。真机上引用图片 / 文件时元素是否总带 `attachments[].url`——**未确认**；设计按「有 URL 就下载、没有就只有文字」处理（设计 §12.5）。
+- **没有按 id 取消息的接口**：DH 注释「there is no fetch-by-id route for 群聊/单聊 messages」（`decode.ts:437-439`）[S58]；官方 API 目录里也没有 [S27]。被引用内容只能来自事件体本身。
+- 被引用元素还可能带 `ark_data`（卡片）与嵌套 `msg_elements`（聊天记录，递归）[S54]；本 backend 不展开（lead 已定）。
+
+### 9.4 出站富媒体：上传接口
+
+单聊 `POST /v2/users/{user_openid}/files` [S51]、群聊 `POST /v2/groups/{group_openid}/files` [S52]，参数相同。官方列出三种上传方式 [S51]：
+
+| 方式 | 请求体（JSON） | 大小 | 内存 | 来源 |
+|---|---|---|---|---|
+| URL 上传 | `{ file_type, url, srv_send_msg }`，平台下载转存 | 受软 / 硬限制；域名需在后台登记（§6.4 `40054010`） | 0 | [S51] |
+| **二进制直传** | `{ file_type, file_name, file_data, srv_send_msg }`；`file_data` 是 JSON 字符串字段（SDK 填 base64，`media.ts:96-102`） | **≤ 5 MB**（「直接上传二进制有大小限制，需要在 5M 以内」） | **整文件进内存**（base64 再 ×4/3） | [S51][S56] |
+| **分片上传合并**（官方「推荐」） | `upload_prepare` → 每片 HTTP `PUT` 到预签名 URL → `upload_part_finish` → `POST /files { upload_id, file_type, file_name, srv_send_msg }` | 受软 / 硬限制 | **每片 ≤ `block_size`**（默认 5 MB） | [S50][S51][S53] |
+
+- **没有 multipart、没有流式请求体**：SDK `ApiClient.request` 一律 `JSON.stringify(body)` + `Content-Type: application/json`（`api-client.ts:51-55, 68-71`）[S56]；官方请求示例也是 JSON [S51][S52]。官方页面与 SDK 里**未查到**任何 `multipart/form-data` 或 chunked 请求体的上传形式。
+- **`file_type` 枚举**：`1` 图片、`2` 视频（mp4）、`3` 语音（silk）、`4` 文件 [S50][S51]。
+- **大小上限**（软限制 / 硬限制）[S50][S51][S52]：图片 20 MB / 200 MB；视频 30 MB / 200 MB；语音 20 MB / 200 MB；文件 200 MB / 200 MB。「超过软限制会降级为文件类型上传，超过硬限制会报错」。图片格式：概述页写 jpg / png / gif / webp / bmp [S50]，接口页写 png / jpg [S51]。
+- **与 SDK 的冲突**：SDK `MEDIA_FILE_TYPE_INFO` 写图片 30 MB、文件 100 MB，二进制直传前置检查 `MAX_UPLOAD_SIZE` = 20 MB（`file-utils.ts:12-27`；USAGE §10.3 [S47]）。官方：二进制直传 ≤ 5 MB、文件 200 MB。以官方为准；SDK 的 20 MB 只是本地前置检查，分片路由阈值 `LARGE_FILE_THRESHOLD` = 5 MB 恰好与官方的二进制上限一致，所以经 SDK 发 5–20 MB 的文件不会走到二进制直传。
+- **响应**：`{ file_uuid, file_info, ttl, id?, raw_url? }`；`ttl` 是 `file_info` 有效期（秒），`0` 表示长期，示例 `ttl: 300`；`id` 仅 `srv_send_msg=true` 时返回 [S51]。
+- **单聊 / 群聊隔离**：两个上传接口独立，`file_info` 不能跨场景使用 [S50][S51]。
+- **频率**：上传接口 50 QPS [S51][S52]；`upload_prepare` 10 QPS [S53]。
+- **`srv_send_msg`**：`true` 让平台在上传后直接发送并**占用主动消息频次** [S50][S51]；本 backend 用 `false`，再自己调发送接口（被动优先）。
+- **`upload_prepare`**：请求体 `file_type, file_size（string）, file_name, md5, sha1, md5_10m` 全部必填（`md5_10m` = 前 10 002 432 字节的 MD5，用于秒传）[S53][S50]；响应 `upload_id, block_size（string，默认 5 MB）, parts[] { index, presigned_url, block_size }, upload_config { concurrency = 1, retry_timeout = 300, retry_delay = 1 }` [S53]。
+- **分片索引约定冲突**：官方写 `parts[].index`「从 0 开始」，示例的预签名 URL 里却是 `partNumber=1` [S53]；SDK 按 1-based 算偏移 `offset = (index - 1) * block_size`（`media-chunked.ts:159-162`）[S56]。以哪个为准**未确认**；用 SDK 时按它的约定跑，真机验证分片路径。
+- **日额度**：`upload_prepare` 有日额度，命中返回 `40093002`「超过今天发送文件容量上限」[S51]；SDK 抛 `UploadDailyLimitExceededError`（`media-chunked.ts:43-53, 245-249`；USAGE §13.2 / §16.1 [S47]）[S56]。额度数字**未查到**。
+
+### 9.5 出站：发送 `msg_type: 7`
+
+- 请求体 `msg_type: 7, media: { file_info }, msg_id?, msg_seq?`，可选 `message_reference` [S55]；与文本**同一个接口**（`/v2/groups/{group_openid}/messages`、`/v2/users/{user_openid}/messages`），所以带 `msg_id` 的被动回复额度（单聊 4 条 / 群 5 或 50 条 / 60 分钟，§4.1 [S30][S31][S32]）同样适用。官方没有对媒体消息单独说明——按同一接口推断。
+- `content` 字段官方只定义「msg_type=0 时为全文」[S55]；`msg_type: 7` 的官方示例没有 `content`。SDK `sendMediaMessage` 支持可选 `content`（注释「Optional caption」，`media.ts:166-188`）[S56]，QQ 客户端是否把它显示为图文说明**未确认**。本 backend 不合并 caption（lead 已定），不传 `content`。
+- **错误码** [S51][S52][S53][S55]：`304080` 文件信息无效（`file_info` 过期或场景不符）、`40034004` 富媒体信息转存失败、`850019` 不支持的文件格式、`850031` 上传文件超过大小限制、`850027` 发送数据超时、`850026` 下载原始文件失败（URL 上传）、`40093001` 分片通道异常请重试、`40093002` 日额度、`22006` 消息类型与内容不匹配、`10000` 不支持的操作。
+
+### 9.6 SDK 封装与内部行为
+
+- **`bot.uploadMedia({ target, fileType, url? | fileData? | buffer? | localPath?, fileName?, srvSendMsg?, onProgress? })`**（`QQBot.ts:1111-1177`）：`localPath` 先 `stat`（`computeSourceSize`，`:1287-1310`），`size >= LARGE_FILE_THRESHOLD`（5 MB）→ `chunkedMediaApi.uploadChunked`（`:1142-1161`）；否则 → `mediaApi.uploadMedia`，整读 `fs.promises.readFile` → base64 → `file_data`（`media.ts:96-102`）[S56]。
+- **`bot.sendMedia / sendImage / sendFile`** = `uploadMedia({ srvSendMsg: false })` + `mediaApi.sendMediaMessage`（`QQBot.ts:1182-1271`）[S56]。`mediaApi` 是 public readonly（`QQBot.ts:314`），可单独调 `sendMediaMessage(scope, targetId, fileInfo, creds, { msgId, eventId, content? })` → `msg_type: 7` + `msg_seq` + `msg_id`（`media.ts:166-188`）；凭据用 `bot.getCredentials()`（`:459`）。
+- **分片实现**：`computeHashes` 用 `createReadStream` 流式算 md5 / sha1 / md5_10m（读一遍，`media-chunked.ts:352-394`）；每片 `readPart` 用 `Buffer.alloc(length)` 按偏移从文件读（`:338-350`），`putToCOS` 用 `https.request` PUT 整片（`:404-445`）；并发默认 1（`:84`）。整文件不进内存。
+- **内置重试**（`retry.ts`；USAGE §13.4 [S47]）[S56]：`POST /files` 3 次指数退避（`UPLOAD_RETRY_POLICY`，错误信息含 "400" / "timeout" 的不重试，`retry.ts:109-123`）；`upload_part_finish` 快速 3 次，命中 `40093001` 后进入持久重试循环，最长 `retry_timeout`（默认 300 s，上限 10 min，`retry.ts:137-157`）；`complete_upload` 3 次；COS PUT 每片最多 3 次、每次 300 s 超时（`media-chunked.ts:86-87, 398-403`）。
+- **超时**：`ApiClient` 对路径含 `/files`、`/upload_prepare`、`/upload_part_finish` 的请求用 120 s，其它 30 s（`api-client.ts:13-15, 57-63`）[S56]。
+- **取消**：`uploadMedia` 不接受 `signal`；`onProgress` 在每片完成后同步调用（`media-chunked.ts:188-193`），在里面抛错即可终止后续分片（dsh-im 的做法 `qq-bridge.mjs:481-484`）[S57]；二进制直传路径没有进度钩子。
+- **上传缓存**：内存 LRU + TTL，键 = 内容 hash + `(scope, targetId, fileType)`（`upload-cache.ts`；`QQBot.ts:367-420`）[S56]，命中返回缓存 `file_info`。无害，不关闭。
+- **文件名**：FILE 类型经 `sanitizeFileName`（`file-utils.ts:109-120`）；SDK 只在 `file_type === 4` 时发 `file_name`（`media.ts:129-131`）——官方说二进制上传 / 分片上传 `file_name` 必填 [S51]，图片直传缺 `file_name` 是否被拒**未确认**（以 SDK 为准，真机验证）。
+- **事件分发**：`emit` 对每个 handler `await Promise.resolve(handler(...))`（`QQBot.ts:506-519`），中间件链再 `await emit`（`:768-793`）；USAGE §16.3 明确「不要在 message 回调里阻塞，下一条消息会一直等」[S47]。入站处理若要异步下载，必须立刻返回、把工作挪到自己的串行链上（设计 §12.4）。
+
+### 9.7 上传形态结论：整读 vs 流式
+
+| 问题 | 结论 | 依据 |
+|---|---|---|
+| 有 multipart 吗 | **没有**。`POST /files` 是 JSON（`file_data` base64 字符串）或 URL | [S51][S56] |
+| 有 HTTP 流式请求体吗 | **没有** | 同上 |
+| 二进制直传是什么形态 | **整读**，官方上限 **5 MB**（不是 SDK 的 20 MB） | [S51] |
+| 大文件怎么办 | **分片上传**：先流式算 3 个哈希（读一遍），再逐片读 `block_size`（默认 5 MB）PUT 到预签名 URL；内存与文件大小无关 | [S50][S53][S56] |
+| 最简实现 | `bot.uploadMedia({ localPath })` 一次调用自动路由：< 5 MB 整读、≥ 5 MB 分片 | `QQBot.ts:1134-1161` [S56] |
+| 代价 | SDK 内置重试让单次上传的最坏时长达到分钟级（`upload_part_finish` 持久重试最长 10 min）；分片索引约定与官方文档冲突（§9.4）；`upload_prepare` 有日额度 | [S56][S53][S51] |
+
+所以 lead 的例外条件成立但范围更窄：只有 **< 5 MB 的二进制直传**是整读（平台上限 5 MB）；≥ 5 MB 走分片，不整读。本 backend 不需要自己写分片协议。
+
+### 9.8 dsh-im 与 DH 适配器的做法（只取思路）
+
+- **入站附件**：`qqAttachmentSources`（`qq-bridge.mjs:272-309`）把 `attachments[]` 变成惰性下载源：`image/*`（或文件名匹配图片后缀）→ image（`fetchImageBuffer`，带 host 白名单与 `maxBytes`）；其它 → file（`fetchQqFileBuffer`，整读成 Buffer）[S57]。语音：`asr_refer_text` 作为 `[voice] …` 文本拼进正文（`:341-354`）[S57]。
+- **引用附件**：`qqReplyReference`（`:232-255`）读 `msgElements[0].attachments`；`qqQuotedMediaSources`（`:318-324`）只取 image / file 且有 URL 的，最多 4 个（`QUOTED_MEDIA_LIMIT`）；引用文件在消息被接受时预取（`prefetchQuotedMedia`，`:331-338`，理由见 §9.2），引用图片保持惰性 [S57]。
+- **出站**：`sendQqMedia`（`:467-491`）调 `bot.sendImage / sendFile(target, { buffer })`——先 materialize 成 Buffer（整读）再交给 SDK；≥ 5 MB 时 SDK 仍会走分片（`computeSourceSize` 对 buffer 也判断）；`onProgress: () => waitSignal.throwIfAborted()` 用来在 abort 时终止分片循环 [S57]。`qq-runtime.mjs` / `qq-controller.mjs` 本身不含媒体代码，媒体全在 `qq-bridge.mjs`。
+- **DH 适配器**：入站 `decodeAttachment`（`decode.ts:401-432`）把 `attachments[]` 变成 `<img src> / <audio src> / <video src> / <file src>` 元素，下载由宿主做；引用只取文字（`:434-471`）；出站 `prepare.ts` 自己实现了上传流程（§6.4 [S13]）[S58]。
+
+### 9.9 新增引用清单
+
+### 网页来源（访问日期 2026-12-20）
+
+- **[S50]** https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/rich-media.html（富媒体消息概述 · 支持的消息类型 / 文件类型与限制 / 上传方式 / 分片上传（推荐）/ URL 上传 / 使用 file_info 发送 / 单聊与群聊隔离 / 注意事项；页面更新 2026-07-21）
+- **[S51]** https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_files.post.html（单聊富媒体上传 · 支持的上传方式 / 推荐流程 / 注意事项 / 请求体 / 响应体 / 错误码；页面更新 2026-10-09）
+- **[S52]** https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_files.post.html（群聊富媒体上传 · 同上；页面更新 2026-10-09）
+- **[S53]** https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_id_upload_prepare.post.html（单聊富媒体预上传 · 请求体 / 响应体 / UploadPart / UploadConfig / 错误码；页面更新 2026-08-10）
+- **[S54]** https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/c2c_message_create.html（单聊消息事件 · 事件体 / MessageAttachment / MsgElement / 示例 3（引用）；页面更新 2026-11-16）
+- **[S55]** https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_messages.post.html（发送群聊消息 · 请求体 `msg_type` / `content` / `media` / 错误码；2026-12-20 重读，页面更新 2026-11-27）
+
+### SDK 与仓库来源
+
+格式：`包名@版本:路径:行号`（路径相对于 `node_modules/@tencent-connect/qqbot-nodejs/`）。
+
+- **[S56]** `@tencent-connect/qqbot-nodejs@1.1.0`：`src/protocol/api/api-client.ts:13-15, 51-55, 57-63, 68-71`（默认超时、JSON 头、上传类请求 120 s、`JSON.stringify(body)`）；`src/protocol/api/media.ts:96-102`（buffer / localPath → base64）, `:104-110`（20 MB 前置检查）, `:120-131`（请求体字段，`file_name` 只在 FILE 类型）, `:136-145`（`uploadRequest: true`、`file_data` 脱敏）, `:166-188`（`sendMediaMessage`：`msg_type: 7`、可选 `content`）；`src/protocol/api/media-chunked.ts:1-10`（四步流程）, `:43-53`（`UploadDailyLimitExceededError`）, `:84-88`（并发 1、PUT 300 s、`md5_10m` 大小）, `:105-219`（`uploadChunked`）, `:159-194`（分片偏移 `(index - 1) * block_size`、`onProgress`）, `:221-251`（`upload_prepare` 与回退码）, `:338-350`（`readPart`）, `:352-394`（`computeHashes` 流式）, `:398-445`（COS PUT 重试与 `https.request`）；`src/protocol/api/retry.ts:109-135`（三条重试策略）, `:137-157`（持久重试、`40093001` / `40093002`）；`src/protocol/api/routes.ts:21-39`（路径模板）；`src/protocol/utils/file-utils.ts:12-27`（大小常量）, `:109-120`（`sanitizeFileName`）；`src/QQBot.ts:313-315`（public `messageApi` / `mediaApi` / `chunkedMediaApi`）, `:459`（`getCredentials`）, `:506-519`（`emit` 逐个 await handler）, `:768-793`（中间件链）, `:1111-1177`（`uploadMedia` 与 5 MB 路由）, `:1182-1271`（`sendMedia` / `sendImage` / `sendFile`）, `:1287-1310`（`computeSourceSize`）；`src/protocol/gateway/event-dispatcher.ts:20-33`（`InboundAttachment`）, `:36-43`（`InboundMsgElement.attachments`）, `:140-180`（`parseRefIndices`）, `:206-227` 与 `:281-315`（C2C / 群事件归一化，`attachments` 与 `msgElements` 透传）；`src/protocol/types.ts:286-294, 296-308, 319-330, 345-373`；`src/middleware/quote-ref.ts:163-169, 209-219`（读 `msgElements[0].attachments`）；`USAGE.md:376-485`（§10 媒体上传与发送）, `:600-614`（§13.2）, `:621-629`（§13.4 重试）, `:784-799`（§16.1 / §16.2）
+- **[S57]** `dsh-im @ 608e46c:src/channels/qq/qq-bridge.mjs:115-122`（`QQ_IMAGE_HOSTS`）, `:200-222`（`isQqImageAttachment` / `qqAttachmentKind`）, `:228-255`（`qqReplyReference`）, `:257-269`（`fetchQqFileBuffer`）, `:272-309`（`qqAttachmentSources`）, `:311-324`（`qqQuotedMediaSources`）, `:326-338`（`prefetchQuotedMedia` 与签名 URL 注释）, `:341-354`（`qqInboundMessage`，语音转写）, `:467-499`（`sendQqMedia` / `sendQqImage` / `sendQqFile`）；`src/channels/shared/file-download.mjs:25-64`（`fetchFileStream`）
+- **[S58]** `deepseek-harness @ 9e7a095:vendor/im/adapter-qq/src/decode.ts:401-432`（`decodeAttachment`）, `:434-471`（`decodeQuote`，只取文字）

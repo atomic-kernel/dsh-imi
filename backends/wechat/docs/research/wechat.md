@@ -332,3 +332,190 @@ dsh-im 的做法（都可以借鉴）：
 - **能确认的是"同一时间只有一个有效绑定"**：issue #69 报告同一微信号在第二个 OpenClaw 实例扫码后，第一个实例约 29 秒后收到 `errcode=-14`；协作者 `pumpkinxing1`（`author_association` 为 `COLLABORATOR`）回复："一个用户只能绑定一个实例，扫码绑定另一个之后，之前的实例就无法连上了，但是可以重新扫码再次连接之前的那个实例"，issue 当日关闭。来源：https://api.github.com/repos/Tencent/openclaw-weixin/issues/69 与 https://api.github.com/repos/Tencent/openclaw-weixin/issues/69/comments（2026-12-18）。计数单位是微信号（`ilink_user_id`）；可靠度为协作者回复，可视为准官方，但不是书面协议。
 - **相关风险（用户报告，未确认）**：issue #425 称同一微信号二次扫码/重绑后 4/4 触发账号级下行静默丢弃；issue #341 中 "单 Gateway 多账号是否存在未公开限制" 的提问至今无人答复（2026-12-18 查看评论）。
 - **能否提升**：没有任何提额或申请途径的记载，未确认。
+
+## 9. 媒体与引用：iLink 事实与参考（2026-12-20 补查）
+
+> 目的：为「图片 / 文件 + 引用」的设计（[设计 §13](../design/wechat.md#13-媒体与引用设计2026-12-20-追加)）提供事实依据。
+> 来源沿用 §1 的分级（A = `Tencent/openclaw-weixin` 源码与 `docs/protocol.md`，B = `dsh-im` 源码，C = 用户报告），
+> 编号接在 §7 之后：`[S34]`–`[S41]`，清单见 §9.7。`dsh-im` 仍是 `608e46c`（`https://github.com/xmanrui/dsh-im`，`package.json` 5.14.1），
+> 行号以该提交为准。查不到的写「未查到」。
+
+### 9.1 入站 `item_list` 的媒体字段形状
+
+- **类型**：`1` 文字、`2` 图片、`3` 语音、`4` 文件、`5` 视频、`11` / `12` 工具调用（§6.1 已列 [S20]）。dsh-im 另认 `8`，含义未知 [S5:936]。
+- **`image_item`**（[S20] Message model › Media fields；`openclaw-weixin/src/api/types.ts` [S39]）：
+  - `aeskey?: string`：**顶层** 32 位十六进制的 AES-128 密钥，入站解密**优先于** `media.aes_key`；
+  - `media?: CDNMedia`：`{ encrypt_query_param?, aes_key?, encrypt_type?, full_url? }`；
+  - `thumb_media?: CDNMedia`：缩略图引用（dsh-im、openclaw 都不下载缩略图）；
+  - `mid_size?`、`hd_size?`、`thumb_size?`、`thumb_width?`、`thumb_height?`：字节数 / 像素；`url?`：未知用途。
+- **`file_item`**：`media?: CDNMedia`、`file_name?: string`、`md5?: string`（明文 MD5）、`len?: string`（**明文字节数的十进制字符串**）
+  （[S20]；[S39]）。**没有顶层 `aeskey`**，密钥只在 `media.aes_key`。
+- **`voice_item`**：`media?`、`encode_type?`（1 pcm … 8 ogg-speex）、`text?`（转写）、`sample_rate?`、`playtime?`；**`video_item`**：`media?`、`video_size?`、`video_md5?`、`thumb_media?`（[S20]）。
+- **引用**：`item.ref_msg = { message_item?, title?, svr_id?, partial_text? }`，其中 `message_item` 是一个完整的 `MessageItem`
+  （带 `type`、`text_item` / `image_item` / `file_item` / …、`msg_id`、`create_time_ms`），`title` 是摘要 [S20]（`RefMessage`）。
+  `svr_id` 是「较新客户端只带被引用消息 id」时的服务端消息 id。
+
+### 9.2 CDN 下载与 AES 解密
+
+- **CDN 地址**：默认 `https://novac2c.cdn.weixin.qq.com/c2c`（§2.1 [S20][S5:14]）。下载 URL：优先 `media.full_url`；没有则拼
+  `<cdn>/download?encrypted_query_param=<encodeURIComponent(encrypt_query_param)>` [S20]（CDN media reference；`openclaw-weixin/src/cdn/cdn-url.ts` [S40]）。
+- **下载是裸 `GET`，不带任何鉴权头**（`fetch(url, { signal })`，`openclaw-weixin/src/cdn/pic-decrypt.ts` `fetchCdnBytes` [S40]；dsh-im
+  `weixin-api.mjs:209-224` `fetchWeixinFileCiphertext`，`redirect: 'manual'` [S34]）。
+- **加密**：CDN 上的图片、文件、语音、视频都是 **AES-128-ECB + PKCS#7** [S20]（CDN media flow › Download；`openclaw-weixin/src/cdn/aes-ecb.ts` [S40]）。
+  密文长度是 16 的倍数，明文长度 = 密文长度 − 1 ～16（PKCS#7 至少补 1 字节）。
+- **密钥格式**（两种编码并存，[S20] CDN media reference；`openclaw-weixin/src/cdn/pic-decrypt.ts` `parseAesKey` [S40]；dsh-im `weixin-api.mjs:129-144` [S34]）：
+  - `base64(16 个原始字节)`——图片的 `media.aes_key` 常见；
+  - `base64(32 位十六进制字符串)`——解码得 32 个 ASCII 字符，再按 hex 解一次才是 16 字节密钥（文件 / 语音 / 视频常见，issue #193 的报告 [S41]）；
+  - `image_item.aeskey` 是裸的 32 位 hex（不经 base64）。
+  - openclaw 的注释：「这些是接受的编码与各自的发出行为，**不是**按媒体类型强制的编码区分」[S20]。**结论：解析时两种都要接受**——
+    先取顶层 `aeskey`（hex）→ 否则 `media.aes_key`（base64 → 16 字节，或 32 字节 ASCII hex → 再 hex 解码）。
+- **解密后格式**：**未查到**任何来源说明固定为 JPEG / PNG。openclaw 入站按魔数嗅探（`detectedImageMediaType`，`media/mime.ts`），
+  文件按 `file_name` 扩展名猜 MIME；dsh-im 也按魔数判（`image-input.mjs:52` [S37]）。issue #241 报告「发原图也只收到压缩图」
+  （几 MB 的原图只剩几百 KB，C 级，维护者未答复）[S41]——说明 `image_item.media` 下发的是服务端压缩后的图，格式由服务端决定。
+  → 交给核心按字节魔数嗅探（合同 §16），backend **不填 `mediaType`**。
+- **文件下载是否加密**：**是**，与图片同一套（`downloadAndDecryptBuffer(fileItem.media.encrypt_query_param, fileItem.media.aes_key, …)`，
+  `openclaw-weixin/src/media/media-download.ts` FILE 分支 [S40]；dsh-im `weixin-api.mjs:227-248` `extractWeixinFiles` 同样 `decryptWeixinImage` [S34]）。
+  openclaw 对「没有 `media.aes_key` 的文件 / 语音 / 视频直接跳过」[S20]；dsh-im 则 `parseWeixinImageAesKey` 抛 `invalid-image-key`。
+  **AES-ECB 可以流式解密**：逐 16 字节块独立，`createDecipheriv('aes-128-ecb')` 支持 `update()` 分块，只是末块要去 PKCS#7 填充（`decipher.final()`）。
+  下载流可以先过解密 Transform 再交 `stage`，取舍见 §9.6。
+- **`file_item.len`**：发送端填的明文长度，可作**预检**（已知超限就不下载）；CDN 响应是否带可靠 `Content-Length` 未查到。
+- **下载 URL 的信任校验（dsh-im `untrusted-image-url`）**：`weixin-api.mjs:160-182` `weixinImageDownloadUrl` [S34]：有 `encrypt_query_param`
+  → 直接拼 CDN 基址（基址是常量）；只有走 `full_url` 时才校验 **`https` + host 恰为 `novac2c.cdn.weixin.qq.com` + 端口 443 + path 以 `/c2c/` 开头**，
+  否则抛 `untrusted-image-url`；再清掉 `username` / `password` / `hash`。`fetchImageBuffer` 另有 `allowedHosts: [WEIXIN_CDN_HOST]` 二次校验、
+  `redirect: 'manual'`、3xx 视为错误 `image-redirect-blocked`（`shared/image-prompt.mjs:54-93` [S37]）。openclaw **不校验** `full_url` 的 host
+  （`downloadAndDecryptBuffer` 直接 `fetch(url)`），也没有重定向处理。
+- **CDN 下载失败的表现**：非 2xx（openclaw 把响应体文本读出来进日志）；dsh-im `file-download-failed` / `image-http-error`。没有来源报告
+  CDN 对「过期 `encrypt_query_param`」返回什么码——openclaw 的引用缓存里有 `[引用的图片已过期]` 占位（`messaging/inbound.ts`
+  `expiredMediaLabel` [S40]），暗示引用里的媒体引用会过期，具体状态码未查到。
+- **入站大小上限**：**没有平台文档**。openclaw 自己设 `WEIXIN_MEDIA_MAX_BYTES = 100 MiB`（`media-download.ts:8` [S40]），超过时 `saveMedia` 拒绝——
+  是客户端常量，不是平台承诺。dsh-im 图片 `DEFAULT_MAX_IMAGE_BYTES = 5 MiB`、文件无上限（`shared/file-download.mjs:18-24` 注释明说
+  「no plugin-defined size … limit」[S37]）。
+
+### 9.3 出站：CDN 上传协议
+
+三步（[S20] CDN media flow › Upload；`openclaw-weixin/src/cdn/upload.ts`、`cdn-upload.ts` [S40]；dsh-im `weixin-api.mjs:530-645` `sendArtifact` [S34]）：
+
+1. **`POST /ilink/bot/getuploadurl`**（认证请求，带 `base_info`）。请求体：
+
+   | 字段 | 值 | 说明 |
+   |---|---|---|
+   | `filekey` | 客户端生成：`randomBytes(16).toString('hex')`（32 位 hex） | 两份实现相同 |
+   | `media_type` | `1` 图片 / `2` 视频 / `3` 文件 / `4` 语音 | 本 backend 只用 1、3 |
+   | `to_user_id` | 收件人 id | |
+   | `rawsize` | 明文字节数 | |
+   | `rawfilemd5` | 明文 MD5（hex） | |
+   | `filesize` | 密文字节数 = `ceil((rawsize + 1) / 16) * 16` | AES-128-ECB + PKCS#7 |
+   | `no_need_thumb` | `true` | 两份实现都不传缩略图；`thumb_*` 字段不出现 |
+   | `aeskey` | **随机 16 字节密钥的 hex（32 位）** | 每个文件新生成 |
+
+   响应：`{ upload_param?, thumb_upload_param?, upload_full_url? }`。openclaw 不检查 `ret`（文档自己承认）[S20]；dsh-im 检查 `ret` / `errcode` 非零即 `upload-url-rejected`。
+   上游有 `getuploadurl` 返回 `{"ret":-1}` 不给 URL 的报告（issue #61、#213，C 级，无答复）[S41]，无法归因。
+2. **`POST` 密文到上传地址**：地址优先 `upload_full_url`，否则拼 `<cdn>/upload?encrypted_query_param=<upload_param>&filekey=<filekey>`。
+   dsh-im 对拼出 / 返回的 URL 校验 **`https` + host 恰为 `novac2c.cdn.weixin.qq.com` + 端口 443 + path 恰为 `/c2c/upload` + 无 userinfo**，
+   否则 `untrusted-upload-url`（`weixin-api.mjs:319-346` [S34]）。请求：`Content-Type: application/octet-stream`，body 是密文字节，
+  dsh-im 另带显式 `Content-Length`、`duplex: 'half'`、`redirect: 'error'`。**不带** `Authorization` / `X-WECHAT-UIN` / `iLink-App-*`
+  （鉴权全在 `encrypted_query_param` 里）。**没有 `X-WECHAT-…` 请求头**；唯一的特殊头是响应头：
+   成功 = HTTP **200** + 响应头 **`x-encrypted-param`** 非空（它就是之后 `media.encrypt_query_param` 的值）；
+   4xx 立即失败（错误信息在响应头 `x-error-message` 或响应体），5xx / 缺头重试，openclaw 与 dsh-im 都是**最多 3 次**。
+   上游 issue #149（C 级）[S41]：某宿主用全局 `fetch` 时 CDN 响应头读成空、改用 `node:https` 才拿到 `x-encrypted-param`——
+   dsh-imi 的 `api.ts` 用 Node 内置 `fetch`（undici），没有这个问题的报告，真机验证时注意。
+3. **`POST /ilink/bot/sendmessage`**，媒体项形状（dsh-im `weixin-api.mjs:797-822` [S34]；openclaw `messaging/send.ts` [S40]）：
+
+   ```json
+   { "type": 2, "image_item": { "media": { "encrypt_query_param": "<x-encrypted-param>", "aes_key": "<base64(hex(key))>", "encrypt_type": 1 }, "mid_size": <密文字节数> } }
+   { "type": 4, "file_item":  { "media": { "…同上…" }, "file_name": "<name>", "len": "<明文字节数，字符串>" } }
+   ```
+
+   `aes_key` 的编码：两份实现**都**发 `base64(hex(key))`——把 32 位 hex 字符串再做 base64（openclaw `Buffer.from(uploaded.aeskey).toString("base64")`，
+   `uploaded.aeskey` 已是 hex；dsh-im `Buffer.from(aesKey.toString('hex')).toString('base64')`）。入站解析端两种都接受，所以自洽。
+   外层 `msg` 与文字消息同形（`from_user_id: ''`、`to_user_id`、`client_id`、`message_type: 2`、`message_state: 2`、`context_token`）。
+   dsh-im 用 sha256 派生 `client_id`（`dsh-weixin-<32 hex>`），openclaw 用 `generateId`；没有来源说服务端依赖格式。
+- **一条 `sendmessage` 只放一个 item**：openclaw 的 `sendMediaItems` 注释「Each item is sent as its own request so that `item_list` always has exactly one entry」，
+  文字 caption 作为**独立的** TEXT 请求先发（协议文档：「Media captions and media items are currently sent in separate requests」[S20]）。
+  上游 PR #282 提到「TEXT + VOICE 合并进一个 `item_list` 被拒（`invalid arguments`）」（C 级）[S41]；图文合并是否被拒**未查到**，两份实现都没尝试。
+  **→ 按「媒体各成一条、不合并 caption」设计**，与 feishu / qq 相同。
+- **出站大小上限**：**没有平台文档，未查到官方数字。**
+  - openclaw `upload.ts` 整读文件（`fs.readFile`）、无大小检查；dsh-im 整读、无大小检查，只把 HTTP 413 解释为 `artifact-too-large`（`weixin-api.mjs:77-80` [S34]）。
+  - 上游 issue #153「> 1 MB 文件必失败」被协作者 `pumpkinxing1` 回复指出是 **OpenClaw 宿主自己的媒体拦截**，未到插件 / iLink 侧 [S41]——
+    所以**不是**平台上限的证据。真实上限的数字没有任何来源。
+  - 入站侧 openclaw 自设 100 MiB；出站侧本 backend 取同一数量级作为**客户端整读上限**（设计 §13.2）。
+- **整读是协议要求，不只是实现选择**：`getuploadurl` 要先报 `rawsize` / `rawfilemd5` / `filesize`（明文 MD5 与密文长度都依赖完整明文），
+  且 AES-ECB + PKCS#7 的密文长度必须在上传前定下（CDN 请求带 `Content-Length`）。要流式只能两遍读文件（先算 MD5，再边读边加密）——
+  dsh-im 已证明加密可以流式（`encryptWeixinUpload` 按 64 KiB 分块 `cipher.update`，`weixin-api.mjs:348-361` [S34]），但它的输入仍是整块 Buffer。
+  → 合同 §1 的「整读例外」成立：**整读上限由本 backend 自设**。
+- **上传超时**：dsh-im 空闲超时 60 s（每吐一块重置，`WEIXIN_CDN_UPLOAD_IDLE_TIMEOUT_MS`）+ 调用方 `signal`；openclaw 只受外部 `abortSignal`。
+  `getuploadurl` 超时：两者 15 s。
+
+### 9.4 引用（`ref_msg`）
+
+- iLink **有**引用概念：`item_list[]` 某一项的 `ref_msg`（§2.3 [S5:909-946][S20]）。现有 `text.ts:52-102` 的 `quotedText` / `quoteText`
+  取 `message_item.text_item.text` → `voice_item.text` → `ref.title` → 按 `message_item.msg_id` 查出站缓存 `sentTexts`。
+- **被引用消息的媒体**：`message_item` 可能是 `image_item` / `file_item`（dsh-im `weixinReplyAttachment` 识别 2/3/4/5，`weixin-api.mjs:886-901` [S34]）。
+  - dsh-im 对它**只产标签不下载**（`{ kind: 'image' }` 等无 URL，`shared/semantic/reply-reference.mjs:110` `cleanAttachments` 进引用 JSON [S37]）；
+  - openclaw 也只把 `ref.title` / `bodyFromItemList([message_item])`（即 `[图片]` / `[文件]` 标签）拼进引用文字，媒体字节靠**本地引用缓存**
+    （`quote-store`：自己发过的消息按 `svr_id` 存了本地路径才能回读；`resolveStoredQuoteContext` [S40]），没有「按 `ref_msg` 里的 `media` 下载」的代码路径。
+  - **`ref_msg.message_item` 里是否带可下载的 `media`（`encrypt_query_param` / `full_url` / `aes_key`）：未查到**。协议文档只说
+    `RefMessage.message_item` 是 `MessageItem`，`MessageItem.image_item` 类型上有 `media?`——类型表面不等于服务端一定下发（文档自己声明）。
+    两份参考实现都没有走这条路，说明至少在它们观测的样本里**不可靠**。
+  - `ref_msg.svr_id`（openclaw）vs `message_item.msg_id`（dsh-im）：两个 id 字段，取值都用于查本地缓存；服务端是否必给其一**未确认**。
+  - `ref_msg.partial_text`：引用被引用消息的**子串**时带（`start` / `end` / `startindex` / `endindex` / `quotemd5`，[S20]），openclaw 用
+    `resolvePartialQuote` 从缓存正文里裁出子串；dsh-im 不处理。
+- **出站引用**：协议类型里**没有**「回复某条消息」的出站字段（`WeixinMessage` 无 `reply_to` / `refer`；`SendMessageReq` 只有 `msg`）[S39]。
+  openclaw / dsh-im 都不发出站引用。→ 本 backend「出站引用」不做（与现状一致）。
+
+### 9.5 dsh-im 的微信媒体与引用做法要点
+
+| 方面 | dsh-im 做法 | 出处 |
+|---|---|---|
+| 入站图片 | `extractWeixinImages`：按 `image_item` 出现顺序产懒加载引用；`load` 时解析密钥 → 拼 URL → `fetchImageBuffer`（`maxBytes + 16`、`allowedHosts`、超时 15 s、`redirect: 'manual'`）→ AES-128-ECB 解密 → 字节 | `weixin-api.mjs:185-207` [S34] |
+| 入站文件 | `extractWeixinFiles`：同样整块下载 + 解密（**不流式**）；`name` 取 `file_name`，缺省 `file` / `file-N`；`size` 取 `file_item.len` | `weixin-api.mjs:227-248` [S34] |
+| 入站大小 | 图片默认 5 MiB 上限（`DEFAULT_MAX_IMAGE_BYTES`，`maxBytes` 超限即 `image-too-large`）；文件无上限 | `shared/image-prompt.mjs:3`；`shared/file-download.mjs:18-24` [S37] |
+| 入站图片格式 | `loadedImage` 按魔数判定，不是 JPEG/PNG/WebP/GIF 即 `unsupported-image-type`；超过 `maxImageBytes` 用 sharp 压缩 | `shared/image-input.mjs:22-59` [S37] |
+| 消息正文 | `extractWeixinText` 只取**第一个**非空文字项（dsh-imi 取全部并换行连接）；语音转写当文字 | `weixin-api.mjs:872-884` [S34] |
+| 引用 | `extractWeixinReplyReference`：`message_item.text_item.text` → `voice_item.text` → `ref.title` → 本地出站缓存 → 会话历史按时间戳找回；被引用媒体只给标签 | `weixin-api.mjs:909-946`；`weixin-bridge.mjs:634-675` [S34][S36] |
+| 出站 | `sendArtifact`：整读 → MD5 → 随机 key → `getuploadurl` → `uploadWeixinCdn`（流式加密 64 KiB 块、显式 `Content-Length`、空闲 60 s、最多 3 次）→ `sendmessage` 单 item | `weixin-api.mjs:530-645` [S34] |
+| 出站顺序 | **媒体先发、文字后发**（微信新消息在底部，文字先发会被图顶上去） | `reply-outbox.mjs:64-94` `planReply` [S35] |
+| 出站类型 | `file.mediaType` 以 `image/` 开头 → `sendImage`；`video/` → `sendVideo`（失败回退）；其它 → `sendFile` | `shared/semantic/artifact-delivery.mjs:36-83` [S37] |
+| 出站失败 | 文字失败给用户发诊断文案；媒体失败 `artifactFailureText`；超时 / 网络错误算「结果不确定」不重试 | `weixin-api.mjs:66-120`；`weixin-bridge.mjs:1671-1704` [S34][S36] |
+| 回复预算 | 每次 `sendmessage`（含媒体）计 1；超出的段留在内存等用户说「继续」 | `reply-outbox.mjs:14-62, 123-128` [S35] |
+
+openclaw 的差异：入站按 `item_list` 顺序**逐项**下载（`downloadableMediaItems`），一个消息多个媒体时 `attachAdditionalMedia`
+保序追加；语音有转写就不下载语音、只用转写；视频下载为 `video/mp4`；出站 `sendMediaItems` 可带一段文字 caption（独立请求，先发文字）[S40]。
+
+### 9.6 整读 vs 流式：结论
+
+| 方向 | 媒体 | 协议是否要求整块 | 结论 |
+|---|---|---|---|
+| 入站 | 图片 | 是（AES 解密本就整块；且要交给核心 `data`） | 整读；受 DSH 单图 50 MiB 兜底，不设本地上限（与 feishu 拍板点 2 一致） |
+| 入站 | 文件 | **否**——AES-ECB 可分块解密，只有末块要去填充 | 下载流 → 解密 Transform（逐 chunk `update`，末尾 `final`）→ `stage(name, 解密流)`；**不整读**，内存有界。`file_item.len` 已知且超限时可不下载 |
+| 出站 | 图片 / 文件 | **是**——`getuploadurl` 需要明文 MD5 与密文长度，CDN POST 需要 `Content-Length` | **整读例外**（合同 §1）：整读 ≤ 本地上限（设计 §13.2）后 MD5 → 加密 → 上传；超限占位不发请求 |
+
+「文件流式解密交 `stage`」的依据：`node:crypto` `createDecipheriv('aes-128-ecb', key, null)` 的 `update()` 可以喂任意长度、返回已对齐的明文块，
+`final()` 去掉 PKCS#7 填充；把它包成一个 `Transform`（字节模式）即满足 `stage` 的 `AsyncIterable<Uint8Array>`。
+代价是约 30 行 Transform 代码；收益是大文件内存有界。若 lead 更想省代码，退路是「整读 → 解密 → `Readable.from([plain])`」，注明整读上限。
+
+### 9.7 本节来源清单
+
+**本地仓库**（`dsh-im @ 608e46c`）：
+
+- [S34] `dsh-im:src/channels/weixin/weixin-api.mjs:122-158`（`strictBase64` / `parseWeixinImageAesKey` / `decryptWeixinImage`）、`:160-182`（`weixinImageDownloadUrl`，`untrusted-image-url`）、`:184-248`（`extractWeixinImages` / `extractWeixinFiles`）、`:315-346`（`aesEcbPaddedSize` / `trustedWeixinCdnUploadUrl` / `weixinCdnUploadUrl`）、`:348-430`（`encryptWeixinUpload` / `uploadWeixinCdn`）、`:530-645`（`sendArtifact`）、`:797-836`（`sendFile` / `sendImage` / `sendVideo`）、`:872-884`（`extractWeixinText`）、`:886-946`（`weixinReplyAttachment` / `extractWeixinReplyReference`）
+- [S35] `dsh-im:src/channels/weixin/reply-outbox.mjs:14-15, 64-94, 123-128, 189-256`
+- [S36] `dsh-im:src/channels/weixin/weixin-bridge.mjs:236-260`（`weixinInboundMessage`）、`:634-675`（`#loadReplyContent`）、`:1671-1704`（`sendFile`）
+- [S37] `dsh-im:src/channels/shared/image-prompt.mjs:3-5, 54-132`；`src/channels/shared/image-input.mjs:22-59`；`src/channels/shared/file-download.mjs:18-64`；`src/channels/shared/semantic/artifact-delivery.mjs:36-83`；`src/channels/shared/semantic/reply-reference.mjs:107-169`
+
+**网页来源**（访问日期 2026-12-20，`Tencent/openclaw-weixin` `main`）：
+
+- [S38] https://raw.githubusercontent.com/Tencent/openclaw-weixin/main/docs/protocol.md （小节 “CDN media reference”、“CDN media flow”、“Media fields used by the client”、“`getUploadUrl`”、“`sendMessage`” 的 Integration guidance）
+- [S39] https://raw.githubusercontent.com/Tencent/openclaw-weixin/main/src/api/types.ts （`CDNMedia`、`ImageItem`、`FileItem`、`RefMessage`、`GetUploadUrlReq` / `Resp`）；https://raw.githubusercontent.com/Tencent/openclaw-weixin/main/src/api/api.ts （`getUploadUrl`、`sendMessage`、`parseWeixinApiJson`）
+- [S40] https://raw.githubusercontent.com/Tencent/openclaw-weixin/main/src/cdn/pic-decrypt.ts （`parseAesKey`、`downloadAndDecryptBuffer`）；https://raw.githubusercontent.com/Tencent/openclaw-weixin/main/src/cdn/cdn-url.ts；https://raw.githubusercontent.com/Tencent/openclaw-weixin/main/src/cdn/aes-ecb.ts；https://raw.githubusercontent.com/Tencent/openclaw-weixin/main/src/cdn/upload.ts（整读 `fs.readFile`、无大小检查）；https://raw.githubusercontent.com/Tencent/openclaw-weixin/main/src/cdn/cdn-upload.ts（3 次重试、`x-encrypted-param`、`x-error-message`）；https://raw.githubusercontent.com/Tencent/openclaw-weixin/main/src/media/media-download.ts（`WEIXIN_MEDIA_MAX_BYTES = 100 MiB`、FILE / VIDEO / VOICE 分支）；https://raw.githubusercontent.com/Tencent/openclaw-weixin/main/src/messaging/send.ts（`sendMediaItems`、`image_item` / `file_item` 形状）；https://raw.githubusercontent.com/Tencent/openclaw-weixin/main/src/messaging/inbound.ts（`downloadableMediaItems`、`inlineQuoteBody`、`resolveStoredQuoteContext`、`expiredMediaLabel`）
+- [S41] https://api.github.com/repos/Tencent/openclaw-weixin/issues/153 （标题“> 1 MB 必失败”）与 https://api.github.com/repos/Tencent/openclaw-weixin/issues/153/comments （协作者 `pumpkinxing1`：是 OpenClaw 宿主拦截，非插件 / iLink）；https://api.github.com/repos/Tencent/openclaw-weixin/issues/193 （FILE 重复发送时 CDN 去重导致 `aes_key` 不匹配；IMAGE 的顶层 `aeskey` 不受影响）；https://api.github.com/repos/Tencent/openclaw-weixin/issues/241 （入站原图被服务端压缩）；https://api.github.com/repos/Tencent/openclaw-weixin/issues/149 （全局 `fetch` 读不到 `x-encrypted-param`，改 `node:https` 恢复）；https://api.github.com/repos/Tencent/openclaw-weixin/issues/213 与 https://api.github.com/repos/Tencent/openclaw-weixin/issues/61 （`getuploadurl` 返回 `ret:-1`）；https://github.com/Tencent/openclaw-weixin/pull/282 （TEXT + VOICE 合并 `item_list` 被拒 `invalid arguments`）
+
+### 9.8 已知风险（设计要兜的）
+
+1. **FILE 去重导致解密失败**（issue #193，C 级，2026-11-16 仍 reopened）：用户重发同一文件时，服务端 CDN 复用旧密文但 `file_item.media.aes_key`
+   换成新随机 key，客户端解密报 PKCS#7 错误。IMAGE 有顶层 `aeskey` 不受影响。→ 设计上按「下载 / 解密失败 → 占位」兜，README 披露。
+2. **入站图片是压缩图**（issue #241）：`image_item.media` 给的不是原图；OCR / 高清分析场景受影响。→ README 披露，无法在 backend 侧解决。
+3. **`getuploadurl` 可能返回 `ret:-1` 且无 URL**（issue #61 / #213）：原因不明。→ 按媒体失败占位，日志记 providerCode。
+4. **出站大小上限未知**：平台拒绝时表现为 `getuploadurl` 业务码或 CDN 4xx（含 413）。→ 本地整读上限先兜住内存，平台拒绝走占位。
+5. **`ref_msg.message_item` 是否带 `media`：未查到**。→ 拍板：引用只带文字，不按 `ref_msg` 下载媒体（设计 §13.5）。原候选「只认 `message_item` 带 `image_item` / `file_item` 且有可下载的 `media`」，
+   否则退回今天的文字 / 标签（设计 §13.5）。

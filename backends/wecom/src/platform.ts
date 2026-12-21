@@ -25,6 +25,8 @@ export interface WecomClient {
   connect(): void
   disconnect(): void
   sendMessage(chatId: string, body: Record<string, unknown>): Promise<unknown>
+  /** The SDK's three-step chunked upload of a whole file; refuses with the ack frame like `sendMessage` does. */
+  uploadMedia(bytes: Buffer, options: { type: 'image' | 'file'; filename: string }): Promise<{ media_id?: unknown }>
 }
 
 /** A frame the SDK pushes for `aibot_msg_callback`. */

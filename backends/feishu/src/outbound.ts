@@ -1,5 +1,6 @@
-// 出站请求体与发送失败的分类（设计 §5.2、§5.4、§8）。纯函数。
+// 出站请求体与发送失败的分类（设计 §5.2、§5.4、§8、§13.7）。纯函数。
 
+import { extname } from 'node:path'
 import { isRecord, nonEmpty, numOf, prop, reasonOf } from './util.js'
 
 /** 每个物理消息正文的上限（UTF-8 字节）；对 text 与 post 共用，见设计 §8.1。 */
@@ -10,7 +11,7 @@ const RATE_LIMIT_CODES: ReadonlySet<number> = new Set([230020, 99991400])
 const MAX_MESSAGE_CHARS = 160
 
 export interface MessageBody {
-  readonly msg_type: 'text' | 'post'
+  readonly msg_type: 'text' | 'post' | 'image' | 'file'
   readonly content: string
 }
 
@@ -24,6 +25,25 @@ export function messageBody(chunk: string, markdown: boolean): MessageBody {
     msg_type: 'post',
     content: JSON.stringify({ zh_cn: { content: [[{ tag: 'md', text: chunk }]] } }),
   }
+}
+
+/**
+ * 上传成功后的图片 / 文件消息体（研究 §9.4）：只带 key，没有文字字段——所以每个媒体部件各成一条物理消息。
+ */
+export function mediaBody(kind: 'image' | 'file', key: string): MessageBody {
+  return kind === 'image'
+    ? { msg_type: 'image', content: JSON.stringify({ image_key: key }) }
+    : { msg_type: 'file', content: JSON.stringify({ file_key: key }) }
+}
+
+const FILE_TYPES: Readonly<Record<string, 'pdf' | 'doc' | 'xls' | 'ppt'>> = { '.pdf': 'pdf', '.doc': 'doc', '.xls': 'xls', '.ppt': 'ppt' }
+
+/**
+ * 上传文件时的 `file_type`：只有 pdf / doc / xls / ppt 按类型上传，其余（含 docx / mp4 / opus）一律 `stream`——
+ * 按 mp4 / opus 上传就必须以 media / audio 发送（230055），而本 backend 只发 `msg_type: 'file'`。
+ */
+export function fileTypeFor(name: string): 'pdf' | 'doc' | 'xls' | 'ppt' | 'stream' {
+  return FILE_TYPES[extname(name).toLowerCase()] ?? 'stream'
 }
 
 /** 一次平台调用失败的归类。 */

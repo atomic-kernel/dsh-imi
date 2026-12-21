@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { TestContext } from 'node:test'
 
+import { textBubble } from '../../shared/src/bubble.js'
 import { CHUNK_MAX } from '../src/outbound.js'
 import { createRuntime } from '../src/runtime.js'
 import type { StreamSdk } from '../src/runtime.js'
@@ -10,14 +11,15 @@ import {
   TOPIC_ROBOT,
   WEBHOOK,
   advance,
+  audioPayload,
   createFakeFetch,
   createFakeSdk,
   createLogger,
   deferred,
   fakeConfig,
   flush,
-  guardRejections,
   groupPayload,
+  guardRejections,
   hang,
   infos,
   latest,
@@ -42,19 +44,28 @@ async function until(t: TestContext, condition: () => boolean, stepMs = 500, rou
   assert.ok(condition(), 'condition was not met in time')
 }
 
+/** 一个没有网络的 runtime（只用来测 start/stop/send 的前置条件）。 */
+function offlineRuntime(stage: () => Promise<string> = async () => '') {
+  const fetch = createFakeFetch()
+  const runtime = createRuntime({ config: fakeConfig(), logger: createLogger(), input: () => {}, stage, sdk: createFakeSdk().sdk, fetchImpl: fetch.fetchImpl })
+  return { runtime, fetch }
+}
+
 // ---- 回调处理与入站过滤（backends/README.md §6）----
 
-test('the listener ACKs first, then calls input synchronously and returns undefined', async (t) => {
-  let acksAtInput = -1
+test('the listener ACKs first, returns undefined, and input arrives on the inbound chain after the listener returned', async (t) => {
+  let listenerReturned = false
   const h = startHarness(t, {
     input: () => {
-      acksAtInput = latest(h.fake).acks.length
+      assert.equal(listenerReturned, true, 'input is not called inside the listener')
     },
   })
   const result = latest(h.fake).emit(JSON.stringify(payload({ content: 'hello' })), 'stream-42')
+  listenerReturned = true
   assert.equal(result, undefined, 'the listener must not return a Promise')
-  assert.equal(acksAtInput, 1)
   assert.deepEqual(latest(h.fake).acks, [{ messageId: 'stream-42', result: { success: true } }])
+  await h.nextInput()
+  assert.deepEqual(h.inputs, ['hello'])
 })
 
 test('filtering: private text and a real @bot reach input; everything else is silent', async (t) => {
@@ -67,8 +78,9 @@ test('filtering: private text and a real @bot reach input; everything else is si
   client.emit(group({ content: 'no mention', isInAtList: false }))
   client.emit(group({ content: 'not addressed', isInAtList: undefined }))
   client.emit(payload({ senderId: 'bot_1', content: 'the bot itself' }))
-  client.emit(payload({ msgtype: 'picture', content: undefined }))
+  client.emit(payload({ msgtype: 'video', content: undefined, content_downloadCode: 'x' }))
   client.emit(payload({ msgtype: 'richText', content: undefined }))
+  client.emit(audioPayload())
   client.emit(payload({ content: '   \n ' }))
   client.emit(group({ content: ' @机器人 你好 @张三 ' }))
   await flush()
@@ -80,6 +92,7 @@ test('filtering: private text and a real @bot reach input; everything else is si
 test('with a bot name, @bot is stripped from group text and other mentions stay', async (t) => {
   const h = startHarness(t, { config: { botName: 'bot' } })
   latest(h.fake).emit(groupPayload({ content: '@bot 你好 @张三' }))
+  await flush()
   assert.deepEqual(h.inputs, ['你好 @张三'])
 })
 
@@ -91,6 +104,7 @@ test('with a bot name, a group message that says nothing but @bot is dropped and
   assert.deepEqual(h.inputs, [])
   // 窗口没有被固定：另一个聊天的消息仍然可以成为第一条输入。
   client.emit(payload({ content: 'from dm' }))
+  await flush()
   assert.deepEqual(h.inputs, ['from dm'])
 })
 
@@ -98,6 +112,7 @@ test('with a bot name, "@bot /set-window-here" in a group is the command: a rece
   const h = startHarness(t, { config: { botName: 'bot' } })
   const client = latest(h.fake)
   client.emit(payload({ content: 'first', sessionWebhook: OTHER_WEBHOOK }))
+  await flush()
   assert.deepEqual(h.inputs, ['first'])
   client.emit(groupPayload({ content: '@bot /set-window-here' }))
   assert.deepEqual(h.inputs, ['first'], 'the command itself never reaches input')
@@ -106,9 +121,10 @@ test('with a bot name, "@bot /set-window-here" in a group is the command: a rece
   assert.equal(h.fetch.calls[0]!.url, WEBHOOK, "the receipt goes to the group's webhook")
   assert.equal(textOf(h.fetch.calls[0]!), RECEIPT)
   // 之后的输出发往这个群；原来那个窗口里的消息被忽略。
-  assert.equal(await h.runtime.send('reply'), true)
+  assert.equal(await h.runtime.send(textBubble('reply')), true)
   assert.equal(h.fetch.calls[1]!.url, WEBHOOK)
   client.emit(payload({ content: 'old window', sessionWebhook: OTHER_WEBHOOK }))
+  await flush()
   assert.deepEqual(h.inputs, ['first'])
 })
 
@@ -126,8 +142,8 @@ test('a mismatched bot name changes nothing: start succeeds and the group text r
   // startHarness 里调用了 runtime.start()：名字不匹配时它照常返回。
   const h = startHarness(t, { config: { botName: 'other' } })
   latest(h.fake).emit(groupPayload({ content: '@bot /set-window-here' }))
-  assert.deepEqual(h.inputs, ['@bot /set-window-here'])
   await flush()
+  assert.deepEqual(h.inputs, ['@bot /set-window-here'])
   assert.equal(h.fetch.calls.length, 0, 'no receipt')
   assert.ok(!h.logger.entries.some((entry) => /名字|剔除/.test(entry.message)), 'stripping is not logged')
 })
@@ -180,6 +196,7 @@ test('bad JSON is ACKed and dropped; listener errors never escape to the SDK', a
     throw new Error('core is closed')
   } })
   assert.doesNotThrow(() => latest(throwing.fake).emit(payload()))
+  await flush()
   assert.ok(warnings(throwing.logger).some((message) => message.includes('核心 input 抛出异常')))
 })
 
@@ -197,11 +214,12 @@ test('a missing or untrusted sessionWebhook is dropped with a warn that does not
 
 // ---- 引用拼装 ----
 
-test('quote assembly: a reply reaches input as a "> " block followed by the body', async (t) => {
+test('quote assembly: a reply reaches input as the body plus a separate quote bubble', async (t) => {
   const h = startHarness(t)
   latest(h.fake).emit(payload({
     text: { content: '这条指令是什么意思？', isReplyMsg: true, repliedMsg: { msgType: 'text', msgId: 'q1', content: { text: '/new' } } },
   }))
+  await flush()
   // 群聊里 repliedMsg.content 是 JSON 字符串（参考实现的夹具）。
   latest(h.fake).emit(payload({
     conversationType: '2',
@@ -209,7 +227,9 @@ test('quote assembly: a reply reaches input as a "> " block followed by the body
     text: { content: '继续', isReplyMsg: true, repliedMsg: { content: JSON.stringify({ text: '@机器人 被引用的话' }) } },
   }))
   await flush()
-  assert.deepEqual(h.inputs, ['> /new\n这条指令是什么意思？', '> @机器人 被引用的话\n继续'])
+  assert.deepEqual(h.inputs, ['这条指令是什么意思？', '继续'])
+  assert.deepEqual(h.quotes, ['/new', '@机器人 被引用的话'])
+  assert.deepEqual(h.quoteBubbles, [[{ type: 'text', text: '/new' }], [{ type: 'text', text: '@机器人 被引用的话' }]], 'no "> " prefix')
 })
 
 // ---- 窗口固定与 /set-window-here ----
@@ -220,7 +240,9 @@ test('the first valid message pins the window; other chats stay silent; /set-win
   client.emit(payload({ content: 'first' }))
   client.emit(payload({ content: 'other chat', conversationId: 'cid_other', sessionWebhook: OTHER_WEBHOOK }))
   client.emit(groupPayload({ content: 'group without pin' }))
+  await flush()
   assert.deepEqual(h.inputs, ['first'], 'messages from other chats do not reach input')
+  assert.ok(infos(h.logger).some((message) => message.includes('窗口已由首条有效消息固定')))
   client.emit(payload({ content: '/set-window-here', conversationId: 'cid_dm', sessionWebhook: OTHER_WEBHOOK }))
   assert.deepEqual(h.inputs, ['first'], 'the command itself never reaches input')
   await flush()
@@ -241,7 +263,8 @@ test('the reply target follows the newest accepted message of the window; other 
   client.emit(payload({ content: 'pin', sessionWebhook: OTHER_WEBHOOK }))
   client.emit(payload({ content: 'refresh', sessionWebhook: THIRD_WEBHOOK }))
   client.emit(payload({ content: 'elsewhere', conversationId: 'cid_other' }))
-  assert.equal(await h.runtime.send('reply'), true)
+  await flush()
+  assert.equal(await h.runtime.send(textBubble('reply')), true)
   assert.equal(h.fetch.calls[0]!.url, THIRD_WEBHOOK)
 })
 
@@ -275,39 +298,37 @@ test('a failed receipt is logged once, never retried, and the pin still moves', 
   const h = startHarness(t, {
     fetch: () => (failing ? { status: 500, body: { errcode: 0 } } : { status: 200, body: { errcode: 0 } }),
   })
-  pinWindow(h)
+  await pinWindow(h)
   latest(h.fake).emit(payload({ content: '/set-window-here', conversationId: 'cid_2', sessionWebhook: OTHER_WEBHOOK }))
   await flush()
   assert.equal(h.fetch.calls.length, 1, 'no retry')
   assert.equal(warnings(h.logger).filter((message) => message.includes('固定回执未能送达') && message.includes('HTTP 500')).length, 1)
   failing = false
-  assert.equal(await h.runtime.send('after'), true)
+  assert.equal(await h.runtime.send(textBubble('after')), true)
   assert.equal(h.fetch.calls[1]!.url, OTHER_WEBHOOK, 'later output reaches the newly pinned window')
 })
 
-// ---- 发送 ----
+// ---- 发送（文字）----
 
-test('send: false before start, without a window, after stop, and for non-strings; empty text is true', async (t) => {
-  const { sdk, state } = createFakeSdk()
-  const fetch = createFakeFetch()
-  const runtime = createRuntime({ config: fakeConfig(), logger: createLogger(), input: () => {}, sdk, fetchImpl: fetch.fetchImpl })
-  assert.equal(await runtime.send('x'), false, 'before start')
+test('send: false before start, without a window, after stop, and for non-arrays; an empty bubble is true', async (t) => {
+  const { runtime, fetch } = offlineRuntime()
+  assert.equal(await runtime.send(textBubble('x')), false, 'before start')
   runtime.start()
   t.after(() => runtime.stop())
-  assert.equal(await runtime.send('x'), false, 'no window yet')
-  latest(state).emit(payload())
-  assert.equal(await runtime.send(42 as unknown as string), false)
-  assert.equal(await runtime.send(''), true)
+  assert.equal(await runtime.send(textBubble('x')), false, 'no window yet')
+  assert.equal(await runtime.send(42 as unknown as ReturnType<typeof textBubble>), false)
+  assert.equal(await runtime.send('x' as unknown as ReturnType<typeof textBubble>), false, 'a bare string is not a bubble')
+  assert.equal(await runtime.send([]), false, 'no output point yet, nothing can be sent')
   assert.equal(fetch.calls.length, 0)
   runtime.stop()
-  assert.equal(await runtime.send('x'), false, 'after stop')
+  assert.equal(await runtime.send(textBubble('x')), false, 'after stop')
 })
 
 test('send: physical messages go out one at a time in call order; long text is segmented losslessly', async (t) => {
   let inFlight = 0
   let maxInFlight = 0
   const h = startHarness(t, {
-    fetch: async () => {
+    fetch: async (call, index) => {
       inFlight += 1
       maxInFlight = Math.max(maxInFlight, inFlight)
       await new Promise<void>((resolve) => setImmediate(resolve))
@@ -315,10 +336,10 @@ test('send: physical messages go out one at a time in call order; long text is s
       return { status: 200, body: { errcode: 0, errmsg: 'ok' } }
     },
   })
-  pinWindow(h)
+  await pinWindow(h)
   const long = `${'a'.repeat(CHUNK_MAX - 10)}\n${'b'.repeat(CHUNK_MAX)}\nfooter line`
-  assert.equal(await h.runtime.send(long), true)
-  assert.equal(await h.runtime.send('second'), true)
+  assert.equal(await h.runtime.send(textBubble(long)), true)
+  assert.equal(await h.runtime.send(textBubble('second')), true)
   const texts = h.fetch.calls.map(textOf)
   assert.equal(texts.at(-1), 'second')
   assert.equal(texts.slice(0, -1).join(''), long)
@@ -333,15 +354,22 @@ test('send: physical messages go out one at a time in call order; long text is s
   }
 })
 
+test('an empty bubble with a window is true and touches nothing', async (t) => {
+  const h = startHarness(t)
+  await pinWindow(h)
+  assert.equal(await h.runtime.send([]), true)
+  assert.equal(h.fetch.calls.length, 0)
+})
+
 test('send: markdown mode posts msgtype markdown; text mode posts msgtype text', async (t) => {
   const plain = startHarness(t)
-  pinWindow(plain)
-  await plain.runtime.send('**hi**')
+  await pinWindow(plain)
+  await plain.runtime.send(textBubble('**hi**'))
   assert.deepEqual(plain.fetch.calls[0]!.body, { msgtype: 'text', text: { content: '**hi**' } })
 
   const rich = startHarness(t, { config: { markdown: true } })
-  pinWindow(rich)
-  await rich.runtime.send('**hi**')
+  await pinWindow(rich)
+  await rich.runtime.send(textBubble('**hi**'))
   assert.deepEqual(rich.fetch.calls[0]!.body, { msgtype: 'markdown', markdown: { title: 'DSH', text: '**hi**' } })
 })
 
@@ -357,9 +385,9 @@ test('send: platform rejections and network errors return false with one warn ea
       return { status: 200, body: 'not json' }
     },
   })
-  pinWindow(h)
+  await pinWindow(h)
   for (let attempt = 1; attempt <= 4; attempt += 1) {
-    assert.equal(await h.runtime.send('x'), false, `attempt ${attempt}`)
+    assert.equal(await h.runtime.send(textBubble('x')), false, `attempt ${attempt}`)
     assert.equal(h.fetch.calls.length, attempt, 'no retry')
   }
   const sent = warnings(h.logger).filter((message) => message.includes('发送失败'))
@@ -369,14 +397,14 @@ test('send: platform rejections and network errors return false with one warn ea
     '平台拒绝（send.too.fast）',
     '网络错误（TypeError）',
   ])
-  assert.equal(await h.runtime.send('x'), true, 'a 2xx with a non-JSON body counts as success')
+  assert.equal(await h.runtime.send(textBubble('x')), true, 'a 2xx with a non-JSON body counts as success')
 })
 
 test('send: a hanging request times out after sendTimeoutMs and returns false', async (t) => {
   useTimers(t)
   const h = startHarness(t, { fetch: () => hang() })
-  pinWindow(h)
-  const pending = h.runtime.send('x')
+  await pinWindow(h)
+  const pending = h.runtime.send(textBubble('x'))
   await flush()
   assert.equal(h.fetch.calls.length, 1)
   await advance(t, 999)
@@ -388,8 +416,8 @@ test('send: a hanging request times out after sendTimeoutMs and returns false', 
 
 test('send: an expired webhook is not called and returns false with a hint', async (t) => {
   const h = startHarness(t)
-  pinWindow(h, { expiresAt: Date.now() - 1 })
-  assert.equal(await h.runtime.send('x'), false)
+  await pinWindow(h, { expiresAt: Date.now() - 1 })
+  assert.equal(await h.runtime.send(textBubble('x')), false)
   assert.equal(h.fetch.calls.length, 0)
   assert.ok(warnings(h.logger).some((message) => message.includes('会话 Webhook 已过期')))
 })
@@ -397,19 +425,19 @@ test('send: an expired webhook is not called and returns false with a hint', asy
 test('a send in flight when the window is re-pinned still targets the old window', async (t) => {
   const gate = deferred()
   const h = startHarness(t, { fetch: () => gate.promise.then(() => ({ status: 200 })) })
-  pinWindow(h)
-  const pending = h.runtime.send('old window')
+  await pinWindow(h)
+  const pending = h.runtime.send(textBubble('old window'))
   await flush()
   latest(h.fake).emit(payload({ content: '/set-window-here', conversationId: 'cid_2', sessionWebhook: OTHER_WEBHOOK }))
   await flush()
   gate.resolve()
   assert.equal(await pending, true)
   assert.deepEqual(h.fetch.calls.map((call) => call.url), [WEBHOOK, OTHER_WEBHOOK])
-  assert.equal(await h.runtime.send('new window'), true)
+  assert.equal(await h.runtime.send(textBubble('new window')), true)
   assert.equal(h.fetch.calls[2]!.url, OTHER_WEBHOOK)
 })
 
-test('send never calls input; an inbound message during an in-flight send still reaches input', async (t) => {
+test('send never calls input; an inbound message during an in-flight send still reaches input from the inbound chain', async (t) => {
   let inSend = false
   let stackAtInput = ''
   const gate = deferred()
@@ -419,15 +447,16 @@ test('send never calls input; an inbound message during an in-flight send still 
       if (inSend) stackAtInput = new Error().stack ?? ''
     },
   })
-  pinWindow(h)
+  await pinWindow(h)
   inSend = true
-  const pending = h.runtime.send('x')
+  const pending = h.runtime.send(textBubble('x'))
   await flush()
-  assert.equal(h.inputs.length + (stackAtInput === '' ? 0 : 1), 0, 'send alone never calls input')
+  assert.equal(stackAtInput, '', 'send alone never calls input')
   latest(h.fake).emit(payload({ content: 'during send' }))
+  await h.nextInput()
   assert.notEqual(stackAtInput, '', 'the inbound message reached input while the send was in flight')
-  assert.ok(stackAtInput.includes('onCallback'), 'input is called from the SDK listener (onCallback)')
-  assert.ok(!/\b(send|post)\b/u.test(stackAtInput), 'and not from send or post')
+  assert.ok(stackAtInput.includes('processInput'), 'input is called from the inbound chain')
+  assert.ok(!/\b(send|post|deliverText)\b/u.test(stackAtInput), 'and not from send / post / deliverText')
   gate.resolve()
   assert.equal(await pending, true)
   inSend = false
@@ -437,14 +466,15 @@ test('send never calls input; an inbound message during an in-flight send still 
 
 test('stop: no input afterwards, an in-flight send settles false, the socket is disconnected, nothing is logged', async (t) => {
   const h = startHarness(t, { fetch: () => hang() })
-  pinWindow(h)
-  const pending = h.runtime.send('x')
+  await pinWindow(h)
+  const pending = h.runtime.send(textBubble('x'))
   await flush()
   assert.equal(h.fetch.calls.length, 1)
   const before = warnings(h.logger).length
   h.runtime.stop()
   assert.equal(await pending, false)
   latest(h.fake).emit(payload({ content: 'after stop' }))
+  await flush()
   assert.deepEqual(h.inputs, [])
   assert.ok(latest(h.fake).disconnects >= 1)
   assert.equal(warnings(h.logger).length, before)
@@ -457,7 +487,7 @@ test('start returns before the connection is up and configures the SDK as design
   useTimers(t)
   const { sdk, state } = createFakeSdk({ onConnect: () => hang() })
   const logger = createLogger()
-  const runtime = createRuntime({ config: fakeConfig(), logger, input: () => {}, sdk, fetchImpl: createFakeFetch().fetchImpl })
+  const runtime = createRuntime({ config: fakeConfig(), logger, input: () => {}, stage: async () => '', sdk, fetchImpl: createFakeFetch().fetchImpl })
   runtime.start()
   t.after(() => runtime.stop())
   const client = latest(state)
@@ -530,6 +560,7 @@ test('a hanging connect times out: the client is abandoned, its late socket is c
   assert.equal(first.connected, false)
   first.emit(payload({ content: 'late' }))
   second.emit(payload({ content: 'current' }))
+  await flush()
   assert.deepEqual(h.inputs, ['current'])
   assert.equal(first.acks.length, 0)
   assert.equal(second.acks.length, 1)
@@ -563,11 +594,12 @@ test('the runtime refuses to start twice or after stop, and validates the sdk an
 
   const logger = createLogger()
   const input = () => {}
+  const stage = async () => ''
   const badSdk = { DWClient: undefined, TOPIC_ROBOT: '' } as unknown as StreamSdk
-  const bad = createRuntime({ config: fakeConfig(), logger, input, sdk: badSdk, fetchImpl: createFakeFetch().fetchImpl })
+  const bad = createRuntime({ config: fakeConfig(), logger, input, stage, sdk: badSdk, fetchImpl: createFakeFetch().fetchImpl })
   assert.throws(() => bad.start(), /does not export DWClient \/ TOPIC_ROBOT/)
   assert.throws(
-    () => createRuntime({ config: fakeConfig(), logger, input, sdk: undefined as unknown as StreamSdk }),
+    () => createRuntime({ config: fakeConfig(), logger, input, stage, sdk: undefined as unknown as StreamSdk }),
     /sdk is required/,
   )
   assert.throws(
@@ -575,6 +607,7 @@ test('the runtime refuses to start twice or after stop, and validates the sdk an
       config: fakeConfig(),
       logger,
       input,
+      stage,
       sdk: createFakeSdk().sdk,
       fetchImpl: 'nope' as unknown as typeof fetch,
     }),
@@ -584,8 +617,8 @@ test('the runtime refuses to start twice or after stop, and validates the sdk an
 
 test('logs never contain the client secret, the webhook address or its session ticket', async (t) => {
   const h = startHarness(t, { fetch: () => ({ status: 403, body: { errcode: 310000, errmsg: 'keywords not in content' } }) })
-  pinWindow(h)
-  await h.runtime.send('x')
+  await pinWindow(h)
+  await h.runtime.send(textBubble('x'))
   const logs = h.logger.entries.map((entry) => entry.message).join('\n')
   assert.ok(logs.includes('发送失败'), 'the failure was logged')
   for (const secret of ['test-secret', 'sendBySession', 'session=']) assert.ok(!logs.includes(secret), secret)

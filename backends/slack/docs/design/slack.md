@@ -1,5 +1,7 @@
 # Slack backend 设计（`slack`）
 
+> **媒体切换（2026-12）**：本 backend 已按 [backend 合同 §16](../../../../docs/design/backend-contract.md) 切为 Bubble——`input(bubble, quote?)`（slack 不拼引用，从不传 `quote`；一条消息 = 一次调用，文字在前、图片 / 文件部件按 `files[]` 顺序在后）；`imi_backend_send(bubble)` 逐部件发送（文字分段、媒体三步上传各成一条）。图片 / 文件的设计见 [§11](#11-媒体与引用设计2026-12-20-追加)（已实现，出入记在 §11.11）。文中 `quoteBlock` / `buildQuote` / `input(quote + body)` / `send(text)` / “非字符串入参”的描述为切换前写法。
+
 > 状态：设计稿，已按审核意见修订；按本文件实现（`src/*.ts`、`login/check.ts`、`tests/*.test.ts`、
 > `README.md`）。
 > 依据：合同 `docs/design/backend-contract.md`、公共约定 `backends/README.md`、平台事实
@@ -34,13 +36,13 @@
 - **线程**：线程里的消息按同样的规则处理（私聊直接处理，频道里要点到 bot），线程是窗口的一部分
   （§3.5）。输出发到线程时带 `thread_ts`。
 - **窗口固定**：首条有效输入自动固定；`/set-window-here` 在任何聊天重新固定并发回执（§3.6）。
-- **文字 + 附件**：只取文字。带说明文字的文件分享（`file_share`）按文字消息处理。
+- **文字 + 图片 / 文件**：文字在前、媒体按 `files[]` 顺序在后，一条消息一次输入（§11.3）；纯图片 / 纯文件消息同样是输入。
 - **出站**：按平台上限无损分段、顺序发送；核心 `markdown: true` 时打开 Slack 的 mrkdwn（§7.3）。
 
 ### 1.2 不支持
 
 - 引用块：用户在线程里回复某条消息时，被引用的正文不进入输入（§3.5）。
-- 图片、文件、语音的收发；表情回应；正在输入；消息编辑与撤回后的任何处理。
+- 语音、视频的下载与收发（入站只留一行 `[语音]` / `[视频]` 占位，§11.3）；表情回应；正在输入；消息编辑与撤回后的任何处理。
 - 出站引用（合同列为可选）；`blocks`、`markdown_text`、流式消息（`chat.startStream` 等）。
 - 主动打开私聊：输出只发往窗口所在的频道（私聊或频道），不调用 `conversations.open`。
 - 订阅频道里的普通消息：没有 `@` bot 的消息不会到达 backend。
@@ -55,10 +57,10 @@
 |---|---|---|
 | `src/index.ts` | 合同的三个导出；校验 `context` 与运行环境；模块级保存当前 runtime；组装 `api` 与 `runtime` | `imi_backend_start`、`imi_backend_stop`、`imi_backend_send`（类型 `BackendContext`） |
 | `src/config.ts` | 校验 backend 自己的配置键；从环境变量读取两个 token | `parseBackendConfig(raw, env)`、常量 `DEFAULT_BOT_TOKEN_ENV`、`DEFAULT_APP_TOKEN_ENV` |
-| `src/api.ts` | Slack Web API 的 HTTP 客户端：鉴权头、超时、中止、错误归一化 | `createSlackApi({ botToken, appToken, fetchImpl? })`、`SlackApiError`、常量 `REQUIRED_BOT_SCOPES` |
+| `src/api.ts` | Slack Web API 的 HTTP 客户端：鉴权头、超时、中止、错误归一化；文件下载 / 上传三步与 `files.slack.com` 的 URL 守卫（§11） | `createSlackApi({ botToken, appToken, fetchImpl? })`、`SlackApiError`、常量 `REQUIRED_BOT_SCOPES` / `FILE_HOST` / `FILE_PATH_PREFIX` / `UPLOAD_HOST` / `UPLOAD_PATH_PREFIX` |
 | `src/socket.ts` | Socket Mode 一条连接的协议：等待 `hello`、按 `envelope_id` 回执、`disconnect`、关闭 | `openSocketMode(url, { onEvent, warn, createWebSocket?, helloTimeoutMs? })` |
-| `src/text.ts` | 纯函数：事件归一化（过滤、`@bot` 判定、剔除 `@bot`、实体解码）；出站禁用控制序列 | `normalizeInbound`、`stripBotMention`、`decodeSlackText`、`neutralizeMentions`，类型 `Inbound` |
-| `src/runtime.ts` | 连接循环与重连；入站处理（去重、`allowedUsers`、窗口固定、回执）；分段发送、发送节奏、429、截止时间、停止 | `createRuntime({ config, logger, input, api, createWebSocket?, clock?, reconnectDelaysMs?, helloTimeoutMs? })` |
+| `src/text.ts` | 纯函数：事件归一化（过滤、`@bot` 判定、剔除 `@bot`、实体解码、`files[]` 分类）；出站禁用控制序列 | `normalizeInbound`、`fileRefsOf`、`stripBotMention`、`decodeSlackText`、`neutralizeMentions`，类型 `Inbound` / `InboundFile` |
+| `src/runtime.ts` | 连接循环与重连；入站处理（去重、`allowedUsers`、窗口固定、回执、到达序链上的下载 / `stage`）；逐部件发送、分段、三步上传、发送节奏、429、截止时间、停止 | `createRuntime({ config, logger, input, stage, api, createWebSocket?, clock?, reconnectDelaysMs?, helloTimeoutMs?, downloadTimeoutMs?, uploadTimeoutMs?, mediaBudgetMs? })` |
 | `login/check.ts` | 凭据与连接检查脚本（`login/` 下只有这一个文件） | `main(argv, env, deps)`；作为脚本运行时读取环境变量并设置退出码 |
 
 依赖方向：`index` → `config`、`api`、`runtime`；`runtime` → `socket`、`text`、
@@ -82,11 +84,16 @@ createSlackApi({ botToken, appToken, fetchImpl? }): {
   authTest({ signal?, timeoutMs? }): Promise<{ userId: string; teamId: string; scopes: readonly string[] }>
   openConnection({ signal?, timeoutMs? }): Promise<string>     // apps.connections.open 返回的 wss 地址
   postMessage({ channel, text, threadTs?, mrkdwn, signal?, timeoutMs? }): Promise<void>
+  getUploadUrl({ filename, length, signal?, timeoutMs? }): Promise<{ uploadUrl: string; fileId: string }>   // §11.6 第 ① 步
+  uploadBytes({ uploadUrl, body, length, signal?, timeoutMs? }): Promise<void>                               // 第 ② 步，原始字节流
+  completeUpload({ fileId, title, channel, threadTs?, signal?, timeoutMs? }): Promise<void>                  // 第 ③ 步，创建文件分享消息
+  openDownload(url, signal): Promise<Response>                                                               // 入站下载，正文流交给调用方
 }
 // 超时用 AbortSignal.timeout 实现，与调用方传入的 signal 用 AbortSignal.any 合并后交给 fetch。
 // 失败时抛 SlackApiError（Error 的子类）：status 是 HTTP 状态（网络错误、超时、中止、响应不是
 // JSON 时没有），code 是 'network' | 'timeout' | 'aborted' | 'invalid_response' | 'invalid_socket_url'
-// 或 Slack 返回的 error 字段，retryAfterMs 只在限流时存在。message 只含方法名、状态码与错误码。
+// | 'unsafe_file_url' | 'unsafe_upload_url' | 'upload_failed' 或 Slack 返回的 error 字段，retryAfterMs 只在限流时存在。
+// message 只含方法名、状态码与错误码，从不含 token、请求体与带票据的文件 URL。
 
 // socket.ts
 openSocketMode(url, { onEvent, warn, createWebSocket?, helloTimeoutMs? }): {
@@ -103,13 +110,15 @@ normalizeInbound(payload, botUserId): null | {
   threadTs: string | null // 线程根的 ts；根部消息为 null
   direct: boolean
   body: string            // 已解码；群聊里已剔除 @bot；已 trim
+  files: InboundFile[]    // event.files 的顺序；kind ∈ image | file | voice | video（§11.3）
 }
+fileRefsOf(value): InboundFile[]             // event.files → 媒体引用（纯函数，不下载）
 decodeSlackText(text): string                 // &lt; &gt; &amp; → < > &
 stripBotMention(text, botUserId): string      // 删除所有 <@botId> 与 <@botId|名字>
 neutralizeMentions(text): string              // 出站：只改写控制序列真实形状里的 <，见 §7.3
 ```
 `parseBackendConfig` 返回 `{ botToken, appToken, allowedUsers, markdown }`（含义见 §5）；`createRuntime`
-返回 `{ start, stop, send }`，`clock` 是测试注入点 `{ now(), sleep(ms, signal?) }`，默认真实时钟。
+返回 `{ start, stop, send(bubble) }`，`clock` 是测试注入点 `{ now(), sleep(ms, signal?) }`，默认真实时钟。
 
 ## 3. 入站数据流
 
@@ -163,7 +172,7 @@ accepts_response_payload }` [S23]。`socket.ts` 对每一帧按固定顺序处�
 不可能再调用 `input`；之后到达的关闭事件也不会重连。
 
 **运行时环境**：Node 自带的全局 `WebSocket` 与 `fetch`（本机 Node 24.22 验证可用；全局
-`WebSocket` 在 Node 22.4 标为稳定，与 `engines.node >=22` 一致）。`start` 时发现两者任一不是
+`WebSocket` 在 Node 22.4 标为稳定，当时与 `engines.node >=22` 一致；现为 `^24.22.3 || >=26.13.1`，仍满足）。`start` 时发现两者任一不是
 函数就抛错。代理不在本设计范围内（§8.2）。
 
 ### 3.2 事件订阅与权限
@@ -308,8 +317,8 @@ function onEvent(payload: unknown) {
 ### 4.1 输出点
 
 输出点就是 `pin`（§3.6），只在内存里。`send` 在开始执行时读取它：之后重新固定时，在途的 `send`
-仍发往旧窗口，之后的 `send` 发往新窗口。没有 `pin`、未 `start`、已 `stop`，或参数不是字符串时，
-`send` 直接返回 `false`。
+仍发往旧窗口，之后的 `send` 发往新窗口。没有 `pin`、未 `start`、已 `stop`，或参数不是数组时，
+`send` 直接返回 `false`；有输出点时空气泡 `[]` 返回 `true`（对应今天的空字符串）。
 
 ### 4.2 目标怎样指定
 
@@ -328,7 +337,7 @@ bot 必须在目标会话里：新应用默认不能在所有公开频道发言�
 
 ### 4.3 分段与逐条发送
 
-`send(text)` 与固定回执共用 `launch` 与 `deliver`：
+`send(bubble)` 与固定回执共用 `launch` 与 `deliver`；文字部件走下面的分段循环（`deliverText`），媒体部件见 §11.6：
 
 ```ts
 async function deliver(text: string, target: Target, deadline: number, signal: AbortSignal,
@@ -361,7 +370,7 @@ async function deliver(text: string, target: Target, deadline: number, signal: A
 
 Slack 对 `chat.postMessage` 的限制是每个频道约每秒 1 条，不论通过什么途径发送；允许短时突发，
 但不保证突发部分的消息一定被保存或显示；超出时返回 HTTP 429 与 `Retry-After` 响应头（秒）
-[S29]。`post` 是唯一调用 `api.postMessage` 的地方，规则有三条：
+[S29]。文字的每一段与文件分享消息（§11.6 第 ③ 步）都经 `post` 发出，规则有三条：
 
 - **本地控制发送节奏**：`post` 记着每个频道下一次可发送的时刻。每次发送前先**预约**：取
   “当前时刻与记录的时刻中较晚者”作为本次的发送时刻，并把记录改成它加 `MIN_POST_INTERVAL_MS`
@@ -477,6 +486,12 @@ WebSocket 地址；请求使用 `redirect: 'error'`，避免带着 token 跟随�
 | `HTTP_SHORT_TIMEOUT_MS` | 10 000 | `auth.test` 与 `apps.connections.open` 的超时 |
 | `HELLO_TIMEOUT_MS` | 15 000 | 建立连接后等待 `hello` 的时间 |
 | `MIN_POST_INTERVAL_MS` | 1000 | 同一频道两次发送的最小间隔，§4.4 |
+| `DOWNLOAD_TIMEOUT_MS` | 60 000 | 一个入站媒体「响应头 + 正文流」的上界，§11.2 |
+| `UPLOAD_TIMEOUT_MS` | 120 000 | 上传第 ② 步字节 POST 的上界，§11.2 |
+| `MEDIA_BUDGET_MS` | 150 000 | 每个出站媒体部件给本次 `send` 追加的截止时间，§11.2 |
+| `UPLOAD_MAX_BYTES` | 1 073 741 824 | 出站预检：`stat.size` 超过 → 占位，不发请求，§11.2 |
+| `FILE_HOST` / `FILE_PATH_PREFIX` | `files.slack.com` / `/files-pri/` | 入站下载 URL 的守卫（host 精确相等），§11.2 |
+| `UPLOAD_HOST` / `UPLOAD_PATH_PREFIX` | `files.slack.com` / `/upload/` | 第 ② 步 `upload_url` 的守卫，§11.2 |
 | 限流等待 | `Retry-After` 换算的毫秒数，缺省 1000 毫秒 | §4.4 |
 | 重连等待 | 1 s、3 s、5 s、10 s、30 s | §3.1 |
 | 去重容量 | 1000 个 `event_id` | §3.6 |
@@ -519,7 +534,7 @@ WebSocket 地址；请求使用 `redirect: 'error'`，避免带着 token 跟随�
 
 **需要这个脚本。** 插件加载时只验证了 Bot Token（§4.8）；App-Level Token、`connections:write`、
 Socket Mode 开关、事件订阅这些配置错误只在日志里表现为一条 warn 或“收不到消息”。脚本
-`node backends/slack/login/check.js [--json] [--help]` 读与 backend 相同的两个环境变量（改过
+`node dist/backends/slack/login/check.js [--json] [--help]` 读与 backend 相同的两个环境变量（改过
 `botTokenEnv` / `appTokenEnv` 的用户运行前把值放进默认的两个变量），依次做三件事，任何一步失败
 就停止、给出提示并以退出码 1 结束，全部通过时退出码 0：
 
@@ -612,7 +627,7 @@ backend 承担的职责。日志前缀 `[dsh-imi:backend:slack]`；不再重连�
 | `auth.test` 的暂时性错误 | `start` 记 warn 后继续启动；连接循环在建立连接前重试 | 日志 |
 | `auth.test` 的响应头缺少 bot scope | 记 warn，列出缺少的 scope；不阻断启动 | 日志 |
 | `apps.connections.open` 的致命错误 | 记 `fatal:` warn（含 Slack 错误码与处理办法）；停止重连 | 日志；聊天里没有回应。建议运行检查脚本 |
-| `apps.connections.open` 的暂时性错误 | 记 warn（含错误码和提示：确认已开启 Socket Mode、App-Level Token 带 `connections:write`，或运行 `node backends/slack/login/check.js`），按退避重试 | 日志，间隔不超过 30 秒 |
+| `apps.connections.open` 的暂时性错误 | 记 warn（含错误码和提示：确认已开启 Socket Mode、App-Level Token 带 `connections:write`，或运行 `node dist/backends/slack/login/check.js`），按退避重试 | 日志，间隔不超过 30 秒 |
 | 连接暂时中断：15 秒内没有收到 `hello` 或在那之前被关闭、连接以其它原因断开、收到 `disconnect`（`link_disabled` 除外） | 记 warn，关闭这条连接，按退避重连并重新取连接地址 | 日志，间隔不超过 30 秒 |
 | 收到 `disconnect` 且 reason 为 `link_disabled`，或关闭原因含 `link_disabled` | 记 `fatal:` warn，提示在应用设置里重新开启 Socket Mode；停止重连 | 日志；聊天里没有回应 |
 | 连接循环里出现意外异常 | 记 warn，按退避继续 | 日志 |
@@ -730,3 +745,473 @@ backend 承担的职责。日志前缀 `[dsh-imi:backend:slack]`；不再重连�
 3. **提供 `login/check.ts`。** Slack 没有扫码步骤；提供检查脚本的理由见 §6.2。
 
 除以上三处外，其余都与 README 和合同一致。
+
+## 11. 媒体与引用设计（2026-12-20 追加）
+
+> 状态：**已实现（2026-12-20）**。lead 已定的条目在 §11.1，拍板结果在 §11.10；与正文的出入记在 §11.11。
+> 事实依据是 [研究 §9](../research/slack.md#9-媒体与引用开放平台事实与参考2026-12-20-补查)
+> （下文 `[S41]`–`[S61]` 沿用该文编号，`[S5]` / `[S10]` / `[S28]` / `[S29]` / `[S31]` / `[S32]` 是 §7 的旧编号）。
+> 合同条款：[backend 合同 §1 / §2 / §5 / §6 / §16](../../../../docs/design/backend-contract.md)；总设计
+> [media.md §4.1 / §5.4 / §6](../../../../docs/design/media.md)。组织方式与
+> [dingtalk §13](../../dingtalk/docs/design/dingtalk.md#13-媒体与引用设计2026-12-20-追加)、
+> [discord §11](../../discord/docs/design/discord.md#11-媒体与引用设计2026-12-20-追加) 对齐，便于对照；
+> 本节只写 slack 特有的部分，§0～§10 描述的文字收发行为不变（§2 的 `Inbound` 形状、§3.6 `handleEvent` 的同步段、
+> §4.1 / §4.3 的 `send(text)` 签名、§5.3 的常量表按下文扩展）。
+>
+> **与 lead 第 3 条的两处出入**（研究 §9.4 / §9.5）：(a) Slack Web API **没有 `files.uploadV2`**——它只是 `@slack/web-api`
+> 的便捷方法，内部把文件**整读**进内存 [S60]；`files.upload` 已于 2025-11-12 下线 [S50][S52]。官方现行上传是三步
+> `files.getUploadURLExternal` → `POST upload_url`（原始字节流）→ `files.completeUploadExternal`。(b) `chat.postMessage`
+> **没有 `files` 参数**（方法页与 SDK 类型都没有 [S55][S60]）；文件分享消息由第 ③ 步 `completeUploadExternal` 带 `channel_id`
+> 直接创建，不带 `initial_comment` 就是「不合并 content、单独一条」。本文按官方三步写，是拍板点 1。
+>
+> **与 lead 第 2 条的关系**：现有实现没有引用概念（§3.5：线程回复只用来确定窗口；`src/runtime.ts:60-61`），按 lead
+> 「若没有引用概念则维持现状」，本阶段不拼引用，§11.5「引用带图」因此为空；要不要顺手加线程父消息引用是拍板点 2。
+
+### 11.1 已定（lead 拍板）
+
+1. **一条消息一次 `input`，不合并**。入站 `files[]` 按数组顺序：`mimetype` 以 `image/` 开头 → 带
+   `Authorization: Bearer <bot token>` 下载 `url_private_download`（回退 `url_private`）→ 整读
+   `{ type:'image', data, mediaType, name }`；其它 → 下载流原样 `context.stage(name, stream)` → `{ type:'file', path, name }`；
+   语音 clip / 视频（`audio/`、`video/` 前缀）不下载，留一行 `[语音]` / `[视频]`（拍板后改，§11.11）；下载失败 → 占位。
+2. **引用**：维持现状——不拼引用块（§3.5），`input` 不传第二个参数；「被引用消息的 files 下载进 quote 气泡」在本 backend
+   没有落点（§11.5）。
+3. **出站**：image / file → 官方三步上传（§11.6）→ 第 ③ 步带 `channel_id`（线程窗口再带 `thread_ts`）、**不带
+   `initial_comment`** → 文件分享消息单独一条；文字照常 `chat.postMessage`；**不合并 content**；失败原位占位继续、返回 `true`；
+   媒体消息同样受 1 s/频道节流与 429 `Retry-After` 约束。
+4. **过滤**（白名单 / DM / `app_mention` / 窗口 / `/set-window-here`）全部在同步段完成，通过后才下载 / `stage`。
+5. **不做**：语音、视频、重试、断点、清理、外部链接预览；另见 §11.9。
+
+### 11.2 模块与类型
+
+| 文件 | 改动 |
+|---|---|
+| `src/text.ts` | `Inbound` 多 `files`；新增 `InboundFile` 与 `fileRefsOf(event.files)`；丢弃条件从 `body === ''` 改为 `body === '' && files.length === 0`；`ALLOWED_SUBTYPES` 不变（`file_share` 与无 `subtype` 两种形状都放行，研究 §9.2） |
+| `src/api.ts` | `REQUIRED_BOT_SCOPES` 加 `files:read`、`files:write`；`SlackApi` 多 `getUploadUrl` / `uploadBytes` / `completeUpload` / `openDownload`；`call()` 多一个表单编码分支；新增常量 `FILE_HOST` / `FILE_PATH_PREFIX` / `UPLOAD_HOST` / `UPLOAD_PATH_PREFIX` 与两个 URL 守卫 |
+| `src/runtime.ts` | `Runtime.send(text)` → `send(bubble)`；`createRuntime` 多 `stage: StageFn` 与测试缝 `uploadTimeoutMs?` / `downloadTimeoutMs?` / `mediaBudgetMs?`；到达序 Promise 链（§11.4）；新增 `processInput` / `bubbleOf` / `pushText` / `download` / `deliverText` / `sendMedia` / `uploadFile`；`post` 改接 `request` 与可空 `target`（§11.11）；`stop()` 中止在途下载 / 上传 |
+| `src/index.ts` | `createRuntime({ …, stage })`（`stage` 已在 start 校验）；`imi_backend_send(bubble)` 直接 `runtime.send(bubble)`，删掉 `bubbleToText` 的 import；`BackendContext` 两处「暂不 stage / 不带引用」注释按实际改写 |
+| `src/config.ts` | 不变 |
+| `login/check.ts` | 不改代码：`REQUIRED_BOT_SCOPES` 变长后，第 1 步的 scope 警告自动覆盖 `files:read` / `files:write` |
+| `tests/helpers.ts` | 见 §11.8 |
+
+类型（`text.ts`）：
+
+```ts
+/** 一条消息里的一个媒体项；kind 在归一化时就定下（纯函数，不下载）。 */
+export interface InboundFile {
+  readonly kind: 'image' | 'file' | 'voice' | 'video'
+  readonly name: string          // name ?? title ?? id ?? 'file'
+  readonly mimetype: string      // 小写；空串表示 Slack 没给
+  readonly url: string | null    // url_private_download ?? url_private；外部文件 / 没给地址时 null（留给下载阶段占位）
+}
+export interface Inbound {
+  // …现有字段不变
+  readonly files: readonly InboundFile[]   // 顺序 = event.files 数组顺序；语音 / 视频也在其中（kind 为 voice / video，不下载）
+}
+/** event.files → InboundFile[]（§11.3 的表）。 */
+export function fileRefsOf(value: unknown): InboundFile[]
+```
+
+类型（`api.ts`）：
+
+```ts
+export interface SlackApi {
+  // …现有 authTest / openConnection / postMessage 不变
+  /** files.getUploadURLExternal（表单编码）→ { uploadUrl, fileId }。 */
+  getUploadUrl(params: { filename: string; length: number; signal?: AbortSignal; timeoutMs?: number }): Promise<{ uploadUrl: string; fileId: string }>
+  /** POST 原始字节到 upload_url（不带 Authorization）；非 200 抛 SlackApiError。body 是 Web ReadableStream，显式 Content-Length。 */
+  uploadBytes(params: { uploadUrl: string; body: ReadableStream<Uint8Array>; length: number; signal?: AbortSignal; timeoutMs?: number }): Promise<void>   // content-type 一律 application/octet-stream
+  /** files.completeUploadExternal（JSON）→ files[{ id, title }]；创建文件分享消息的就是它。 */
+  completeUpload(params: { fileId: string; title: string; channel: string; threadTs?: string | null; signal?: AbortSignal; timeoutMs?: number }): Promise<void>
+  /** GET 文件 URL + Bearer；redirect: 'error'；只检查状态，正文流交给调用方（signal 覆盖整个正文）。 */
+  openDownload(url: string, signal: AbortSignal): Promise<Response>
+}
+```
+
+`createRuntime` 的新注入（`import type { BubblePart, StageFn } from '../../../src/backends.js'`）：`stage: StageFn`；可选测试缝
+`uploadTimeoutMs?` / `downloadTimeoutMs?` / `mediaBudgetMs?`，缺省即下表常量（不进配置）。
+
+新增常量（`api.ts` / `runtime.ts`，与 §5.3 同样不做成配置）：
+
+| 常量 | 值 | 说明 |
+|---|---|---|
+| `UPLOAD_MAX_BYTES` | 1 073 741 824（1 GiB） | 出站预检：`stat.size` 超过 → 占位，不发请求（平台写「1GB」[S48]，按 1024³ 解释；平台若按十进制卡，多出的 7% 由平台拒绝 → 占位兜底） |
+| `UPLOAD_TIMEOUT_MS` | 120 000 | 第 ② 步字节 POST 的上界（dsh-im 三步共用 120 s [S10]） |
+| `DOWNLOAD_TIMEOUT_MS` | 60 000 | 入站下载「响应头 + 正文流」的总上界（与 telegram / dingtalk 一致）；图片整读与文件 `stage` 都在它之内；每个媒体各自计时 |
+| `MEDIA_BUDGET_MS` | 150 000 | 每个出站媒体部件给本次 `send` 追加的截止时间：`stat` + 第 ① 步（≤ 15 s）+ 第 ② 步（≤ 120 s）+ 第 ③ 步（≤ 15 s） |
+| `FILE_HOST` | `'files.slack.com'` | 入站下载的唯一 host（**精确相等**；拍板后去掉 `slack.com` 旧地址，§11.11） |
+| `FILE_PATH_PREFIX` | `/files-pri/` | 入站下载 URL 的路径前缀（研究 §2.3） |
+| `UPLOAD_HOST` / `UPLOAD_PATH_PREFIX` | `files.slack.com` / `/upload/` | 第 ② 步 `upload_url` 的守卫（dsh-im `secureSlackUploadUrl` 同款 [S10]） |
+| `SEND_DEADLINE_MS` | 60 000（不变） | 文字部分的预算；媒体按 `MEDIA_BUDGET_MS × 媒体数` 追加（拍板点 4） |
+
+### 11.3 入站：消息形状 → 气泡
+
+`normalizeInbound` 的第 1–3 步不变；第 4 步 `subtype` 规则不变（缺失或 `file_share` 放行，研究 §9.2）；第 5 步不变；第 6 步改为：
+
+```ts
+const files = fileRefsOf(event.files)                       // 下表
+if (body === '' && files.length === 0) return null          // 纯图片 / 纯文件 / 图 + 文件都是有效输入（合同 §5）
+return { eventId, senderId, channel, threadTs: idString(event.thread_ts), direct, body, files }
+```
+
+`fileRefsOf(value: unknown): InboundFile[]`（纯函数）：
+
+| `event.files[i]` | 结果 |
+|---|---|
+| 不是对象（含 `files` 不是数组） | 跳过 / `[]` |
+| `mode === 'external'` 或 `is_external === true` 或 `filetype === 'remote'` | `{ kind: 'file', url: null, … }`——不向外部 host 发 token（研究 §9.2），下载阶段占位 |
+| `mimetype`（小写）以 `image/` 开头 | `{ kind: 'image', url: url_private_download ?? url_private ?? null, … }` |
+| `mimetype` 以 `audio/` 或 `video/` 开头 | `{ kind: 'voice' | 'video', … }`——runtime 不下载，留一行 `[语音]` / `[视频]`（拍板后改，§11.11） |
+| 其它（含 `mimetype` 为空、`mode === 'snippet'` / `'post'`） | `{ kind: 'file', url: url_private_download ?? url_private ?? null, … }` |
+| `name` | `file.name` 非空字符串 → 否则 `file.title` → 否则 `file.id` → 否则 `'file'`（dsh-im 同序 [S41]） |
+
+- **文字在前、媒体在后**：Slack 的文件分享消息把用户说明放在 `text`、文件放在 `files[]`，没有交错信息；`bubble[0]` 是 text 才能让
+  `/status` + 图得到 `[错误] 命令不接受附件`、让 `/pending add 看看这个` + 图走投递路径（media.md §4.5）——与 dingtalk §13.3 /
+  qq §12.3 / telegram §11.3 同一取舍。
+- **`app_mention` 与 `message` 同形**：`fileRefsOf` 不看事件类型；官方没有 `app_mention` 带 `files[]` 的示例（研究 §9.2），真机验证项。
+- **语音 / 视频的判定只看 `mimetype` 前缀**：官方没给 clip 的 `subtype` 取值（未查到），dsh-im 也只按前缀分类 [S41]。
+- `/set-window-here` 的识别仍看 `body`（剔除 `@bot`、解码、`trim` 之后），带图也算命令，媒体不下载（§3.6 同步段截获）。
+
+| 消息形状 | `body` | `files` | `input` 的气泡 | 备注 |
+|---|---|---|---|---|
+| 纯文本 | `text` | `[]` | `[text]` | 与今天相同 |
+| 私聊纯图片 | `''` | `[image]` | `[image]`（`data` 是下载字节，`mediaType` = `mimetype`，`name` 来自 file 对象） | 有效输入，固定窗口 |
+| 文字 + 图片 | `text` | `[image]` | `[text, image]` | 群里 `@bot` + 图（`app_mention`）同样处理（已剔除 `@bot`） |
+| 文字 + 图片 + 文件（一条消息最多 10 个文件 [S48]） | `text` | `[image, file, file]` | `[text, image, file, file]` | 顺序 = `files[]` 顺序 |
+| 私聊纯文件（`mode: hosted` / `snippet` / `post`） | `''` | `[file(name)]` | `[file]`（`path` 来自 `stage`） | |
+| 语音 clip / 视频（`audio/*`、`video/*`）+ 文字 | `text` | `[voice]` | `[text('字\n[语音]')]` | 不下载 |
+| 纯语音 clip / 纯视频 | `''` | `[voice]` | `[text('[语音]')]` | 有效输入，固定窗口 |
+| 外部文件（`mode: external` / `filetype: remote`） | `''` | `[file(url: null)]` | `[text('[文件 <name>: 平台不支持下载]')]` | 不发 token 到外部 host |
+| 图片下载失败 / 缺地址 | 字 | `[image]` | `[text('字\n[图片: 平台不支持下载]')]` | 占位与相邻文字合并（`pushText`）；原因只进日志 |
+| 纯图下载失败 | `''` | `[image]` | `[text('[图片: 平台不支持下载]')]` | 仍调用 `input`、仍固定窗口（用户确实发了东西） |
+| 文件下载 / `stage` 失败 | `''` | `[file]` | `[text('[文件 x.pdf: 平台不支持下载]')]` | |
+| 正文恰为 `/set-window-here`（可带图） | 命令 | — | 不调 `input`，媒体不下载 | §3.6 同步段截获 |
+| 线程里回复一张图 +「这是什么」 | 字 | `[image]`（本条自己的） | `input([text, image])`，**没有 quote** | §11.5 |
+
+### 11.4 入站：到达序链与下载 / stage
+
+**到达序 Promise 链。** 今天 `handleEvent` 从入口到 `input()` 全程同步（§3.6）。下载是异步的，合同 §2 要求「异步处理仍按到达序
+调用 `input`」，所以把「下载 → stage → input」放进一条链。`handleEvent` 本身**仍同步**（`socket.ts` 在 WebSocket 帧回调里同步调它）：
+ACK、去重、`allowedUsers`、`/set-window-here` 截获、窗口过滤都留在这个同步段，只有已接受的消息才进链：
+
+```ts
+let inboundTail: Promise<void> = Promise.resolve()      // createRuntime 体内建一次
+const inboundAbort = new AbortController()             // stop() 时 abort，中止在途下载
+
+function handleEvent(payload: unknown): void {         // 同步，签名不变
+  if (stopped || botUserId === null) return
+  const inbound = normalizeInbound(payload, botUserId)
+  if (inbound === null || seen.has(inbound.eventId)) return
+  remember(inbound.eventId)
+  const target: Target = Object.freeze({ channel: inbound.channel, threadTs: inbound.threadTs })
+  // 1. allowedUsers → 2. /set-window-here 截获 + 回执 → 3. 窗口过滤 → pin ??= target   （与 §3.6 完全相同）
+  // 4. 送入核心：全部过滤已通过，这里才下载（合同 §16）
+  info(`accepted ${inbound.direct ? 'DM' : 'channel'} message from user ${inbound.senderId}`)
+  inboundTail = inboundTail
+    .then(() => processInput(inbound))
+    .catch((error) => warn(`处理入站消息失败 (${reasonOf(error)})`))
+}
+
+async function processInput(inbound: Inbound): Promise<void> {
+  const bubble = await bubbleOf(inbound.body, inbound.files)
+  if (stopped || bubble.length === 0) return           // stop 之后不再 input；占位保证非空
+  void input(bubble)                                   // 没有引用，不传第二个参数（§11.5）
+}
+```
+
+链保证一条处理完（含下载、`stage`、`input`）才处理下一条；代价是 media.md §2.1 已接受的：一个大文件的下载会推迟同一 backend
+之后的输入（含 `/status`）。`/set-window-here` 的截获与回执在同步段，不经链；正在下载的那条消息在到达时就已被接受（窗口判定用的是
+当时的 `pin`），照常进 `input`。
+
+**段 → 气泡**（与 dingtalk §13.4 同骨架）：
+
+```ts
+/** 文字（非空时）在前、媒体按序在后；任一媒体失败只让它变成一行占位文字，与前面的文字合并。 */
+async function bubbleOf(text: string, files: readonly InboundFile[]): Promise<Bubble> {
+  const parts: BubblePart[] = text === '' ? [] : [{ type: 'text', text }]
+  for (const file of files) {
+    if (stopped) break
+    if (file.kind === 'voice' || file.kind === 'video') { pushText(parts, file.kind === 'voice' ? '[语音]' : '[视频]'); continue }
+    try { parts.push(await download(file)) }
+    catch (error) {
+      if (stopped) break                                           // stop 打断的下载不记 warn
+      warn(`下载入站${file.kind === 'image' ? '图片' : '文件'}失败 (${reasonOf(error)})`)   // 原因只进日志
+      pushText(parts, downloadPlaceholder(file))
+    }
+  }
+  return parts
+}
+function pushText(parts: BubblePart[], text: string): void {       // 不出现连续 text（合同 §16）
+  const last = parts.at(-1)
+  if (last?.type === 'text') parts[parts.length - 1] = { type: 'text', text: `${last.text}\n${text}` }
+  else parts.push({ type: 'text', text })
+}
+function downloadPlaceholder(file: InboundFile): string {
+  return file.kind === 'image' ? '[图片: 平台不支持下载]' : `[文件 ${file.name}: 平台不支持下载]`
+}
+```
+
+**下载 → 部件**（一次 GET；URL 守卫在 `api.ts`）：
+
+```ts
+async function download(file: InboundFile): Promise<BubblePart> {
+  if (file.url === null) throw new Error(`${file.kind} has no downloadable url`)
+  // 每个媒体各自计时，覆盖整个正文
+  const signal = AbortSignal.any([inboundAbort.signal, AbortSignal.timeout(downloadTimeoutMs)])
+  const response = await api.openDownload(file.url, signal)       // https + files.slack.com（拍板后收窄为单 host）+ /files-pri/，否则抛；redirect: 'error'
+  if (!response.ok) { await response.body?.cancel().catch(() => {}); throw new Error(`download failed with HTTP ${response.status}`) }
+  if (response.body === null) throw new Error('download returned no body')
+  if (file.kind === 'image') {
+    // 图片整读：字节进内存可接受（media.md §4.1）；不设本地上限，受 DSH 单图 50 MiB 约束
+    return { type: 'image', data: new Uint8Array(await response.arrayBuffer()), mediaType: file.mimetype || undefined, name: file.name }
+  }
+  const path = await stage(file.name, response.body)               // Web ReadableStream 即 AsyncIterable<Uint8Array>，原样交核心落盘
+  return { type: 'file', path, name: file.name }
+}
+```
+
+- **URL 守卫在 `api.openDownload`**：先 `new URL(url)`，要求 `protocol === 'https:'`、无用户名密码、端口空或 443、`hostname`
+  **精确等于** `FILE_HOST`、`pathname` 以 `/files-pri/` 开头；不满足抛 `SlackApiError('unsafe_file_url', …)`，**不发请求**
+  （研究 §9.3 的三条安全要求：remote file 不带凭据、host 精确匹配、重定向谨慎处理）。`redirect: 'error'`：缺 `files:read` 时
+  Slack 重定向到工作区登录页（dsh-im [S10]），表现为网络错误 → 占位 + warn；启动时 `checkScopes` 已就缺少 `files:read` 提示过。
+- **超时覆盖整个正文**：`AbortSignal.timeout(downloadTimeoutMs)` 与 `inboundAbort.signal` 合成后交给 `fetch`；超时或 `stop()` 让
+  `arrayBuffer()` 抛错、或让 `response.body` 流报错 → `stage` 以流错误 reject（合同 §16：核心不留半写文件）→ `download` 抛 → 占位。
+  上界是 60 s / 每个媒体，不是整条消息。
+- `stage` reject（磁盘满、核心已关闭）与平台下载失败同一条路径：占位。
+- **语音 / 视频**（lead 拍板）：`kind` 为 `voice` / `video` 的项不进 `download`，`bubbleOf` 原位留 `[语音]` / `[视频]` 并入相邻文字；
+  纯语音 / 纯视频因此也是一次有效输入（会固定窗口）。
+- **`mediaType`**：填 Slack 的 `mimetype`（合同 §16：核心总是按魔数嗅探，声明值只在嗅探不出时兜底）；`name` 来自 file 对象。
+- **`stop()`**：`stopped = true` → `inboundAbort.abort()` → 在途下载随之中止；`stop` 不等链，靠 `processInput` 里的 `stopped`
+  守卫保证 stop 后不再 `input`；已 `stage` 的文件由核心在 shutdown 时随进程目录删除。`stop` 的其余行为（§4.6）不变。
+- 不按 `size` 预判、不校验图片格式（交给核心嗅探 / DSH）、不做 Range 分片、不重试、不缓存 URL（拿到即 GET，有效期未查到）、
+  不做 `files.info` 换地址（Slack Connect 的 `file_access: 'check_file_info'` 文件按占位处理）。
+
+### 11.5 入站：引用带图
+
+- **本 backend 没有引用**（§3.5；lead 第 2 条「维持现状」）：`input(bubble)` 不传第二个参数；线程回复的 `thread_ts` 只用来确定窗口。
+  「被引用消息的 files 下载进 quote 气泡」没有落点——没有 quote 气泡。
+- **若拍板加引用**（拍板点 2），取法是现成的（研究 §9.7）：`thread_ts` 存在且 `≠ event.ts` 时，在链上调
+  `conversations.history { channel, oldest: thread_ts, latest: thread_ts, inclusive: true, limit: 1 }` 取线程根消息（新增
+  `api.threadRoot()`，Tier 3 [S29]，≤ `HTTP_SHORT_TIMEOUT_MS`），
+  `quote = await bubbleOf(decodeSlackText(root.text).trim(), fileRefsOf(root.files))`，下载顺序 quote → 正文，串行、各自计时；
+  `quote.length === 0` 时省略第二个参数（合同 §6）。代价：频道线程要新增 `channels:history` / `groups:history`（私聊已有
+  `im:history`），README 的 scope 步骤与 `REQUIRED_BOT_SCOPES` 各加两项；每条线程回复多一次 Web API 调用；`thread_ts` 指向线程根而
+  不是用户回复的那条（官方未查到是否总是如此）。dsh-im 的 `slackThreadReplyReference` 就是这条路径 [S41]。
+- **出站引用**不做：`chat.postMessage` 与 `files.completeUploadExternal` 都只有 `thread_ts`（线程归属），没有「回复某条消息」的
+  字段（研究 §9.7）。
+
+### 11.6 出站：`send(bubble)` 逐部件
+
+签名改为 `send(bubble: Bubble): Promise<boolean>`；`!Array.isArray(bubble)` → `false`；有输出点时 `bubble.length === 0` → `true`
+（对应今天的空字符串；没有输出点时返回 `false`，合同 §7）。输出点快照与 §4.1 相同（`pin`，开始时读取一次）。截止时间在
+`SEND_DEADLINE_MS` 之上按媒体数追加：
+
+```ts
+send(bubble: Bubble): Promise<boolean> {
+  if (!started || stopped || pin === null || !Array.isArray(bubble)) return Promise.resolve(false)
+  if (bubble.length === 0) return Promise.resolve(true)
+  const mediaCount = bubble.filter((part) => part.type !== 'text').length
+  return launch(bubble, pin, SEND_DEADLINE_MS + mediaBudgetMs * mediaCount)       // 拍板点 4
+}
+
+/** §4.3 的 deliver 改为逐部件：文字走分段循环，媒体走 sendMedia。 */
+async function deliver(bubble: Bubble, target: Target, deadline: number, signal: AbortSignal, maxRateLimitRetries: number): Promise<boolean> {
+  for (const part of bubble) {
+    if (stopped || signal.aborted || clock.now() >= deadline) return false
+    if (part.type === 'text') { if (!(await deliverText(part.text, target, deadline, signal, maxRateLimitRetries))) return false; continue }
+    const outcome = await sendMedia(part, target, deadline, signal, maxRateLimitRetries)   // 'sent' | 'placeholder' | 'gave-up'
+    if (outcome === 'gave-up') return false
+    if (outcome === 'placeholder' && !(await deliverText(mediaPlaceholder(part), target, deadline, signal, maxRateLimitRetries))) return false
+  }
+  return true
+}
+
+/** §4.3 原样：neutralizeMentions → segmentText(TEXT_MAX) → 每段 withSlot(() => api.postMessage(...))。回执也用它。 */
+async function deliverText(text: string, target: Target, deadline: number, signal: AbortSignal, maxRateLimitRetries: number): Promise<boolean>
+```
+
+`launch` 不再接 `text`，改接 `bubble`（`sendReceipt` 传 `textBubble(WINDOW_RECEIPT_TEXT)`，预算仍是一个 `SEND_DEADLINE_MS`）；
+`AbortController` / 计时 / `Promise.race` 的机制（§4.5）不变。
+
+- **不合并**：`[text, image, text, file]` → 文字、文件分享消息、文字、文件分享消息四条物理消息，顺序不变（合同 §1）。气泡以媒体结尾时
+  footer 是最后一个 text 部件，照常单独发（media.md §5.3）。
+- **`sendMedia`**：
+
+```ts
+type MediaPart = Extract<BubblePart, { path: string }>                   // 出站的 image / file 部件只有 path 变体
+
+async function sendMedia(part: MediaPart, target: Target, deadline: number, signal: AbortSignal,
+                         maxRateLimitRetries: number): Promise<'sent' | 'placeholder' | 'gave-up'> {
+  try {
+    if (stopped || clock.now() >= deadline) return 'gave-up'
+    const file = await uploadFile(part)                                   // stat：读不到 / 0 字节 / > 1 GiB → 抛 → 占位，不发请求
+    // ① 取上传地址（≤ HTTP_SEND_TIMEOUT_MS；429 按 Retry-After 等待后重发；不占槽）
+    const upload = await post(() => api.getUploadUrl({ filename: file.filename, length: file.size, signal, … }), null, deadline, signal, maxRateLimitRetries)
+    if (!upload.ok) return refused()                                      // refused()：stop / 截止 → gave-up，否则 placeholder
+    // ② 原始字节流（≤ uploadTimeoutMs）；非 200 → 抛 → 占位（不重发流）
+    await api.uploadBytes({ uploadUrl: upload.value.uploadUrl, body: file.open(), length: file.size, signal, timeoutMs: … })
+    if (stopped || clock.now() >= deadline) return 'gave-up'
+    // ③ 完成并分享：这一步创建频道里的消息，所以预约该频道的发送时刻（§4.4 的 1 s 节奏 + 429）
+    const shared = await post(() => api.completeUpload({ fileId: upload.value.fileId, title: file.title, channel: target.channel, threadTs: target.threadTs, signal, timeoutMs: … }),
+      target, deadline, signal, maxRateLimitRetries)
+    return shared.ok ? 'sent' : refused()                                  // 三态的判定见 §11.11 第 5 条
+  } catch (error) {
+    if (stopped || clock.now() >= deadline) return 'gave-up'               // 只有 stop / 截止 → 整体 false
+    warn(`发送 ${part.type} ${part.path} 失败 (${reasonOf(error)})${sendHint(error)}；改发占位`)
+    return 'placeholder'
+  }
+}
+
+async function uploadFile(part: MediaPart): Promise<{ filename: string; title: string; size: number; open(): ReadableStream<Uint8Array> }> {
+  const { size } = await stat(part.path)                                   // node:fs/promises；ENOENT 等直接抛
+  if (size === 0) throw new Error('file is empty')
+  if (size > uploadMaxBytes) throw new Error(`file is ${size} bytes, Slack accepts at most 1GB`)
+  const name = part.name ?? basename(part.path)
+  const filename = part.type === 'image' && extname(name) === '' ? basename(part.path) : name   // 图片名无扩展名时用路径的 basename，便于 Slack 识别成图片
+  return { filename, title: name, size, open: () => Readable.toWeb(createReadStream(part.path)) }
+}
+```
+
+- **三步请求形状**（研究 §9.4）：
+  - ① `POST https://slack.com/api/files.getUploadURLExternal`，头 `Authorization: Bearer <bot token>`、
+    `Content-Type: application/x-www-form-urlencoded`，体 `filename=<编码>&length=<size>`（`call()` 新增表单编码分支；官方只列了这一种
+    content type [S56]）；响应缺 `upload_url` / `file_id` → `SlackApiError('invalid_response')`。
+  - ② `POST <upload_url>`：`api.uploadBytes` 先守卫 URL（`https`、host **精确等于** `files.slack.com`、路径以 `/upload/` 开头），
+    **不带** `Authorization`（官方 curl 示例没有 [S42]）；头 `content-type: <contentType>`（默认 `application/octet-stream`，与官方示例
+    一致）、`content-length: String(size)`、`duplex: 'half'`；`redirect: 'error'`；非 200 → `SlackApiError('upload_failed', …, { status })`，
+    413 时 message 带 `too large`。**流式**：字节来自 `createReadStream` 经 `Readable.toWeb`，首个 `pull` 才打开文件；`stat.size` 给出显式
+    `Content-Length`（与 `backends/shared/src/multipart.ts` 头注释同一机制；拍板点 3 选 B 时换成 `multipartBody([], { field: 'file', … })`）。
+    实现按拍板取 A 的简化：`content-type` **一律** `application/octet-stream`（不按扩展名给图片 mime，§11.11）。
+  - ③ `POST https://slack.com/api/files.completeUploadExternal`（JSON）：
+    `{ files: [{ id: fileId, title: name }], channel_id: target.channel, …(threadTs ? { thread_ts } : {}) }`；**不带
+    `initial_comment` / `blocks`**；响应 `ok: true` 且 `files[]` 含 `fileId`（否则 `invalid_response`）。Slack 在该会话创建一条
+    **文件分享消息**——这就是用户看到的那条消息。
+- **节流与 429**：`post(request, target | null, deadline, signal, maxRetries)`——`target` 非空时「预约频道时刻 → 等到时刻 → 调 `request` →
+  仅限流时按 `Retry-After` 重试」（§4.4 的三条规则原样），`null` 只做限流重试、不预约；返回 `{ ok: true, value } | { ok: false }`
+  （第 ① 步要取回 `upload_url` / `file_id`；`ok: false` 含平台拒绝，已记 warn）。文字的每段与第 ③ 步各预约一个时刻，所以媒体消息同样受 1 s/频道节奏约束；
+  第 ① / ② 步不创建消息、不占槽（Tier 4，一个文件各一次 [S56][S57]）。第 ① 步的 429 走 `post(…, null, …)`（同一套等待逻辑）；
+  第 ② 步的 429 不重发（要重开流），直接占位——Tier 4 下实际遇不到。
+- **`completeUploadExternal` 只能调一次**（[S57]）：所以第 ③ 步只在 **429**（平台明确未处理）时重发；其它错误（含 `internal_error`）→ 占位，
+  不重发——重发可能重复分享。
+- **流式上传（合同 §1 的正路，不是整读例外）**：`length` 来自 `stat`，不读文件；文件在上传中被改写时 undici 抛长度不符 → 一次上传失败 →
+  占位（telegram §11.6 的实测同样适用）。
+- **大小预检**：`stat.size > 1 GiB` 或 0 字节 → 占位，不发请求、不读文件。类型由 Slack 从 `filename` 推断（规则**未查到**，真机验证项）；
+  不转码、不改按 file 重发；`file.path` 一律 `type: 'file'`（media.md §5.2）。
+- **文件名 / 标题**：`filename` = `part.name ?? basename(path)`（图片部件的 `name` 没有扩展名时退回 `basename(path)`——核心给的路径来自
+  模型正文或 `present`，通常带扩展名）；`title` = `part.name ?? basename(path)`。Slack 从 `filename` 推断类型的规则**未查到**；被拒 → 占位。
+- **权限**：三步都要 `files:write`（bot）；第 ③ 步的会话成员资格错误（`not_in_channel` / `no_permission` / `posting_to_channel_denied`）与
+  文字同义 → 占位 + `sendHint`。README §3 第 4 步加 `files:read`、`files:write`。
+- **超时**：每个媒体部件的总上界 = `MEDIA_BUDGET_MS`（150 s，拍板点 4），包住 `stat` + 三步；到点 → `'gave-up'`。`stop()` →
+  `controller.abort()`（§4.5 已有）中止 undici 请求 → `send` 立即 `false`、**不再发占位**；fd 随 undici 排空 body 后释放（telegram §11.6）。
+- `send` 的调用栈内不调用 `input`：入站只从 `handleEvent` → 链进入。固定回执不变（仍是文字）。
+
+### 11.7 失败表
+
+| 方向 | 场景 | 行为 | 用户 / 模型看到 |
+|---|---|---|---|
+| 入站 | 图片 / 文件缺 `url_private*`（含 Slack Connect `file_access: 'check_file_info'`） | 不下载，占位 + warn | `[图片: 平台不支持下载]` / `[文件 <name>: 平台不支持下载]` |
+| 入站 | 外部文件（`mode: external` / `is_external` / `filetype: remote`） | 不向外部 host 发 token（归一化时 `url: null`），占位 | `[文件 <name>: 平台不支持下载]` |
+| 入站 | URL 不是 `https` / host 不在白名单 / 路径不是 `/files-pri/` | 守卫拒绝，不发请求，占位 + warn | 同上 |
+| 入站 | 缺 `files:read`：Slack 重定向到登录页 → `redirect: 'error'` → 网络错误 | 占位 + warn；启动时已有 scope 警告 | 同上 |
+| 入站 | GET 非 2xx、网络错误、超过 60 s（响应头或正文）、空 body | 占位 + warn（含 HTTP 状态 / 原因） | 同上 |
+| 入站 | `stage` reject（磁盘满、核心已关闭） | 同上；核心不留半写文件 | 同上 |
+| 入站 | 语音 clip / 视频（`audio/*`、`video/*`） | 不下载、不记日志，留一行占位并入相邻文字；纯语音也是一次输入 | `[语音]` / `[视频]` |
+| 入站 | 图片不是 PNG / JPEG / GIF / WEBP（核心嗅探不出） | 作 image 交给核心；核心占位 | `[图片 #k: 未入库]` + `[附件] N 个附件未入库…` |
+| 入站 | 线程回复（`thread_ts`） | 只确定窗口，不拼引用（§3.5） | 与没有引用相同 |
+| 入站 | `stop` 时在途下载 | abort，不再 `input`，不记 warn；已 `stage` 的文件由核心 shutdown 时随进程目录删除 | 无 |
+| 出站 | `stat` 读不到、0 字节、> 1 GiB | 占位，不发请求 | `[图片 未发送]` / `[文件 <name> 未发送]`；warn |
+| 出站 | 第 ① 步被拒（`missing_scope` / `file_uploads_disabled` / `file_type_not_allowed` / `storage_limit_reached`，或限流用尽重试 / 等待超预算） | warn（含错误码），占位继续，`send` 返回 `true` | 同上 |
+| 出站 | 第 ② 步非 200（413 过大、429、其它）、超时 / 网络错误 / 上传中文件被改写（长度不符） | 同上 | 同上 |
+| 出站 | 第 ③ 步被拒（`file_not_found`、`file_upload_quota_exceeded`、`not_in_channel` / `no_permission` / `posting_to_channel_denied`、`internal_error`） | `SlackApiError` → 占位继续、`true`；不重发（方法只能调一次） | 同上 |
+| 出站 | 占位文字自身发送失败、任何文字段失败 | `send` 返回 `false` | `[发送失败] 消息未送达。` |
+| 出站 | 截止 / `stop` 时在途（含上传中） | `send` 立即 `false`，**不再发占位** | 无 |
+
+### 11.8 测试清单
+
+**`tests/helpers.ts` 的扩展**（fake 不碰网络；出站用例只读本文件，`stat` 预检用例写 `os.tmpdir()` 临时文件）：
+
+- `createFakeApi` 多四个脚本：`getUploadUrl`（记录 `{ filename, length }`，返回 `{ uploadUrl: 'https://files.slack.com/upload/v1/F1', fileId: 'F1' }`，
+  可脚本化为抛 `SlackApiError` / 限流 / 挂起）、`uploadBytes`（记录 `{ uploadUrl, length, byteLength }`，把 `body` 读成字节后比对；可脚本化
+  非 200 / 挂起）、`completeUpload`（记录 `{ fileId, title, channel, threadTs }`）、`openDownload`（记录 `url`，返回把字节切成两个 chunk 的
+  `Response`，证明流式透传；可脚本化 500 / 重定向 / 挂起）。`FakeApiState` 新增 `uploads` / `completes` / `downloads`。
+- `makeFixture` 多 `stage?: StageFn`（默认 fake 收集 `{ name, chunks: Uint8Array[] }` 进 `stageCalls`，返回 `/fake/inbound/<n>-<name>`；可脚本化
+  reject）与 `uploadTimeoutMs?` / `downloadTimeoutMs?` / `mediaBudgetMs?`。`Fixture` 新增 `bubbles: Bubble[]`（原始气泡；现有 `inputs` 的文本
+  形式由它经 `bubbleToText` 派生）、`stageCalls`、`nextInput()`（`input` 被调用时 resolve）。
+- 事件构造器：`dm()` / `mention()` 的 `event` 已可带任意字段，新增 `fileEvent(overrides)` 生成 file 对象
+  （`{ id: 'F1', name: 'a.png', mimetype: 'image/png', size: 3, mode: 'hosted', is_external: false, filetype: 'png', url_private: 'https://files.slack.com/files-pri/T-F1/a.png',
+  url_private_download: 'https://files.slack.com/files-pri/T-F1/download/a.png', …overrides }`）。
+- **现有用例要改**：`frame` 之后 `input` 不再同步发生——`runtime-inbound.test.ts:76-77`「file_share 带文字进」改为 `await nextInput()`
+  后断言；其余 `frame` 后立即断言 `inputs` 的用例统一加 `await settle()`；`runtime.send('x')` → `runtime.send(textBubble('x'))`，
+  `send('')` → `send([])`；`text.test.ts:71` 与 `runtime-inbound.test.ts:69`「无文字的 `file_share` 不进」改为「带 `files[]` 时进、
+  不带时不进」；`index.test.ts` 补「源码里 `runtime.send(bubble)` 原样转发、无 `bubbleToText`」。
+
+| 文件 | 用例 |
+|---|---|
+| `text.test.ts` | `fileRefsOf`：`image/png` → `[image]`，`url` 取 `url_private_download`、缺失回退 `url_private`、都缺为 `null`；`IMAGE/JPEG` 大写 `mimetype` 也认；`application/pdf` / 空 `mimetype` / `mode: 'snippet'` → `[file]`；`audio/ogg` / `video/mp4` → `[voice]` / `[video]`；`mode: 'external'` / `is_external: true` / `filetype: 'remote'` → `[file(url: null)]`；`name` 取序 `name` → `title` → `id` → `'file'`；`files` 不是数组 / 元素不是对象 → `[]`。`normalizeInbound`：纯图 / 纯文件 / 纯语音 → 非 `null`（`body === ''`）；`subtype` 缺失 + `files[]` → 非 `null`；`/set-window-here` + 图 → `body` 仍是命令（runtime 侧不下载）；`files` 顺序 = 数组顺序；现有文字用例全部保留 |
+| `runtime-inbound.test.ts`（入站媒体） | 私聊图片 → `bubbles[0]` 为 `[{ type:'image', data, mediaType:'image/png', name:'a.png' }]`，`data` 等于 fake 两个 chunk 拼接；`downloads[0].url` 是 `url_private_download`，请求带 `Authorization: Bearer <bot token>`（`api.test.ts` 断言）。私聊文件 → `stageCalls[0]` 有 2 个 chunk、`name` 为 `a.pdf`、`bubbles[0]` 为 `[{ type:'file', path:'/fake/inbound/1-a.pdf', name:'a.pdf' }]`，`input` 在 `stage` resolve 之后才调用。字 + 图 → `[text, image]`；群聊 `app_mention` + 图 → `[text(已剔除 @bot), image]`；图 + 文件 + 文件 → `[text, image, file, file]`；纯图 → `[image]` 且**固定窗口**；语音 + 文字 → `[text('字\n[语音]')]`；纯语音 / 纯视频 → `[text('[语音]')]` / `[text('[视频]')]`、`downloads` 为空、仍固定窗口；外部文件 / 缺 URL → 占位且不请求；GET 500 / fetch 抛错 / `stage` reject → `[text('看这个\n[图片: 平台不支持下载]')]` 且 warn 含原因、不含 token / 完整 URL；纯图下载失败 → `[text('[图片: 平台不支持下载]')]`（仍调用 input、仍固定窗口）；两张图第二张失败 → `[image, text('[图片: 平台不支持下载]')]`；下载挂起超过 `downloadTimeoutMs`（设 20）→ 占位且 fake 看到的 `signal.aborted`；到达序：第一条带文件且 fake GET deferred、第二条纯文本 → `bubbles` 顺序仍是到达序；非白名单 / bot 自己 / 其它窗口 / `/set-window-here` + 图 → `downloads` 与 `stageCalls` 为空；`stop` 时在途下载 → `signal.aborted`、不再 `input`、不记 warn；现有文字用例全部保留 |
+| `runtime-send.test.ts`（出站媒体） | `[text, image, text, file]` → 调用顺序 `postMessage(text)`、`getUploadUrl({ filename:'x.png', length })`、`uploadBytes({ uploadUrl, length })`（`byteLength` 等于文件大小、`content-length` 等于实际字节数、无 `Authorization` 头）、`completeUpload({ fileId:'F1', title:'x.png', channel, threadTs })`、`postMessage(text)`、`getUploadUrl`（file）、`completeUpload`；线程窗口 → `threadTs` 传入 `completeUpload`，根部窗口不传；请求体不含 `initial_comment`。同一频道 `[image, text]` → `completeUpload` 与随后的 `postMessage` 在虚拟时钟上相隔 ≥ 1000 ms；第 ③ 步限流 → 等待后重发一次并 `'sent'`；第 ① 步限流 → 等待后重发；第 ② 步非 200（413）→ 下一条 `postMessage` 为 `[图片 未发送]` 且 `send` 为 `true`；`getUploadUrl` 抛 `missing_scope` → 占位且 `true`；`completeUpload` 抛 `internal_error` → 占位且**不重发** `completeUpload`；`stat` ENOENT → 占位且无上传；0 字节 → 占位；稀疏文件 1 GiB + 1 字节 → 占位未读；`uploadBytes` 挂起且 `uploadTimeoutMs` 很短 → 占位继续、`send` 为 `true`；`SEND_DEADLINE_MS` 很短但 `mediaBudgetMs` 长 → 带媒体的在途 `send` 仍未放弃（预算随媒体数增加）；图片 `name` 无扩展名 → `filename` 取 `basename(path)`、`title` 仍取 `name`；占位文字自身发送失败 → `false`；`stop` 中止在途上传 → `send` 立即 `false`、不记 warn、不发占位；气泡以媒体结尾时 footer 文本单独一条；`send([])` 有输出点 → `true`，无输出点 → `false`；`send('x')` / `send(7)` → `false`；`markdown: true` 时媒体不受影响；现有文字用例全部保留 |
+| `api.test.ts` | `getUploadUrl`：URL、`Authorization`、`Content-Type: application/x-www-form-urlencoded`、体为 `filename=…&length=…`；响应缺 `upload_url` / `file_id` → `invalid_response`；429 → 带 `retryAfterMs`。`uploadBytes`：host 不是 `files.slack.com` 或路径不是 `/upload/` → 抛 `unsafe_upload_url` 且不发请求；请求无 `Authorization`、`content-length` 等于 `length`、`redirect: 'error'`；200 → resolve；413 / 500 → `SlackApiError` 带 `status`；429 → 带 `retryAfterMs`。`completeUpload`：URL、JSON 体 `{ files: [{ id, title }], channel_id, thread_ts? }`，不含 `initial_comment`；响应 `files` 不含 `id` → `invalid_response`。`openDownload`：非 `https` / host 不在白名单（含 `files.slack.com.evil.com`）/ 路径不是 `/files-pri/` → 抛 `unsafe_file_url` 且不发请求；请求头 `Authorization: Bearer`、`redirect: 'error'`；所有 `SlackApiError.message` 不含 token 与完整 URL。`REQUIRED_BOT_SCOPES` 含 `files:read`、`files:write` |
+| `index.test.ts` | 缺 `stage` 抛错（已有）；`imi_backend_send` 对非数组返回 `false`；源码检查：`stage` 传给 runtime、`runtime.send(bubble)` 原样转发、无 `bubbleToText`；`src/*.ts` 里 `node:fs` 只允许 `runtime.ts` 的 `createReadStream` 与 `node:fs/promises` 的 `stat`，所有写接口在任何文件都禁 |
+| `login-check.test.ts` | 缺 `files:read` / `files:write` 时第 1 步输出警告但仍为 0（现有「缺 scope 警告」用例的名单变长） |
+
+真机验证（不入 `node --test`，需要两个 token、一个私聊和一个测试频道）：私聊发图片 / GIF / PDF / 10 个文件；频道里 `@应用` + 图
+（确认 `app_mention` 带 `files[]`）；发一条语音 clip、一个视频（确认不进输入）；在线程里回复一张图（确认没有引用）；模型输出
+`![](/tmp/x.png)`（png / webp 各一）与 `present` 一个 100 MB 文件 / 一个 `.txt` / 一个 `.svg`（看 Slack 是否识别为图片）；一个 1.1 GB
+文件（确认占位）；慢链路上传 100 MB 不被预算截断；线程窗口里 `completeUploadExternal` 后文件分享消息出现在线程内。
+
+### 11.9 不做什么
+
+- 语音 clip / 视频的下载与收发；`files.info` 换地址（Slack Connect `check_file_info`）；按 `files.list` 枚举；外部 / 远程文件（`files.remote.*`）。
+- 图文合并（`completeUploadExternal` 的 `initial_comment` / `blocks`）、出站引用、Block Kit `file` block、表情回应、`alt_txt`。
+- 重试（下载、第 ② 步）、断点续传、进度、清理、上传结果缓存复用。
+- 入站图片 / 文件的本地大小上限、格式 / 尺寸校验、转码、压缩；下载 URL 的 `conversations.history` 预取；Range 分片。
+- 线程父消息引用（除非拍板点 2 选 B）与随之而来的 `channels:history` / `groups:history`。
+
+### 11.10 待 lead 拍板
+
+> 拍板结果（2026-12-20）：1 选 A（官方三步）；2 选 A（维持不拼引用）；3 选 A（原始字节流），`content-type` 一律 `application/octet-stream`；4 常量照表。
+> 另：语音 / 视频改为留 `[语音]` / `[视频]` 占位（不丢弃）；下载 host 只认 `files.slack.com`；`post` 不拆 `withSlot` / `withRateLimit`；§11.6 伪码的三态按 §11.11 第 5 条修正。
+
+1. **出站上传接口与「单独一条」的实现。** lead 第 3 条写的是 `files.uploadV2` + `chat.postMessage { files: [id] }`；研究结论：Web API
+   没有这两样（研究 §9.4）。
+   - **A（推荐，本文按此写）**：官方三步 `getUploadURLExternal` → POST 原始字节流 → `completeUploadExternal { files, channel_id, thread_ts }`，
+     第 ③ 步创建文件分享消息；不带 `initial_comment` 即不合并文字。代价：每个文件三次请求（两个 Tier 4 调用 + 一个字节 POST），
+     `api.ts` 多四个方法与一个表单编码分支。
+   - **B**：引 `@slack/web-api` 用 `filesUploadV2`——省掉三步代码，但 SDK **整读**文件（1 GB 上限下不可接受，合同 §1 要求流式）、多一组
+     依赖、与 §0.1「不用 SDK」冲突。
+   - **C**：真机试 `chat.postMessage { channel, files: [id] }`（未文档化，只知错误码 `missing_file_data`）——列为真机验证项，不作为设计依据。
+2. **线程父消息引用。** lead 第 2 条允许「维持现状」。
+   - **A（推荐，本文按此写）**：维持不拼引用（§3.5 的理由仍成立：多两个 scope、每条线程回复多一次 `conversations.history`、
+     `thread_ts` 未必是用户回复的那条）。
+   - **B**：本阶段加：`api.threadRoot()` + `REQUIRED_BOT_SCOPES` 加 `channels:history` / `groups:history`，
+     `quote = bubbleOf(根消息 text, fileRefsOf(根消息 files))`，下载顺序 quote → 正文（§11.5 已写好取法，约 30 行）。
+3. **第 ② 步的请求体形态。** 官方两种都接受（研究 §9.5）。
+   - **A（推荐，本文按此写）**：**原始字节流**（`application/octet-stream` 或文件 mime + 显式 `Content-Length`）——不依赖
+     `multipartBody`，与官方 curl 示例和 dsh-im 一致。
+   - **B**：`multipartBody([], { field: 'file', … })`——复用共享模块，但多一层编码且官方 curl 示例不用它；`length` 同样来自 `stat`。
+4. **常量**（与 dingtalk / telegram 对齐）：`UPLOAD_TIMEOUT_MS = 120 s`、`DOWNLOAD_TIMEOUT_MS = 60 s`、`MEDIA_BUDGET_MS = 150 s`
+   （每个媒体部件 = 15 + 120 + 15）、`UPLOAD_MAX_BYTES = 1 GiB`；测试缝 `uploadTimeoutMs?` / `downloadTimeoutMs?` / `mediaBudgetMs?`。
+   出站上限按 1024³ 解释，平台是十进制时多出的 7% 由平台拒绝 → 占位兜底。
+
+### 11.11 实现偏离
+
+实现于 2026-12-20，以下出入 lead 已确认；正文已按此改写的地方标「拍板后改」。
+
+1. **语音 / 视频**：不丢弃。`InboundFile.kind` 多 `'voice' | 'video'`，`bubbleOf` 对这两类不下载、原位留一行 `[语音]` / `[视频]`
+   （经 `pushText` 并入相邻文字）；纯语音 / 纯视频因此也是一次有效输入、会固定窗口（§11.1 第 1 条、§11.3 表、§11.7 已按此改）。
+2. **下载 host**：只认 `files.slack.com`（去掉 `slack.com` 旧地址），常量从 `FILE_HOSTS` 改为单值 `FILE_HOST`；路径前缀 `/files-pri/` 保留。
+3. **第 ② 步 `content-type`**：一律 `application/octet-stream`，删掉 `IMAGE_TYPES` 与 `uploadBytes` 的 `contentType` 参数；
+   「图片 `name` 无扩展名 → `filename` 取 `basename(path)`」保留（`title` 仍取 `name`）。
+4. **`post` 的形状**：`post(request, target | null, deadline, signal, maxRetries)`，不拆 `withSlot` / `withRateLimit`——二者只差 4 行预约槽位，
+   拆开会重复 429 分支。`target === null`（第 ① 步）跳过预约。返回 `{ ok: true, value } | { ok: false }` 而不是 boolean：第 ① 步要取回
+   `upload_url` / `file_id`；`ok: false` 同时覆盖「stop / 截止」与「平台拒绝（`post` 已记 warn）」，由调用方按需区分。
+5. **`sendMedia` 的三态**：`post` 返回 `ok: false` 时按 `stopped || signal.aborted || clock.now() >= deadline` 判 `gave-up`，否则 `placeholder`
+   （伪码注释「withSlot 只在 stop / 截止时返回 false」不成立：现有 `post` 对非 429 平台错误也返回 false）。
+6. **省略**：`processInput` 里 `bubble.length === 0` 的判空（`normalizeInbound` 已保证非空，stop 打断时 `stopped` 先命中）。
+7. **`openDownload(url, signal)`**：超时信号由 runtime 合成（`AbortSignal.any([inboundAbort, AbortSignal.timeout(downloadTimeoutMs)])`，
+   覆盖整个正文），api 只做守卫 + GET；abort 原因按 `signal.reason.name` 分 `timeout` / `aborted`，只影响日志。
+8. **日志**：`post` 对平台拒绝记 `send failed (…)` + `sendHint`；`sendMedia` 随后另记一行 `… was not shared; sending a placeholder instead`，
+   所以第 ① / ③ 步被拒时是两行 warn（原因 + 后果）。`stat` / 第 ② 步的失败只有一行（含原因与「改发占位」）。
+9. **测试侧**：`AbortSignal.timeout` 不经虚拟时钟，超时用例用真实短超时（`downloadTimeoutMs` / `uploadTimeoutMs` = 20 ms）与在 abort 时
+   reject 的 fake（fake 自己持有可保持事件循环的计时器，因为 runtime 的超时信号是 unref 的）；出站媒体的 `stat` / 读文件是真实 I/O，
+   用 `runSend`（事件循环轮次 + 只在有等待时推虚拟时钟）跑到结束；入站用 `nextInput()` 等待链上的 `input`。
+

@@ -1,13 +1,18 @@
-/** bash（原样搬迁自 render.ts）：调用头 = 命令行；正文 = stdout/stderr 分流 + 预算外的状态行。 */
+/**
+ * 命令类工具（bash / pwsh）：调用头 = 命令行；正文 = stdout/stderr 分流 + 预算外的状态行。
+ *
+ * pwsh 与 bash 共用本模块：DSH 的 dsh-tool-pwsh 渲染器是 dsh-tool-bash 的 deliberate twin
+ * （dsh-tool-pwsh/src/render.ts），模型可见文本同形——stdout、单独一行 `[stderr]`、stderr、
+ * 末尾各占一行的状态标记（exit 标记最后）；参数字段同名（命令也是 `command`）。两者只差
+ * 调用头里的工具名与多行命令 fence 的语言（见 pwsh.ts）。
+ */
 
 import { ELLIPSIS, NO_OUTPUT, argsLineWidth, fenced, inlineCode, toolResultsLineWidth } from '../format.js';
-import { collapseWhitespace, truncateLine, truncateResult } from '../truncate.js';
+import { collapseWhitespace, truncateLine } from '../truncate.js';
 import { argLimit, inlineStatusLines, isMarkdown, nonEmpty, normalize, parseArgs, resultLimit } from './shared.js';
 import type { ToolModule } from './index.js';
 import type { RenderPrefs } from '../render.js';
 import type { ToolResult } from '../blocks.js';
-
-const BASH = 'bash';
 
 const STATUS_PATTERNS = [
   /^\[exit code: -?\d+\]$/u,
@@ -20,8 +25,8 @@ const STATUS_PATTERNS = [
   /^\[some output was dropped from memory; full output: .+\]$/u,
 ];
 
-/** bash command lines from the parsed args, or the collapsed raw args. */
-function bashCommandLines(argsRaw: string): string[] {
+/** 命令行：来自解析后的 args.command（可多行），否则用压成一行的原始参数。 */
+function commandLines(argsRaw: string): string[] {
   const args = parseArgs(argsRaw);
   if (args && typeof args.command === 'string') {
     const command = args.command.replace(/\r\n?/gu, '\n').replace(/\n+$/u, '');
@@ -32,34 +37,13 @@ function bashCommandLines(argsRaw: string): string[] {
   return raw === '' ? [] : [raw];
 }
 
-function bashCall(argsRaw: string, prefs: RenderPrefs | undefined): string {
-  const lines = bashCommandLines(argsRaw);
-  const limit = argLimit(prefs);
-  // No command means no arguments: `()` even when maxArgLines hides parameters.
-  if (lines.length === 0) return isMarkdown(prefs) ? `**${BASH}**()` : `[${BASH}] ()`;
-  // maxArgLines=0 hides existing parameters: `[bash]`, not `[bash] ()`.
-  if (limit === 0) return isMarkdown(prefs) ? `**${BASH}**` : `[${BASH}]`;
-
-  const truncated = limit !== -1 && lines.length > limit;
-  const shown = (truncated ? lines.slice(0, limit) : lines)
-    .map((line) => truncateLine(line, argsLineWidth(prefs)));
-  // markdown 下行数为 1 时只显示第一行、不追加 `...`：省略已由 `/show-tools` 的行数设置说明（bash.md §3.1）。
-  const display = truncated && !(limit === 1 && isMarkdown(prefs)) ? [...shown, ELLIPSIS] : shown;
-
-  if (isMarkdown(prefs)) {
-    if (display.length === 1) return `**${BASH}**(${inlineCode(display[0])})`;
-    return `**${BASH}**\n\n${fenced(display.join('\n'), BASH)}`;
-  }
-  return `[${BASH}] (${display.join('\n')})`;
-}
-
 function isStatusLine(line: string): boolean {
   const value = line.trim();
   return STATUS_PATTERNS.some((pattern) => pattern.test(value));
 }
 
 /**
- * Strip DSH status markers from the end of a bash result. Only the trailing
+ * Strip DSH status markers from the end of a shell result. Only the trailing
  * run is considered; `[output truncated; ...]` can also appear mid-body (before
  * `[stderr]`) and stays there. `[exit code: 0]` is hidden.
  */
@@ -78,7 +62,7 @@ function splitStatus(text: string): { body: string; status: string[] } {
 }
 
 /**
- * Split the remaining bash text on the last standalone `[stderr]` line.
+ * Split the remaining text on the last standalone `[stderr]` line.
  * The structural newline before the marker is dropped; an empty stderr section
  * removes the marker. A line that happens to be exactly `[stderr]` in command
  * output can therefore split incorrectly (documented limitation).
@@ -103,7 +87,7 @@ function splitStderr(text: string): { stdout: string[]; stderr: string[] } {
 }
 
 /** ceil(B/2) per stream, with unused quota borrowed by the other stream. */
-function bashBudget(stdoutLines: string[], stderrLines: string[], limit: number): { stdout: string[]; stderr: string[] } {
+function shellBudget(stdoutLines: string[], stderrLines: string[], limit: number): { stdout: string[]; stderr: string[] } {
   if (limit < 0) return { stdout: stdoutLines, stderr: stderrLines };
   const q = Math.ceil(limit / 2);
   let stdoutQuota = q;
@@ -116,7 +100,7 @@ function bashBudget(stdoutLines: string[], stderrLines: string[], limit: number)
   };
 }
 
-function bashSection(result: ToolResult, prefs: RenderPrefs | undefined): string {
+function shellSection(result: ToolResult, prefs: RenderPrefs | undefined): string {
   const limit = resultLimit(prefs);
   const { body, status } = splitStatus(normalize(result?.text));
   const statusText = isMarkdown(prefs)
@@ -134,7 +118,7 @@ function bashSection(result: ToolResult, prefs: RenderPrefs | undefined): string
   if (stdout.length === 0 && stderr.length === 0) {
     content = NO_OUTPUT;
   } else {
-    const shown = bashBudget(stdout, stderr, limit);
+    const shown = shellBudget(stdout, stderr, limit);
     const lines: string[] = [];
     if (shown.stdout.length > 0) {
       lines.push(...shown.stdout.map((line) => truncateLine(line, width)));
@@ -154,7 +138,37 @@ function bashSection(result: ToolResult, prefs: RenderPrefs | undefined): string
   return [content, statusText].filter(nonEmpty).join('\n');
 }
 
-export default {
-  call: (argsRaw, _result, prefs) => bashCall(argsRaw, prefs),
-  section: bashSection,
-} satisfies ToolModule;
+/**
+ * Build one shell tool's render module.
+ * @param name - tool name in the call header (`bash` / `pwsh`).
+ * @param lang - fence language for a multi-line command under markdown.
+ * @returns the `{ call, section }` module for the dispatch table.
+ */
+export function defineShellTool(name: string, lang: string): ToolModule {
+  function call(argsRaw: string, prefs: RenderPrefs | undefined): string {
+    const lines = commandLines(argsRaw);
+    const limit = argLimit(prefs);
+    // No command means no arguments: `()` even when maxArgLines hides parameters.
+    if (lines.length === 0) return isMarkdown(prefs) ? `**${name}**()` : `[${name}] ()`;
+    // maxArgLines=0 hides existing parameters: `[bash]`, not `[bash] ()`.
+    if (limit === 0) return isMarkdown(prefs) ? `**${name}**` : `[${name}]`;
+
+    const truncated = limit !== -1 && lines.length > limit;
+    const shown = (truncated ? lines.slice(0, limit) : lines)
+      .map((line) => truncateLine(line, argsLineWidth(prefs)));
+    // markdown 下行数为 1 时只显示第一行、不追加 `...`：省略已由 `/show-tools` 的行数设置说明（bash.md §3.1）。
+    const display = truncated && !(limit === 1 && isMarkdown(prefs)) ? [...shown, ELLIPSIS] : shown;
+
+    if (isMarkdown(prefs)) {
+      if (display.length === 1) return `**${name}**(${inlineCode(display[0])})`;
+      return `**${name}**\n\n${fenced(display.join('\n'), lang)}`;
+    }
+    return `[${name}] (${display.join('\n')})`;
+  }
+  return {
+    call: (argsRaw, _result, prefs) => call(argsRaw, prefs),
+    section: shellSection,
+  } satisfies ToolModule;
+}
+
+export default defineShellTool('bash', 'bash');

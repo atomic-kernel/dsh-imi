@@ -19,14 +19,9 @@ export function stripMention(text: string, username: string): string {
   return out + text.slice(last)
 }
 
-/** Quote block for a reply: every line prefixed with `> `, closed by a newline. Empty when there is nothing to quote. */
-export function quoteBlock(text: string | null | undefined): string {
-  if (!text) return ''
-  return text
-    .replace(/\r\n/g, '\n')
-    .split('\n')
-    .map((line) => `> ${line}`)
-    .join('\n') + '\n'
+/** Text of a replied-to message as the core expects a quote bubble (newlines normalised, no `> ` prefix). Empty when there is nothing to quote. */
+export function quotedText(text: string | null | undefined): string {
+  return text ? text.replace(/\r\n/g, '\n') : ''
 }
 
 export function isAllowed(allowedUsers: readonly string[], username: unknown): boolean {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { BotApiError, createBotApi } from '../src/api.js'
+import { BotApiError, createBotApi, type UploadFile } from '../src/api.js'
 import { TOKEN } from './helpers.js'
 
 const TOKEN_URL = `https://api.telegram.org/bot${TOKEN}`
@@ -196,5 +196,126 @@ test('api: sendMessage validates its arguments', async () => {
   const api = createBotApi({ token: TOKEN, fetchImpl: fetch.fetch })
   assert.throws(() => api.sendMessage({ chatId: 1.5, text: 'hi' }), /chatId/)
   assert.throws(() => api.sendMessage({ chatId: 1, text: '' }), /text/)
+  assert.equal(fetch.calls.length, 0)
+})
+
+// ---------------------------------------------------------------- 媒体（§11.6）
+
+test('api: getFile posts the file id as JSON', async () => {
+  const fetch = scriptedFetch(ok({ file_id: 'f1', file_path: 'documents/file_1.bin' }))
+  const file = await createBotApi({ token: TOKEN, fetchImpl: fetch.fetch }).getFile({ fileId: 'f1' })
+  assert.deepEqual(file, { file_id: 'f1', file_path: 'documents/file_1.bin' })
+  assert.equal(fetch.calls[0]!.url.href, `${TOKEN_URL}/getFile`)
+  assert.deepEqual(JSON.parse(String(fetch.calls[0]!.init.body)), { file_id: 'f1' })
+})
+
+test('api: downloadFile GETs the file endpoint and hands back the raw body stream', async () => {
+  const bytes = new Uint8Array([1, 2, 3, 4])
+  const fetch = scriptedFetch(() => new Response(bytes))
+  const body = await createBotApi({ token: TOKEN, fetchImpl: fetch.fetch }).downloadFile({ filePath: 'documents/file_1.bin' })
+  assert.equal(fetch.calls[0]!.url.href, `https://api.telegram.org/file/bot${TOKEN}/documents/file_1.bin`)
+  assert.equal(fetch.calls[0]!.init.method, 'GET')
+  assert.equal(fetch.calls[0]!.init.redirect, 'error')
+  assert.equal(fetch.calls[0]!.init.body, undefined)
+  assert.deepEqual(new Uint8Array(await new Response(body).arrayBuffer()), bytes)
+})
+
+test('api: downloadFile reports a non-2xx status without the token and cancels the body', async () => {
+  let cancelled = false
+  const fetch = scriptedFetch(() => new Response(new ReadableStream({ cancel() { cancelled = true } }), { status: 404 }))
+  const error = await createBotApi({ token: TOKEN, fetchImpl: fetch.fetch }).downloadFile({ filePath: 'documents/file_1.bin' }).catch((e: unknown) => e)
+  assert.ok(error instanceof BotApiError)
+  assert.equal(error.status, 404)
+  assert.equal(error.message, 'telegram file download failed (HTTP 404)')
+  assert.doesNotMatch(error.message, /TESTTOKEN/)
+  assert.equal(cancelled, true)
+})
+
+test('api: a file_path that would change the URL is refused before any request', async () => {
+  const fetch = scriptedFetch()
+  const api = createBotApi({ token: TOKEN, fetchImpl: fetch.fetch })
+  for (const filePath of ['/etc/passwd', 'a/../b', 'a?x=1', 'a#b', 'a\\b', 'a//b', 'a/']) {
+    await assert.rejects(api.downloadFile({ filePath }), /unusable file_path/)
+  }
+  assert.equal(fetch.calls.length, 0)
+})
+
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3])
+
+function uploadFile(log: string[] = []): UploadFile {
+  return {
+    name: 'shot.png',
+    contentType: 'image/png',
+    size: PNG.byteLength,
+    open() {
+      log.push('open')
+      return (async function* () { yield PNG.slice(0, 4); yield PNG.slice(4) })()
+    },
+  }
+}
+
+/** Read a request body once: the byte count for the header check, then a fresh Response for parsing. */
+async function parseMultipart(init: RequestInit): Promise<{ bytes: Uint8Array; form: FormData; headers: Record<string, string> }> {
+  const headers = init.headers as Record<string, string>
+  const bytes = new Uint8Array(await new Response(init.body!).arrayBuffer())
+  const form = await new Response(bytes, { headers }).formData()
+  return { bytes, form, headers }
+}
+
+test('api: sendPhoto streams a multipart body with an explicit content-length and duplex half', async () => {
+  const opens: string[] = []
+  const fetch = scriptedFetch(ok({ message_id: 9 }))
+  await createBotApi({ token: TOKEN, fetchImpl: fetch.fetch }).sendPhoto({ chatId: 5, file: uploadFile(opens) })
+  const [{ url, init }] = fetch.calls
+  assert.equal(url.href, `${TOKEN_URL}/sendPhoto`)
+  assert.equal(init.method, 'POST')
+  assert.equal(init.duplex, 'half')
+  assert.equal(init.redirect, 'error')
+  const { bytes, form, headers } = await parseMultipart(init)
+  assert.match(headers['content-type']!, /^multipart\/form-data; boundary=----dshimi[0-9a-f]{24}$/)
+  assert.equal(Number(headers['content-length']), bytes.byteLength)
+  assert.equal(form.get('chat_id'), '5')
+  const photo = form.get('photo') as File
+  assert.equal(photo.name, 'shot.png')
+  assert.equal(photo.type, 'image/png')
+  assert.equal((await photo.arrayBuffer()).byteLength, PNG.byteLength)
+  for (const absent of ['caption', 'reply_parameters', 'message_thread_id']) assert.equal(form.has(absent), false)
+  assert.deepEqual(opens, ['open'])
+})
+
+test('api: sendDocument carries caption, topic and reply_parameters as text fields', async () => {
+  const fetch = scriptedFetch(ok({ message_id: 9 }))
+  await createBotApi({ token: TOKEN, fetchImpl: fetch.fetch }).sendDocument({
+    chatId: -100500,
+    file: uploadFile(),
+    caption: 'see attached',
+    messageThreadId: 42,
+    replyToMessageId: 77,
+  })
+  const { init } = fetch.calls[0]!
+  assert.equal(fetch.calls[0]!.url.href, `${TOKEN_URL}/sendDocument`)
+  const { bytes, form, headers } = await parseMultipart(init)
+  assert.equal(Number(headers['content-length']), bytes.byteLength)
+  assert.equal(form.get('chat_id'), '-100500')
+  assert.equal(form.get('caption'), 'see attached')
+  assert.equal(form.get('message_thread_id'), '42')
+  assert.equal(form.get('reply_parameters'), '{"message_id":77,"allow_sending_without_reply":true}')
+  assert.equal((form.get('document') as File).size, PNG.byteLength)
+})
+
+test('api: an upload failure is normalized like any other call', async () => {
+  const fetch = scriptedFetch(() => jsonResponse(429, { ok: false, error_code: 429, description: 'flood', parameters: { retry_after: 3 } }))
+  const error = await createBotApi({ token: TOKEN, fetchImpl: fetch.fetch })
+    .sendDocument({ chatId: 5, file: uploadFile() }).catch((e: unknown) => e)
+  assert.ok(error instanceof BotApiError)
+  assert.equal(error.status, 429)
+  assert.equal(error.retryAfter, 3)
+  assert.equal(error.message, 'telegram sendDocument failed (HTTP 429): flood')
+})
+
+test('api: an upload with a bad chat id fails before any request', async () => {
+  const fetch = scriptedFetch()
+  const api = createBotApi({ token: TOKEN, fetchImpl: fetch.fetch })
+  assert.throws(() => api.sendPhoto({ chatId: 1.5, file: uploadFile() }), /chatId/)
   assert.equal(fetch.calls.length, 0)
 })

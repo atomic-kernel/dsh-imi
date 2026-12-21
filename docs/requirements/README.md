@@ -12,7 +12,8 @@
 - [Agent presets 与 `/preset`](agent-presets.md)：preset 名册、`/preset`、会话锁定、持久化、preset-patch 配置兼容。
 - [输入、插话与 `/esc`](input-turn-control.md)：一气泡一输入、命令/插话/followup 分流、插话成功气泡、`/esc`。
 - [审批与问卷](interactions.md)：模态、序号/`/reply` 自定义答案、多页、`/esc`；本版不设超时。
-- [消息与输入](messages-and-output.md)：过滤、`@`、引用拼装、附件、回答引用、窗口固定与 `/set-window-here`。
+- [消息与输入](messages-and-output.md)：过滤、`@`、引用拼装、回答引用、窗口固定与 `/set-window-here`。
+- [媒体](media.md)：入站图片 / 文件、出站正文图片与 `present` 文件、平台拆分、footer 位置、失败占位。
 - [完整块与输出顺序](output-flow.md)：正文/工具/尝试/异步通知/回合结束提示块的生成、压缩块 K 的实时输出、FIFO/flush、临时零间隔（含压缩）与目标 A、实时旁路、N 白名单的边界。
 - [状态显示与转变时序](status-flow.md)：计数规则、idle 标记、running→idle / idle→running、未结算用户消息/可见 N/自动唤醒标记证据、D/N/自动标记顺序一致性。
 - [状态与底栏](status-footer.md)：footer、tps/ttft/ctx、idle 提示与 N 指标。
@@ -29,16 +30,17 @@
 - [工具与渲染](tools-and-rendering.md)（含 [专用工具渲染](tools/)）：通用渲染规则（三部分与控制开关、并入结果的判断、预算分配、分隔、错误、结果气泡、通用工具兜底）、各专用工具的细节（`tools/`）、截断、`/show-*` 的渲染效果；可见性/顺序/FIFO 关联 output-flow。
 - [命令与配置](commands-and-config.md)：命令语法、默认值、回复、配置；输出行为关联 output-flow，渲染效果关联 tools-and-rendering。
 - [Agent presets 与 `/preset`](agent-presets.md)：preset 名册、`/preset` 语法/回复/gate、会话锁定、持久化与 preset-patch 配置。
+- [媒体](media.md)：入站图片 / 文件、出站图片 / 文件、平台拆分、上传失败占位；输入分流关联 input-turn-control，footer 关联 status-footer。
 
 ## 总原则
 
 - 一个 dsh 进程 = 一个 backend 实例 = 一个 bot 账号 = 一个前台窗口 = 最多一个会话（切换时旧会话 dispose，不并存）。
 - dsh-imi 只做界面/窗口；agent、工具、会话、权限由 DSH 宿主提供。
-- **一次用户气泡 = 一次 `imi_core_input()` = 一次 dsh-tui 输入框 Enter 提交。**
+- **一次用户气泡 = 一次 `input()` = 一次 dsh-tui 输入框 Enter 提交 = 一次 dsh-web 对话框发送**（含图片 / 文件时也一样）。
 - **一次 `/esc` = 按一次 Esc 键**：交互面板 > 中断 turn > 取消 idle 手动压缩 > 无动作，分层处理。
 - **`/pending [add] <消息内容>` 是唯一产生普通用户消息的核心命令**：开计数格、进投递台账、按既有规则 claim/丢失，但不触发用户输入临时零间隔；三个子命令只在存在开放回合时可用；idle 之后不留待发送的用户消息（含插话与排队消息）。
 - 用户可见行为默认照 dsh-tui；无法映射到 IM 的行为先记录到需求定义记录，不自行发明。
-- 模型只看到纯文本；消息来源、聊天框、输出点由 backend 维护。
+- 模型只看到文字与已入库的图片 / 文件引用；消息来源、聊天框、输出点由 backend 维护。
 - 窗口固定在聊天上：启动后首条有效输入固定窗口，之后仅 `/set-window-here`（唯一 backend 命令）可切换；其它聊天的输入静默忽略。见 [消息与输入](messages-and-output.md)。
 - 窗口设置和共享偏好分开：偏好只做下一次新会话的默认值。
 - agent preset 名册由 DSH 提供；`/preset` 只选择/保存，不定义 preset 内容；preset-patch 只替换 preset 内 row config。

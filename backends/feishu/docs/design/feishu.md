@@ -1,5 +1,11 @@
 # feishu backend 设计
 
+> **媒体切换（2026-12）**：本 backend 已按 [backend 合同 §16](../../../../docs/design/backend-contract.md) 切为 Bubble——`input(bubble, quote?)`，入站引用作为独立 quote 气泡交给核心（不加 `> `）；`imi_backend_send(bubble)` 由 runtime 逐部件发送（§13：文字分段、媒体流式上传、失败原位占位）。文中 `quoteBlock` / `buildQuote` / `input(quote + body)` / `send(text)` / “非字符串入参”的描述为切换前写法。
+>
+> **媒体与引用（2026-12-20 追加）**：图片 / 文件的收发与「引用带图」的设计在 [§13](#13-媒体与引用设计2026-12-20-追加)（事实依据见
+> [研究 §9](../research/feishu.md#9-媒体与引用开放平台事实与参考2026-12-20-补查)）。§13 已实现：§1「不支持」里的「入站富文本 `post`、图片、文件」
+> 与 §4.4 第 2 步的 `message_type === 'text'` 限制随之作废；§4.5 的引用拼装由 §13.5 取代；实现与伪码的偏离见 §13.12。
+
 > 状态：设计稿（第 2 版，已按审核意见修订）；实现与测试另起。依据：[backend 合同](../../../../docs/design/backend-contract.md)、
 > [backends/README.md](../../../README.md)、[平台调研](../research/feishu.md)（引用记号 `[S n]` 沿用调研文档）。
 > 文中标「SDK 源码」的事实，来自本仓库已安装的 `@larksuiteoapi/node-sdk@1.73.0`
@@ -29,7 +35,7 @@
 
 不支持（列入用户 README 的「限制」）：
 
-- 入站富文本 `post`、图片、文件、语音、卡片、合并转发：一律忽略，不调用 `input`。用户发来的带格式消息不会被处理。
+- 入站语音、视频、表情、卡片、合并转发：一律忽略，不调用 `input`（文本、图片、文件、富文本见 §13）。用户发来的这类消息不会被处理。
 - 卡片消息、卡片回调、流式更新、消息编辑与撤回、表情回应。
 - 非话题聊天里的「出站引用」（回复最后一条输入）：普通聊天的输出直接发到聊天，不引用用户消息。
 - 命令联想 / 补全（飞书没有机器人侧的补全接口）。
@@ -187,7 +193,7 @@ function onReceive(event: unknown): undefined {
 - 还没读到时发起一次读取（限时 `connectTimeoutMs`），成功后缓存。入站消息在保序管道里逐条处理，所以读取
   不会并发，不需要合并正在进行的读取。
 - 读取失败：每次失败的读取记**一条** warn，形如
-  `读取机器人身份失败：code 10014 app secret invalid。请运行 node backends/feishu/login/check.js 检查
+  `读取机器人身份失败：code 10014 app secret invalid。请运行 node dist/backends/feishu/login/check.js 检查
   App ID / App Secret、应用是否已发布、是否已添加机器人能力`。日志以「读取机器人身份失败」开头并带平台返回的
   `code` / `msg`，用户能直接看出是身份读取出了问题、该做什么。
   这次失败的行为：正在处理的那条入站消息记完日志后**丢弃**（不调用 `input`）。
@@ -605,3 +611,462 @@ backend 的对应关系：
   新版把它写成明确规则（§4.2），并用「返回值不是 Promise」的测试固定下来。
 - `230006` 不再按限流重试。
 - 空字符串的 `send` 返回 `true` 而不是 `false`。
+
+## 13. 媒体与引用设计（2026-12-20 追加）
+
+> 状态：已实现（2026-12-20）。lead 已拍板的 6 条列在 §13.1，不再讨论；实现与伪码的偏离见 §13.12。事实依据是
+> [研究 §9](../research/feishu.md#9-媒体与引用开放平台事实与参考2026-12-20-补查)（下文沿用 `[S*n*]` 编号；`SDK` 指
+> `node_modules/@larksuiteoapi/node-sdk@1.73.0/lib/index.js` 的行号）。合同条款：[backend 合同 §1 / §2 / §5 / §6 / §16](../../../../docs/design/backend-contract.md)；
+> 总设计 [media.md §4.1 / §5.4 / §6](../../../../docs/design/media.md)。组织方式与 [telegram §11](../../telegram/docs/design/telegram.md#11-媒体与引用设计2026-12-20-追加)
+> 对齐，便于对照；本节只写 feishu 特有的部分，§0～§12 的文字收发路径不变。
+
+### 13.1 已定（lead 拍板）
+
+1. **一条消息一次 `input`，不合并**；`post` 富文本里的 text / img 段按出现顺序成为同一气泡的部件（飞书原生的交错形态，直接映射）。
+2. **入站**：`image`（`image_key`）→ `im.messageResource.get`（`type: 'image'`）→ 字节 → `{ type:'image', data, mediaType? }`（mime 从响应头
+   取，取不到留空由核心嗅探）；`file`（`file_key`）→ 同 API `type: 'file'` → 流 → `context.stage(name, stream)` → `{ type:'file', path, name }`；
+   `post` 里的 `img` 同 image；`interactive` 卡片、`audio` / `media` / `sticker` / `share_chat` 等整条忽略，不进输入（拍板点 3；被引用消息是卡片时省略 quote）。
+3. **引用**：沿用现有方式（`parent_id` → `root_id` → `message.get` 回读）；被引用消息的 `image_key` / `file_key` 同样下载进 quote 气泡。
+4. **出站**：image → 上传 `im/v1/images`（`image_type: 'message'`）→ `image_key` → `msg_type: 'image'` 单发；file → 上传 `im/v1/files`
+   （`file_type` 按扩展名映射，未知用 `stream`）→ `file_key` → `msg_type: 'file'` 单发；text 照常。飞书 image / file 消息没有 caption，
+   **不合并**；失败原位占位 `[图片 未发送]` / `[文件 <name> 未发送]` 继续、返回 `true`。**流式上传**（研究 §9.5 已验证 SDK + `fs.ReadStream` 是真流式）。
+5. **过滤**（`allowedUsers`、窗口、mention）全部通过后再下载。
+6. **不做**：合并转发展开、语音、卡片、重试、断点、清理。
+
+### 13.2 模块与类型
+
+| 文件 | 改动 |
+|---|---|
+| `src/inbound.ts` | `parseInbound` 接受 `text` / `post` / `image` / `file`；新增 `MediaRef`、`Seg`、`contentSegments()`、`postSegments()`；`quoteText(item)` 改为 `quoteSegments(item)`（返回段：文字在前、媒体引用在后）；`Inbound` 新增 `segments`；丢弃条件从 `text === ''` 改为 `segments.length === 0`（文字段全空且没有媒体）；拒绝原因 `'not-text'` → `'unsupported'`、`'empty-text'` → `'empty'` |
+| `src/outbound.ts` | `MessageBody.msg_type` 扩为 `'text' \| 'post' \| 'image' \| 'file'`（`outbound.ts:12-15`）；新增 `mediaBody(kind, key)`、`fileTypeFor(name)`；`CHUNK_MAX_BYTES`、`classifyFailure`、`describeFailure`、`hintFor` 不变 |
+| `src/runtime.ts` | `Runtime.send(text)` → `send(bubble)`；`createRuntime` 多一个 `stage`；SDK 表面多 `messageResource.get` / `image.create` / `file.create`；`Route.call` 的入参从 `string` 改为 `MessageBody`；`deliver` 拆为「同步放行」+「回读 / 下载」+ `callCore`；新增 `bubbleOf` / `load` / `openResource` / `fetchResource` / `sendMedia` / `upload` / `failureOf`；`stop()` 销毁 `active` 里的在途流 |
+| `src/index.ts` | `createRuntime({ …, stage })`（`index.ts:51`，`stage` 从 context 取出后校验）；`imi_backend_send(bubble)` 直接 `runtime.send(bubble)`（`:71-72`），删掉 `bubbleToText` 的 import |
+| `backends/shared/src/bubble.ts` | 不变（`mediaPlaceholder(part)` 已导出，`bubble.ts:15-17`） |
+| `src/config.ts` | 不变 |
+
+类型（`inbound.ts`）：
+
+```ts
+/** 一条消息里需要下载的媒体：来自 image / file 消息，或 post 的 img 节点。 */
+export interface MediaRef { kind: 'image' | 'file'; key: string; name?: string }
+/** 消息按出现顺序切成的段：文字或媒体引用。 */
+export type Seg = { kind: 'text'; text: string } | MediaRef
+export interface Inbound {
+  readonly chatId: string
+  readonly threadId: string | null
+  readonly messageId: string
+  readonly rootId: string | null
+  /** 文字段以 \n 连接、已剔除 @bot、已 trim：只供命令识别与空判。 */
+  readonly text: string
+  /** 按出现顺序的段（文字段与媒体引用交错）；空数组不会出现。 */
+  readonly segments: readonly Seg[]
+  readonly quoteId: string | null
+}
+/** 回读到的被引用消息变成段：文字段（非空时，已按今天的规则截到 2000 字符）在前，媒体引用在后；撤回 / 不支持的类型 / 没有内容 → null。 */
+export function quoteSegments(item: unknown): readonly Seg[] | null   // 替代 quoteText
+```
+
+类型（`runtime.ts`）：
+
+```ts
+import type { Readable } from 'node:stream'
+export interface LarkResource { getReadableStream(): Readable; headers: Record<string, unknown> }   // SDK lib/index.js:67748-67767
+export interface LarkClient {
+  request(payload: { url: string; method: string }): Promise<unknown>
+  im: {
+    v1: {
+      message: LarkMessageApi
+      messageResource: { get(args: unknown): Promise<LarkResource> }   // :67724-67768
+      image: { create(args: unknown): Promise<unknown> }               // :67439-67455
+      file: { create(args: unknown): Promise<unknown> }                // :67691-67707
+    }
+  }
+}
+export interface Runtime { start(): void; stop(): void; send(bubble: unknown): Promise<boolean> }
+```
+
+`createRuntime` 的参数多一个 `stage: StageFn`（`import type { StageFn } from '../../../src/backends.js'`）。fake SDK 与真实 SDK 都满足上面的结构类型。
+
+新增常量（`runtime.ts` / `outbound.ts`，与 §5.3 同样不做成配置）：
+
+| 常量 | 值 | 说明 |
+|---|---|---|
+| `DOWNLOAD_TIMEOUT_MS` | 60 000 | 单个入站资源的「响应头 + 正文流」总上界（`bounded` 覆盖响应头，计时器覆盖正文，同一个截止时间） |
+| `UPLOAD_IMAGE_MAX_BYTES` / `UPLOAD_FILE_MAX_BYTES` | 10 MiB / 30 MiB | 平台上限 [S60][S61]；`stat` 超限或为 0 直接占位，不发请求 |
+| `MEDIA_TIMEOUT_MS` | 60 000 | 单次上传（`image.create` / `file.create`）的 `bounded` 上界，取 `min(剩余预算, MEDIA_TIMEOUT_MS)` |
+| `MEDIA_BUDGET_MS` | 60 000 | 每个媒体部件给本次 `send` 追加的预算（§13.6，拍板点 1） |
+| `ERROR_BODY_MAX_BYTES` | 16 KiB | 4xx 的错误体（一个流）最多读这么多来取 `code` / `msg` |
+| `QUOTE_TIMEOUT_MS` / `SEND_ATTEMPTS` / `RATE_LIMIT_WAIT_MS` | 2 000 / 3 / 500 | 不变 |
+
+### 13.3 入站：消息形状 → 段 → 气泡
+
+`parseInbound` 的前 6 步只有第 2 步变：`message_type` ∈ {`text`, `post`, `image`, `file`}，其它类型（含卡片 `interactive`）拒绝 `'unsupported'`
+（`audio` / `media` / `sticker` / `share_chat` / `share_user` / `merge_forward` / `system`）。第 7 步改为：
+
+```ts
+const segments = contentSegments(message.message_type, message.content, mentions, botOpenId)
+if (segments.length === 0) return { ok: false, reason: 'empty', senderId }
+const text = joinText(segments)          // 文字段以 \n 连接；只有媒体时为 ''
+```
+
+`contentSegments(type, content, mentions, botOpenId)`：`content` 是 JSON 字符串（或已解析对象），解析失败 → `[]`。
+
+| `message_type` | 规则 |
+|---|---|
+| `text` | `{ text }` → `stripMentions(text).trim()`，空则 `[]`（同今天） |
+| `image` | `image_key` 非空 → `[{ kind:'image', key: image_key }]`，否则 `[]` |
+| `file` | `file_key` 非空 → `[{ kind:'file', key: file_key, name: file_name ?? 'file' }]`，否则 `[]` |
+| `post` | `postSegments(parsed, mentions, botOpenId)`，见下 |
+
+**`postSegments`**（研究 §9.2 的结构；事件里 `title` / `content` 在顶层，回读可能包一层语言）：
+
+1. 解包：`parsed.content` 是数组 → 用 `parsed`；否则依次看 `parsed.zh_cn` / `parsed.en_us` / `parsed.ja_jp`，再用第一个「值是对象且其 `content`
+   是数组」的属性；都没有 → `[]`。
+2. `title` 非空 → 第一段文字。
+3. 逐段落（`content[]` 的每一项是一个节点数组），段内按顺序处理节点，段结束则结束当前文字段：
+
+   | `tag` | 处理 |
+   |---|---|
+   | `text` / `md` / `code_block` | `text` 字段追加到当前文字段（`code_block` 不加围栏；`md` 的 Markdown 源码就是文字） |
+   | `a` | `href` 非空 → `[text](href)`，否则 `text`（与 text 消息入站的链接形态一致，拍板点 4） |
+   | `at` | 原样追加 `user_id`（`@_user_N` 占位符，之后由 `stripMentions` 处理：机器人删除、他人变 `@名字`） |
+   | `img` | `image_key` 非空 → 结束当前文字段，推入 `{ kind:'image', key: image_key }`；`image_key` 为空则跳过 |
+   | 其它（`media` / `emotion` / `hr` / 未知） | 有字符串 `text` 则追加，否则跳过 |
+
+4. 每个文字段 `stripMentions(...).trim()`，空段丢弃（群里「只 @bot + 一张图」的文字段剔空后只剩图片）。
+
+| 消息形状 | `segments` | `input` 的气泡 | 备注 |
+|---|---|---|---|
+| 纯文本 | `[text]` | `[text]` | 与今天相同 |
+| 私聊纯图片 | `[image]` | `[image]` | 纯图片是有效输入（合同 §5） |
+| 私聊纯文件 | `[file]` | `[file]`（`path` 来自 `stage`，`name` 来自 `file_name`） | |
+| post：`[看这个]` `[img]` | `[text, image]` | `[text, image]` | 图前文字在前 |
+| post：`[img]` `[是什么]` | `[image, text]` | `[image, text]` | 媒体开头的气泡：`bubble[0]` 不是 text |
+| post：`[img]` `[img]` | `[image, image]` | `[image, image]` | 两张分别下载，一张失败只占位该张 |
+| post：`标题` + `第一段` + `第二段` | `[text, text, text]` | `[text('标题\n第一段\n第二段')]` | 相邻文字段以 `\n` 合并成一个部件 |
+| post：同段落 `[text, img, text]` | `[text, image, text]` | `[text, image, text]` | 官方要求 img 独占段落，这里不依赖 |
+| 群里 `@bot` + 图（post：`[at]` `[img]`） | `[image]` | `[image]` | `at` 剔空；`mentionsBot` 靠事件 `mentions[]`，规则不变 |
+| 群里 `image` / `file` 消息 | — | 忽略（`'not-addressed'`） | 这两类消息没有文字也没有 `mentions`，平台数据决定 |
+| 卡片（`interactive`）；`sticker` / `audio` / `media` / `share_*` / `merge_forward` | — | 忽略 | `'unsupported'`（拍板点 3） |
+| 文字恰为 `/set-window-here`（post 可带图） | `text === '/set-window-here'` | 不调 `input`，媒体不下载 | §13.4 同步段截获 |
+| 任一媒体下载失败 | 该段 → 占位文字 | 占位与相邻文字合并（`[text('看这个\n[图片: 平台不支持下载]')]`） | 原因只进日志 |
+
+`text`（文字段以 `\n` 连接）只用于两件事：`/set-window-here` 的精确比较（`看这个\n/set-window-here` 不是命令）与空判。
+
+### 13.4 入站：保序链、过滤顺序与下载
+
+保序链（`chain`，§4.3）不变：`onReceive` 同步入队，`deliver` 在链上逐条执行。变的是 `deliver` 内部的顺序——下载是异步的，而合同 §16
+要求 **全部过滤通过之后才能 `stage`**，所以把今天 `dispatch` 的前半（命令识别、窗口过滤、固定、`routeMessageId`）挪到下载之前，
+仍是 `deliver` 里第一个 `await identity()` 之后的同步段：
+
+```ts
+async function deliver(event: unknown): Promise<void> {
+  const openId = await identity()
+  if (openId === null || stopped) return
+  const parsed = parseInbound(event, openId, config.allowedUsers)          // allowedUsers 在这里过滤
+  if (!parsed.ok) { if (parsed.reason === 'not-allowed') log(...); return }
+  const inbound = parsed.inbound
+  const target: Window = { chatId: inbound.chatId, threadId: inbound.threadId }
+  // ---- 同步段：与今天 dispatch 的前半相同，媒体不下载 ----
+  if (inbound.text === SET_WINDOW_HERE) {                                   // 引用拼装之前的正文
+    pin = target; routeMessageId = anchorOf(inbound); sendReceipt(target, routeMessageId); return
+  }
+  if (pin !== null && !sameWindow(pin, target)) return                       // 其它聊天：静默忽略
+  if (pin === null) pin = target                                             // 首条有效输入自动固定
+  routeMessageId = anchorOf(inbound)
+  // ---- 全部过滤通过后才回读、下载（合同 §16）----
+  const quoted = inbound.quoteId !== null ? await loadQuote(inbound.quoteId) : null
+  if (stopped) return
+  const bubble = await bubbleOf(inbound.segments, inbound.messageId)
+  const quote = quoted === null ? [] : await bubbleOf(quoted, inbound.quoteId!)
+  if (stopped || bubble.length === 0) return
+  callCore(bubble, quote.length === 0 ? undefined : quote)
+}
+```
+
+- `loadQuote`（§4.5）不变：`message.get` 限时 2 秒，取 `data.items[0]`，改调 `quoteSegments`；失败 / 超时 / `code !== 0` 的日志也不变。
+- 下载失败的部件留在气泡里当占位文字，所以 `bubble.length === 0` 只在 `stop` 中途打断时出现。
+
+**段 → 气泡**：
+
+```ts
+/** 按段的顺序产部件：文字段原样；媒体段下载；任一失败只让该段变成一行占位文字，与前面的文字合并。 */
+async function bubbleOf(segs: readonly Seg[], messageId: string): Promise<Bubble> {
+  const parts: BubblePart[] = []
+  for (const seg of segs) {
+    if (stopped) break
+    if (seg.kind === 'text') { pushText(parts, seg.text); continue }
+    try { parts.push(await load(seg, messageId)) }
+    catch (error) { warn(`inbound ${seg.kind} download failed (${reasonOf(error)})`); pushText(parts, downloadPlaceholder(seg)) }
+  }
+  return parts
+}
+function pushText(parts: BubblePart[], text: string): void {          // 不出现连续 text（合同 §16）
+  const last = parts.at(-1)
+  if (last?.type === 'text') parts[parts.length - 1] = { type: 'text', text: `${last.text}\n${text}` }
+  else parts.push({ type: 'text', text })
+}
+function downloadPlaceholder(seg: MediaRef): string {
+  return seg.kind === 'image' ? '[图片: 平台不支持下载]' : `[文件 ${seg.name ?? '未命名'}: 平台不支持下载]`
+}
+```
+
+**下载 → 部件**：
+
+```ts
+async function load(ref: MediaRef, messageId: string): Promise<BubblePart> {
+  const { stream, contentType } = await openResource(messageId, ref)
+  if (ref.kind === 'image') {
+    // 图片整读，字节进内存可接受（media.md §4.1）；不设本地上限，受平台 100 MB 与 DSH 单图上限约束（拍板点 2）
+    const chunks: Uint8Array[] = []
+    for await (const chunk of stream) chunks.push(chunk)
+    return { type: 'image', data: concat(chunks), ...(contentType === '' ? {} : { mediaType: contentType }) }
+  }
+  const path = await stage(ref.name ?? 'file', stream)                  // 下载流原样交核心落盘，不聚合
+  return { type: 'file', path, ...(ref.name === undefined ? {} : { name: ref.name }) }
+}
+
+/** 打开一个资源流：bounded 覆盖响应头，计时器覆盖正文（同一个截止时间）；stop() 或超时都 destroy(带 Error)。 */
+async function openResource(messageId: string, ref: MediaRef): Promise<{ stream: Readable; contentType: string }> {
+  const deadline = Date.now() + DOWNLOAD_TIMEOUT_MS
+  let resource: LarkResource
+  try {
+    resource = await bounded(client.im.v1.messageResource.get({ path: { message_id: messageId, file_key: ref.key }, params: { type: ref.kind } }), DOWNLOAD_TIMEOUT_MS)
+  } catch (error) {
+    if (error instanceof WaitAbort && error.reason === 'stopped') throw error
+    throw await failureOf(error)                                          // 4xx 的错误体是流：读完取 code / msg
+  }
+  const stream = resource.getReadableStream()
+  stream.on('error', () => {})                                              // 同 §13.7：destroy(带 Error) 不能变成未处理的 error 事件
+  active.add(stream)                                                        // stop() 时统一 destroy
+  const timer = setTimeout(() => stream.destroy(new Error(`下载超过 ${DOWNLOAD_TIMEOUT_MS} 毫秒未完成`)), Math.max(0, deadline - Date.now()))
+  timer.unref()
+  stream.once('close', () => { active.delete(stream); clearTimeout(timer) })
+  return { stream, contentType: mediaTypeOf(resource.headers) }
+}
+```
+
+- `mediaTypeOf(headers)`：`String(headers['content-type'] ?? '').split(';')[0].trim().toLowerCase()`；空串则省略 `mediaType`，核心按魔数嗅探。
+- 正文超时 / `stop()`：`stream.destroy(new Error(…))` 让 `for await` 抛错、或让 `stage` 以流错误 reject（合同 §16：核心不留半写文件）
+  → `load` 抛 → 占位；之后 `deliver` 的 `stopped` 检查保证不再 `input`。**必须带 Error**：不带 Error 的 `destroy()` 不会让等待方结束（研究 §9.5）。
+- `stage` reject（磁盘满、核心已关闭）与平台下载失败同一条路径：`load` 抛 → 占位。
+- `stop()`：`for (const stream of active) stream.destroy(new Error('stopped'))`，与 `stopController.abort()` 一起做；在途下载随之中止。
+- 下载不重试（包括限流）；`234037`（> 100 MB）、`99991672` / `234009`（权限）、`230110`（已撤回）等都只是占位 + 日志里的错误码与提示。
+
+**`failureOf(error)`**（`runtime.ts`，约 12 行）：把一次平台调用的失败归一成 `Error`，日志只打 `reasonOf(error)`——`error.response.data` 是
+`Readable`（`responseType: 'stream'` 的 4xx）时最多读 16 KiB、`JSON.parse` 后包成 `PlatformFailure(classifyFailure({ response: { status, data } }))`
+（不是 JSON 时原文作 `message`），读完错误体也释放了连接；其它错误（`WaitAbort`、`AxiosError`、`stat` 的 `ENOENT`）原样返回。
+`class PlatformFailure extends Error { constructor(readonly failure: Failure) { super(describeFailure(failure) + hintFor(failure)) } }`
+同时用于「HTTP 2xx 但 `code !== 0`」，日志里因此有 `code 234037 …` 这样的错误码与 `hintFor` 的排查提示，与 §5.4 一致。
+
+### 13.5 入站：引用带图
+
+- `quoteId` 的取法不变：`parent_id` 优先，否则 `root_id`（且不等于消息本身）。话题里每条消息都会带根消息的引用（§4.5）。
+- `quoteSegments(items[0])`：`item` 不是对象或 `deleted === true` → `null`；`msg_type` ∉ {text, post, image, file} → `null`（不记日志，
+  与今天「被引用消息不是文本」相同）；`body.content` 走 §13.3 的 `contentSegments(msg_type, content, [], '')`（**引用不做 mention 剔除**，合同 §6，
+  所以 `mentions` 传空）；文字段以 `\n` 连接后沿用今天的 2000 字符截断与尾部空行清理（`inbound.ts:144-179` 的逻辑搬进新函数），作为唯一的
+  文字段放在前面，媒体引用跟在后面；既无文字也无媒体 → `null`。
+- 下载用**被引用消息的 `message_id`**（`file_key` 必须与 `message_id` 匹配 [S59]）：`bubbleOf(quoted, inbound.quoteId)`。
+- 结果形状：引用纯文字 → `input(正文, [text])`；引用一张图 → `input(正文, [image])`；引用 post「看这个 + 图」→ `[text, image]`；引用文件 →
+  `[file]`；引用里的媒体下载失败 → quote 里一行占位（模型看到 `> [图片: 平台不支持下载]`）；引用卡片 → 省略 `quote`；引用 `merge_forward` /
+  `audio` 等 → 省略 `quote`。
+- 引用里的媒体是**被引用消息**的内容，不与本条消息的媒体合并；两者各自下载、各占气泡里的部件。
+
+### 13.6 出站：`send(bubble)` 逐部件
+
+签名改为 `send(bubble: unknown): Promise<boolean>`；形状检查 `!Array.isArray(bubble)` → `false`，`bubble.length === 0` → `true`
+（对应今天的空字符串）。输出点快照与 §5.1 相同，多了媒体预算：
+
+```ts
+const mediaCount = bubble.filter((part) => part?.type !== 'text').length
+const deadline = Date.now() + config.sendTimeoutMs + MEDIA_BUDGET_MS * mediaCount      // 拍板点 1
+for (const part of bubble) {
+  if (stopped) return false
+  if (part.type === 'text') {
+    for (const chunk of segmentText(part.text, CHUNK_MAX_BYTES, utf8ByteLength)) {
+      if (!(await deliverChunk(target.chatId, routesFor(target, messageBody(chunk, config.markdown), true), deadline, SEND_ATTEMPTS, '发送失败'))) return false
+    }
+    continue
+  }
+  const outcome = await sendMedia(part, target, deadline)                 // 'sent' | 'placeholder' | 'gave-up'
+  if (outcome === 'gave-up') return false
+  if (outcome === 'placeholder'
+      && !(await deliverChunk(target.chatId, routesFor(target, messageBody(mediaPlaceholder(part), config.markdown), true), deadline, SEND_ATTEMPTS, '占位发送失败'))) return false
+}
+return true
+```
+
+- **不合并**：飞书 image / file 消息没有文字字段 [S63]，所以每个媒体部件各成一条物理消息，前后的 text 部件各自按 §8.1 分段发送；
+  `[text, image, text, file]` → `text`、`image`、`text`、`file` 四条，顺序不变。媒体开头或结尾的气泡不需要特例（footer 是最后一个 text 部件，
+  media.md §5.3）。
+- `Route.call` 的入参改为 `MessageBody`：`routesFor(target, body, withFallback)` 对 `text` / `post` / `image` / `file` 一视同仁——
+  `message.create({ params, data: { receive_id, ...body } })`，话题里 `message.reply({ path, data: { ...body, reply_in_thread: true } })`，
+  回退规则与 §5.2 相同（`reply` 接口接受同一组 `msg_type`，研究 §9.4）。`deliverChunk` 少一个 `chunk` 参数：`route.call(body)`。
+- 每条物理消息（文字段、图片、文件、占位）发前都过 `pace(chatId)`（§5.3）；上传本身不是发消息，不计入节奏。
+- 固定回执 `sendReceipt` 改传 `messageBody(WINDOW_REPLY_TEXT, config.markdown)`，其余不变。
+- `send` 的调用栈内不调用 `input`：入站只从 `onReceive` → `chain` 进入（§5.1）。
+
+### 13.7 出站：上传
+
+```ts
+async function sendMedia(part: Exclude<BubblePart, { type: 'text' }>, target: Target, deadline: number): Promise<'sent' | 'placeholder' | 'gave-up'> {
+  let stream: Readable | null = null
+  try {
+    const { size } = await stat(part.path)                                 // node:fs/promises；ENOENT 等直接抛 → 占位，不发请求
+    const limit = part.type === 'image' ? UPLOAD_IMAGE_MAX_BYTES : UPLOAD_FILE_MAX_BYTES
+    if (size === 0) throw new Error('file is empty')                        // 平台不允许 0 字节
+    if (size > limit) throw new Error(`file is ${size} bytes, Feishu accepts at most ${limit}`)
+    const name = part.name ?? basename(part.path)
+    stream = createReadStream(part.path)
+    stream.on('error', () => {})                                            // 见下：destroy(带 Error) 不能变成未处理的 error 事件
+    active.add(stream); stream.once('close', () => active.delete(stream))
+    const key = await upload(part.type, stream, name, Math.min(deadline - Date.now(), MEDIA_TIMEOUT_MS))
+    const body = mediaBody(part.type, key)                                  // { msg_type: 'image' | 'file', content }
+    return (await deliverChunk(target.chatId, routesFor(target, body, true), deadline, SEND_ATTEMPTS, '发送失败')) ? 'sent' : 'gave-up'
+  } catch (error) {
+    if (error instanceof WaitAbort) {
+      if (error.reason === 'stopped') return 'gave-up'                      // 只有 stop → 整体 false
+      warn(`媒体上传超过 ${MEDIA_TIMEOUT_MS} 毫秒仍未完成`)                   // 单次上传超时 → 与平台失败同样占位继续
+      return 'placeholder'
+    }
+    warn(`send ${part.type} ${part.path} failed (${reasonOf(error)}); sending a placeholder instead`)   // PlatformFailure 的 message 含 code 与提示
+    return 'placeholder'
+  } finally {
+    stream?.destroy(new Error('upload finished'))                           // 已结束时是空操作；中途放弃时让请求随之中止（研究 §9.5）
+  }
+}
+
+/** 上传一次，不重试：返回 image_key / file_key。 */
+async function upload(kind: 'image' | 'file', stream: Readable, name: string, timeoutMs: number): Promise<string> {
+  const data = kind === 'image' ? { image_type: 'message', image: stream } : { file_type: fileTypeFor(name), file_name: name, file: stream }
+  let body: unknown
+  try {
+    body = await bounded((kind === 'image' ? client.im.v1.image : client.im.v1.file).create({ data }), timeoutMs)
+  } catch (error) {
+    if (error instanceof WaitAbort && error.reason === 'stopped') throw error
+    throw await failureOf(error)                                   // 4xx：错误体取 code（§13.12 第 3 条）
+  }
+  // SDK 返回响应体的 data（{ image_key } / { file_key }，顶层、无 code）；2xx 但 code ≠ 0 时没有 data，SDK 返回 null（§13.12 第 1 条）
+  const keyField = kind === 'image' ? 'image_key' : 'file_key'
+  const code = numOf(prop(body, 'code'))
+  if (code !== null && code !== 0) throw new PlatformFailure(classifyFailure(body))
+  const key = nonEmpty(prop(prop(body, 'data'), keyField)) ?? nonEmpty(prop(body, keyField))
+  if (key === null) throw new Error(`上传没有返回 ${keyField}`)
+  return key
+}
+```
+
+- **流式**：`image` / `file` 字段传 `fs.createReadStream(path)`（SDK 类型就是 `Buffer | fs.ReadStream`）。SDK 的 `formatPayload` 会把 `data`
+  复制成普通对象，axios 据此构造 `form-data` 实例并把流当作文件部件，`Content-Length` 来自 `fs.stat`，字节在 socket 排空时逐块读出——
+  研究 §9.5 的源码路径与慢生产者实测都证实没有任何聚合；**不能把 `form-data` 包的实例传给 SDK**（会被拆散，请求体错误），也不传 `Buffer`（整读）。
+- **取消**：SDK 的 typed API 不透传 axios 的 `timeout` / `signal`，所以放弃上传的办法是 `stream.destroy(new Error())`：axios 在 body 流的
+  `error` 上 `req.destroy(err)`（研究 §9.5）。`finally` 统一做；`stop()` 也会对 `active` 里的流做同样的事。创建流之后立刻挂一个**空的
+  `error` 监听**：SDK 要先拿到 tenant token 才把 `data` 交给 axios（`formatPayload`，`lib/index.js:100754-100760`），在那之前 form-data 的
+  监听还没挂上，此时 `stop()` 或截止触发的 `destroy(new Error())` 会变成未处理的 `error` 事件把进程打崩。
+- `fileTypeFor(name)`（`outbound.ts`）：`extname(name).toLowerCase()` 为 `.pdf` / `.doc` / `.xls` / `.ppt` 时映射到 `pdf` / `doc` / `xls` / `ppt`，
+  **其它一律 `stream`**（含 `.docx` / `.xlsx` / `.pptx` / `.mp4` / `.opus`）：按 `mp4` / `opus` 上传就必须以 `media` / `audio` 发送，否则 `230055`
+  [S65]，而本 backend 只发 `msg_type: 'file'`。
+- `mediaBody(kind, key)`（`outbound.ts`）：`kind === 'image'` → `{ msg_type: 'image', content: JSON.stringify({ image_key: key }) }`，
+  否则 `{ msg_type: 'file', content: JSON.stringify({ file_key: key }) }`。
+- 上传成功后的那条 image / file 消息走普通 `deliverChunk`：限流按 §5.4 重试，话题窗口回退到主时间线；它发不出去 → `'gave-up'` → `send`
+  返回 `false`（与文字段失败同级；上传得到的 key 作废）。
+- 上传被平台拒绝（`234006` 超限、`234011` 图片格式、`234039` 分辨率、`234007` 未启用机器人、`99991672` 缺权限）→ 记 warn（带错误码与提示）→ 占位。
+- 图片部件的 `path` 不带 `mediaType`（合同 §16）：不探测、不转码，格式由平台判定；`.svg` 之类会被 `234011` 拒绝 → 占位。
+
+### 13.8 失败表
+
+| 方向 | 场景 | 行为 | 用户 / 模型看到 |
+|---|---|---|---|
+| 入站 | `messageResource.get` 4xx：`234037` > 100 MB、`99991672` / `234009` 权限、`234003` key 与消息不匹配、`234043` 合并转发 / 卡片资源、`230110` 已撤回 | 读完错误体取 `code`，记 warn（含 `hintFor`），该段占位 | 模型看到 `[图片: 平台不支持下载]` / `[文件 <name>: 平台不支持下载]`；日志有错误码 |
+| 入站 | 下载的网络错误、超过 60 s（响应头或正文） | 同上 | 同上 |
+| 入站 | `stage` reject（磁盘满、核心已关闭） | 同上；核心不留半写文件 | 同上 |
+| 入站 | `post` 里某张 `img` 下载失败 | 只占位该张，其它段与文字照常 | 占位文字落在原位 |
+| 入站 | `sticker` / `audio` / `media` / `share_*` / `merge_forward`；卡片（`interactive`） | 整条忽略 | 无 |
+| 入站 | 群里 `image` / `file` 消息（无 `mentions`） | `'not-addressed'`，忽略 | 无 |
+| 入站 | 引用的媒体下载失败 | quote 里一行占位文字 | 模型看到 `> [图片: 平台不支持下载]` |
+| 入站 | 被引用消息已撤回（`deleted`）或类型不支持 | 省略 `quote`，不记日志 | 模型只看到正文 |
+| 入站 | `stop` 时在途下载 | `destroy`，不再 `input`；已 `stage` 的文件由核心 shutdown 时随进程目录删除 | 无 |
+| 出站 | `stat` 读不到（ENOENT）、0 字节、超过 10 MB / 30 MB | 占位，不发请求 | `[图片 未发送]` / `[文件 <name> 未发送]`；日志 warn |
+| 出站 | 上传被平台拒绝（`234006` / `234011` / `234039` / `234007` / `99991672`） | 记 warn（错误码 + 提示），占位继续，`send` 返回 `true` | 同上 |
+| 出站 | 上传超时（60 s）、网络错误 | 记 warn，占位继续 | 同上 |
+| 出站 | 上传被限流（`230020` / 429） | 不重试，占位继续 | 同上 |
+| 出站 | 上传成功但 image / file 消息发不出去（平台拒绝且无路由可退、网络错误、限流耗尽） | `send` 返回 `false` | `[发送失败] 消息未送达。` |
+| 出站 | 占位文字自身发送失败、任何文字段失败 | `send` 返回 `false` | 同上 |
+| 出站 | `stop` 或截止时在途上传 | `stream.destroy(new Error())`，请求中止，`send` 以 `false` 结束 | 无 |
+
+### 13.9 测试清单
+
+**`tests/helpers.ts` 的扩展**（fake 仍不碰网络与磁盘）：
+
+- `createFakeSdk` 的 `Client.im.v1` 新增 `messageResource.get`（记录 `{ message_id, file_key, type }`，按脚本
+  `resources?: Record<'<message_id>/<file_key>', { chunks: Uint8Array[]; contentType?: string } | Error>` 返回
+  `{ getReadableStream: () => Readable.from(chunks), headers: { 'content-type': contentType ?? 'application/octet-stream' } }`，默认两个 chunk 的
+  `image/png`，用来证明流式透传）；`image.create` / `file.create`（记录 `data`，**`for await` 消费 `data.image` / `data.file`** 并统计字节数与 chunk 数，
+  存进 `state.uploads: Array<{ kind, name?, bytes, chunks, stream: boolean }>`；按脚本 `onUpload?: (call) => unknown` 返回
+  `{ code: 0, msg: 'ok', data: { image_key: 'img_fake' } }` / `{ code: 0, data: { file_key: 'file_fake' } }` 或抛错）。`state` 新增 `resources`、`uploads`。
+- `startHarness` 多一个 `stage?: StageFn` 注入：默认 fake `stage` 收集 `{ name, chunks: Uint8Array[] }` 进 `stageCalls`，返回
+  `/fake/inbound/<n>-<name>`；`Harness` 新增 `bubbles: Bubble[]` / `quotes: Bubble[]` 记录原始气泡（现有 `inputs` / `quotes` 的文本形式保留，由它们经
+  `bubbleToText` 派生）。
+- 事件构造器新增 `imageEvent({ imageKey })`、`fileEvent({ fileKey, fileName })`、`postEvent({ paragraphs, title, mentions })`；
+  `receiveEvent` 的 `content` 可直接传入对象。`onGet` 的默认返回补 `msg_type: 'text'`、`deleted: false`。
+- 下载链多了几层 `await`：`flush()` 默认轮数够用时不动；不够的用例用 `harness.nextInput()`（`input` 被调用时 resolve）等待。
+
+| 文件 | 用例 |
+|---|---|
+| `inbound.test.ts` | §13.3 表格逐行：`text` → `[text]`；`image` → `[{kind:'image', key}]`，`image_key` 空 → `'empty'`；`file` → `[{kind:'file', key, name}]`，`file_name` 缺省 `'file'`；post 顶层与 `zh_cn` 包装两种形状解析结果相同；`title` 成第一段；`[text, img]` / `[img, text]` / `[text, img, text]` 的段顺序；相邻两段文字在 `text` 里以 `\n` 相连；`a` 有 `href` → `[text](href)`、无 `href` → `text`；`at` 的 `@_user_1` 在群里被剔除、`@_user_2` 变 `@名字`；`media` / `emotion` / `hr` 跳过；未知 `tag` 有 `text` 则取；卡片 / `audio` / `sticker` / `merge_forward` → `'unsupported'`；群里 `image` 消息 → `'not-addressed'`；`quoteSegments`：`deleted: true` → `null`，卡片 → `null`，`msg_type: 'image'` → `[image]`，post → 文字 + 媒体，2000 字符截断保留，`merge_forward` → `null` |
+| `runtime.test.ts`（入站） | 私聊图片 → `input([{ type:'image', data, mediaType: 'image/png' }])`，字节等于 fake 的两个 chunk 拼接；私聊文件 → `stageCalls[0]` 有 2 个 chunk、`name` 为 `file_name`、`input` 在 `stage` resolve 之后才调用、气泡为 `[{ type:'file', path, name }]`；`[text, img]` → `[text, image]`；两张图第二张失败 → `[image, text('[图片: 平台不支持下载]')]`；`resources` 脚本抛 AxiosError（`response.data` 是含 `{"code":234037}` 的流）→ 占位且 warn 含 `234037`；下载正文挂起超过 60 s → 占位；`stage` reject → 占位；引用图片 → `quotes[0]` 为 `[image]`，`resources` 记录的 `message_id` 是 `parent_id`；引用 post → `[text, image]`；引用已撤回 / 卡片 → `quotes[0]` 为 `undefined` 且无 warn；两条消息第一条带文件且下载被 deferred 卡住、第二条纯文本 → `input` 顺序仍是到达序；非白名单用户、其它窗口、`/set-window-here` + 图片 → `resources` 调用为空；`stop` 时在途下载 → 流被 `destroy`、不再 `input` |
+| `runtime.test.ts`（出站） | `[text, image, text, file]` → 四条物理消息：`text`、`msg_type: 'image'` + `image_key`、`text`、`msg_type: 'file'` + `file_key`，顺序不变；`uploads[0]` 的 `stream` 为 true、`bytes` 等于测试文件（`helpers.ts` 自身路径）的 `stat` 大小、`chunks > 1`；`file_name` 等于 `name`，`file_type`：`.pdf` → `pdf`、`.mp4` → `stream`、无扩展名 → `stream`；`image.create` 抛 AxiosError → `msg_type: 'text'` 的 `[图片 未发送]` 且 `send` 为 `true`；`code: 234006` → 占位且 warn 含 `234006`；`stat` ENOENT → 占位且 `uploads` 为空；超过 30 MB（用 `stat` 的 fake 或一个大稀疏文件）→ 占位且 `uploads` 为空；上传挂起超过 `MEDIA_TIMEOUT_MS` → 占位且流被 `destroy`（fake 记录的流 `errored` 为 `upload finished`）；话题窗口：image 消息走 `reply` 且 `reply_in_thread: true`；截止时间随媒体数增加（虚拟时钟推进 60 s 后带一个媒体的在途 `send` 仍未放弃）；`stop` 中止在途上传；`send([])` → `true`，`send('x')` → `false`；现有文字用例全部保留 |
+| `outbound.test.ts` | `mediaBody('image', k)` / `mediaBody('file', k)` 的 JSON；`fileTypeFor` 的四个扩展名与 `stream` 回退；`messageBody` 不变 |
+| `index.test.ts` | 缺 `stage` 抛错（已有）；`createRuntime` 收到 `stage`；`imi_backend_send` 对非数组返回 `false` |
+
+真机验证（不入 `node --test`）：私聊发图片 / GIF / PDF / 30 MB 文件；发「文字 + 图片」的富文本；回复一张图问「这是什么」；群里 `@bot` + 图
+（富文本）；群里只发一张图（确认不触发）；`/pending add 看看这个` + 图；模型输出 `![](/tmp/x.png)` 与 `present` 一个 20 MB 文件；慢链路上传
+30 MB 文件不被 30 s 预算截断。
+
+### 13.10 已拍板（lead，2026-12-20）
+
+1. **媒体的时间预算**：`MEDIA_BUDGET_MS = 60 s` / 媒体部件（在 `sendTimeoutMs` 之外追加）+ `MEDIA_TIMEOUT_MS = 60 s` / 次上传（§13.2 表），与 telegram 一致。
+   否决的备选：维持单一 `sendTimeoutMs`（默认 30 s）——慢链路上 30 MB 必然超时成 `[文件 … 未发送]`。
+2. **入站图片不设本地 cap**：删去 `IMAGE_MAX_BYTES`，整读交给 DSH 兜底（单图 50 MiB 由 DSH 拒绝 → 核心占位 `[图片 #k: 未入库]`）；平台上限 100 MB。
+   否决的备选：本地 50 MiB cap——多一个常量与一条中止路径。
+3. **卡片整条忽略**：不做 `cardText`，`interactive` 与 `sticker` 同列拒绝 `'unsupported'`；被引用消息是卡片时省略 quote（回读逻辑不变，取不到文字 / 媒体就没有 quote）。
+   否决的备选：最小 `cardText`（标题 + 一层文本组件，约 25 行）。
+4. **post 的 `a` 节点**：`[text](href)`（与 text 消息入站的链接形态一致，保留链接）。否决的备选：只取 `text`（dsh-im 做法），模型看不到 URL。
+5. **群里的 `image` / `file` 消息没有 `mentions`**：不触发（平台限制，README 已注明）；post 里的 @bot 照现有规则剔除。
+
+### 13.11 不做什么
+
+- 合并转发（`merge_forward`）展开、语音 / 视频 / 表情包 / 群名片 / 个人名片的收发、卡片按钮与回调。
+- Range 分片下载（≥ 100 MB 的文件直接占位）、断点续传、重试、进度、清理。
+- 出站 `post` + `img` 节点的图文合并（研究 §9.7 备选记录）、把图片扩展名的 `file` 部件升级成 `image`（media.md §5.2 允许，但 `present` 的
+  语义是「作为文件交付」）、mp4 / opus 按类型上传（要以 `media` / `audio` 发送，本 backend 不发这两类）。
+- 入站 `post` 的 `media`（视频）节点、`emotion`、`hr`；`code_block` 不加围栏；`md` 的 Markdown 原样交给核心。
+- 入站图片的格式 / 尺寸校验——交给核心 / DSH；出站图片的转码（TIFF / HEIC 由平台转 JPG）。
+- 通过 `httpInstance` 注入自定义 axios 实例来设 `timeout` / `maxBodyLength`（`stream.destroy` 已足够取消；大小由 `stat` 预检）。
+
+### 13.12 实现偏离
+
+实现与上文伪码的差异（均已与 lead 对齐）：
+
+1. **§13.7 `upload()` 的返回体**：SDK 的 `image.create` / `file.create` 返回的是响应体的 `data` 字段（`lib/index.js:67454` / `:67706` 的
+   `return res?.data`，其中 `res` 已被默认 `httpInstance` 的响应拦截器换成响应体），即顶层 `{ image_key }` / `{ file_key }`、没有 `code`；
+   2xx 但 `code ≠ 0` 时没有 `data`，SDK 返回 `null`（fake axios adapter 实测，2026-12-20）。伪码的 `numOf(prop(body, 'code')) !== 0` 会让每次上传
+   都抛错 → 全部占位。实现读 `body?.data?.<key> ?? body?.<key>`（兼容包装形），两者都没有则抛「上传没有返回 image_key / file_key」→ 占位。
+   §13.7 的伪码已按实现改写；研究 §9.4「与实测不符」一句已勘误。
+2. **上传超时的归属**：伪码把 `WaitAbort` 一律归为 `'gave-up'`，与 §13.8 / §13.9 自相矛盾。实现按合同 §1 与 telegram 的做法：单次上传超时
+   （`MEDIA_TIMEOUT_MS`）→ 占位继续、`send` 仍为 `true`；只有 `stop()` → `'gave-up'`；总预算耗尽时后续占位 / 文字的 `deliverChunk` 在
+   `remaining <= 0` 上自然返回 `false`，不特判。
+3. **`failureOf` 同时用于上传**：上传的 4xx 也经 `failureOf` 归一（`response.data` 是流就读完取 `code`，是对象就直接 `classifyFailure`），
+   日志里因此有 `code 234006 …` 而不是 axios 的「Request failed with status code 400」；没有平台错误码时原样返回原错误。
+4. **拍板点 2 / 3 的落地**：删 `IMAGE_MAX_BYTES`（常量表、§13.4 伪码、§13.8 一行、§13.9 一条测试）；删 `cardText`，`interactive` 在 `parseInbound`
+   第 2 步直接 `'unsupported'`，`quoteSegments` 对卡片返回 `null`。§13.1 / §13.2 / §13.3 / §13.8 / §13.9 已同步修改。
+5. **`deliverChunk` 的超时日志**用实际预算（`sendTimeoutMs + MEDIA_BUDGET_MS × 媒体数`）而不是写死 `sendTimeoutMs`：多一个 `budgetMs` 参数，
+   回执传 `sendTimeoutMs`。
+6. **`MediaRef.name`**：file 消息在 `contentSegments` 里就缺省成 `'file'`，`load` 里的 `?? 'file'` 只是类型上的兜底。
+7. **测试替身**：fake 的「挂起正文」用普通 `Readable`（`gatedStream` / `stallingStream`）而不是 `Readable.from(async generator)`——后者被
+   `destroy(带 Error)` 时会等 `generator.return()`，挂起中的 generator 让 `'error'` 永远发不出来，`for await` 也就不会抛（真实 SDK 返回的是
+   axios 的 `IncomingMessage`，没有这个问题）。fake 的上传先按脚本决定结果、再消费流，结果同样在流读完后才返回。
+   出站上传用例在断言前用 `waitFor`（`setImmediate` 条件轮询）代替固定轮数的 `flush`：`stat` 与文件流是真实 I/O，全量测试并行跑时
+   十轮 `setImmediate` 不够。
+8. **§13.9 的「超过 30 MB」测试**用 `os.tmpdir()` 里的稀疏文件（`truncate` 到 31 MiB，测试结束即删）；只有测试写磁盘，backend 运行时不写。
+9. **下载顺序**：实现先回读并下载 quote，再下载正文（§13.4 伪码相反）；两者都在 `stopped` 时直接返回，行为等价。`stop()` 以普通 `Error('stopped')` 销毁在途流，`bubbleOf` 对 `stopped` 不记 warn。

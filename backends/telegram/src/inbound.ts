@@ -1,13 +1,23 @@
-// Telegram inbound normalization (docs/design/telegram.md §3.2–§3.6).
+// Telegram inbound normalization (docs/design/telegram.md §3.2–§3.6, §11.3).
 //
 // Pure functions: one platform update becomes at most one inbound bubble, or
 // null when the update must not reach the core. Addressing is decided from
 // platform metadata (entities, reply target), never from a literal "@bot" in
 // the body. The runtime owns window pinning and delivery to the core.
 
-import type { TelegramEntity, TelegramMessage, TelegramUpdate, TelegramUser } from './api.js'
+import type { TelegramEntity, TelegramMediaHost, TelegramMessage, TelegramPhotoSize, TelegramUpdate, TelegramUser } from './api.js'
 
 export type ChatType = 'private' | 'group' | 'supergroup'
+
+/** One media item of a message that has to be downloaded before it can enter a bubble. */
+export interface MediaRef {
+  kind: 'image' | 'file'
+  fileId: string
+  name?: string
+  mediaType?: string
+  /** Platform-declared size in bytes when known: a file over the download limit is refused without a getFile call. */
+  size?: number
+}
 
 /** Where replies go: a chat, plus the forum topic when the message came from one. */
 export interface Target {
@@ -19,8 +29,12 @@ export interface Target {
 export interface Inbound {
   /** Body with the bot's mentions removed (groups only), trimmed. */
   body: string
-  /** Quote block, every line starting with "> " and ending in one newline; '' when there is none. */
+  /** Media of this message, to download after every filter has passed. */
+  media: MediaRef[]
+  /** Text of the quoted message, as the core expects a quote bubble's text (no "> " prefix); '' when there is none. */
   quote: string
+  /** Media of the quoted message, downloaded into the quote bubble. */
+  quoteMedia: MediaRef[]
   target: Target
   senderId: string
   /** The message was sent on behalf of a chat (anonymous admin, linked channel), not a user. */
@@ -107,6 +121,37 @@ function nonEmpty(value: unknown): value is string {
   return typeof value === 'string' && value.trim() !== ''
 }
 
+/** Photos are compared by file size, falling back to pixel count when the platform omits it. */
+function weightOf(photo: TelegramPhotoSize): number {
+  return typeof photo.file_size === 'number' ? photo.file_size : (photo.width ?? 0) * (photo.height ?? 0)
+}
+
+/**
+ * The media a message carries, judged by field shape alone: one photo (the
+ * largest size) or one document. Animations also set `document`, so they are
+ * checked first and never count as a file; voice, video, stickers and the rest
+ * yield no media. A document whose MIME type is an image becomes an image.
+ */
+export function mediaOf(message: TelegramMediaHost | undefined): MediaRef[] {
+  if (message === undefined || message.animation !== undefined) return []
+  const photo = Array.isArray(message.photo) ? message.photo.filter((size) => typeof size?.file_id === 'string') : []
+  if (photo.length > 0) {
+    const largest = photo.reduce((best, size) => (weightOf(size) > weightOf(best) ? size : best))
+    return [
+      { kind: 'image', fileId: largest.file_id, mediaType: 'image/jpeg', ...(typeof largest.file_size === 'number' ? { size: largest.file_size } : {}) },
+    ]
+  }
+  const document = message.document
+  if (typeof document?.file_id !== 'string') return []
+  const name = document.file_name ?? document.file_unique_id
+  const named = name === undefined ? {} : { name }
+  const sized = typeof document.file_size === 'number' ? { size: document.file_size } : {}
+  if (typeof document.mime_type === 'string' && document.mime_type.toLowerCase().startsWith('image/')) {
+    return [{ kind: 'image', fileId: document.file_id, ...named, mediaType: document.mime_type, ...sized }]
+  }
+  return [{ kind: 'file', fileId: document.file_id, ...named, ...sized }]
+}
+
 /** Truncate to `max` UTF-16 code units without splitting a surrogate pair. */
 function truncate(text: string, max: number): string {
   if (text.length <= max) return text
@@ -118,10 +163,11 @@ function truncate(text: string, max: number): string {
 }
 
 /**
- * Quote block for a reply: the quoted text, one "> " line per source line, a
- * trailing newline. '' when the referenced message has no usable text.
+ * Text of the message a reply refers to (newline-normalised, trailing blank
+ * lines dropped, capped at QUOTE_MAX). The core quotes it with "> " itself;
+ * '' when the referenced message has no usable text.
  */
-export function buildQuote(message: TelegramMessage): string {
+export function quotedText(message: TelegramMessage): string {
   const raw = [
     message.reply_to_message?.text,
     message.reply_to_message?.caption,
@@ -132,14 +178,14 @@ export function buildQuote(message: TelegramMessage): string {
   if (raw === undefined) return ''
   const lines = truncate(raw.replace(/\r\n?/g, '\n'), QUOTE_MAX).split('\n')
   while (lines.length > 0 && lines.at(-1)!.trim() === '') lines.pop()
-  if (lines.length === 0) return ''
-  return `${lines.map((line) => `> ${line}`).join('\n')}\n`
+  return lines.join('\n')
 }
 
 /**
  * Normalize one update into the bubble that may enter the core, or null when
  * it must be dropped: not a message, an unsupported chat, a bot sender, an
- * unaddressed group message, or no text once the bot's mentions are removed.
+ * unaddressed group message, or neither text (once the bot's mentions are
+ * removed) nor media.
  */
 export function normalizeInbound(update: TelegramUpdate, me: TelegramUser): Inbound | null {
   const message = update?.message
@@ -160,11 +206,15 @@ export function normalizeInbound(update: TelegramUpdate, me: TelegramUser): Inbo
   const text = typeof message.text === 'string' ? message.text : message.caption
   const entities = typeof message.text === 'string' ? message.entities : message.caption_entities
   const body = (group && typeof text === 'string' ? stripBotMentions(text, entities ?? [], me) : text ?? '').trim()
-  if (body === '') return null
+  const media = mediaOf(message)
+  if (body === '' && media.length === 0) return null
+  const quoted = message.reply_to_message ?? message.external_reply
 
   return {
     body,
-    quote: buildQuote(message),
+    media,
+    quote: quotedText(message),
+    quoteMedia: mediaOf(quoted),
     target: { chatId, chatType, threadId: threadIdOf(message) },
     senderId: String(fromId),
     senderIsChat: message.sender_chat !== undefined && message.sender_chat !== null,

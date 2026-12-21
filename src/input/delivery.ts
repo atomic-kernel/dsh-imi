@@ -2,16 +2,25 @@
 // 已有 agent 路径全程同步；无会话路径唯一 await 是 ensureSession。
 // 三条路径只在 DeliveryPath 上分叉：steer（next-step）/ wake（空闲唤醒 followup，记直接唤醒）/
 // queued（/pending 排队 followup，不记直接唤醒——它不是直接唤醒）。
+// content 由 admitBubble 产（text / image / file 块，media.md §4.3）；本模块不看部件。
 
 import { randomUUID } from 'node:crypto'
-import type { Logger } from '../host.js'
+import type { FileAttachmentRef, ImageAttachmentRef, Logger } from '../host.js'
 import type { InputBeginOptions } from '../output/machine.js'
+import type { QueuedMeta } from '../output/delivery.js'
+
+/** 投递给宿主的消息内容：text / image / file 块按用户看到的顺序（与 DSH UserMessage.content 同形，本地收窄视图）。 */
+export type UserContent = Array<
+  | { type: 'text'; text: string }
+  | { type: 'image'; attachment: ImageAttachmentRef }
+  | { type: 'file'; attachment: FileAttachmentRef }
+>
 
 /** 投递给宿主的 UserMessage 形状（plain object；agent.steer/followup 消费）。 */
 export interface UserMessage {
   id: string
   role: 'user'
-  content: Array<{ type: 'text'; text: string }>
+  content: UserContent
   source: { kind: 'user' }
 }
 
@@ -41,19 +50,19 @@ export interface DeliveryDeps {
 /** 投递路径（input 层概念）。 */
 type DeliveryPath = 'steer' | 'wake' | 'queued'
 
-export function makeUserMessage(text: string): UserMessage {
+export function makeUserMessage(content: UserContent): UserMessage {
   return {
     id: randomUUID(),
     role: 'user',
-    content: [{ type: 'text', text }],
+    content,
     source: { kind: 'user' },
   }
 }
 
-/** 台账登记：路径 → inputBegin 选项（queued 带正文，machine 据此跳过用户输入原因与 restart）。 */
-function inputBeginFor(deps: DeliveryDeps, message: UserMessage, path: DeliveryPath): boolean {
+/** 台账登记：路径 → inputBegin 选项（queued 带排队消息的正文与媒体摘要，machine 据此跳过用户输入原因与 restart）。 */
+function inputBeginFor(deps: DeliveryDeps, message: UserMessage, path: DeliveryPath, queued?: QueuedMeta): boolean {
   if (path === 'queued') {
-    return deps.output.inputBegin(message.id, { steer: false, queued: { text: message.content[0].text } })
+    return deps.output.inputBegin(message.id, { steer: false, queued })
   }
   return deps.output.inputBegin(message.id, { steer: path === 'steer' })
 }
@@ -90,20 +99,20 @@ function deliverNow(deps: DeliveryDeps, agent: DeliveryAgent, message: UserMessa
 
 /**
  * /pending add：把消息排到 next-turn（commands-and-config `/pending`）。同步；agent 由 inTurn 门禁
- * 保证存在，缺失按失败。
+ * 保证存在，缺失按失败。`queued` 是 /pending list 用的摘要（正文预览 + 图片宿主路径 + 文件名）。
  * @returns 同步投递是否成功（false = 未登记或宿主抛错，失败提示已由 machine 发出）
  */
-export function deliverQueued(deps: DeliveryDeps, text: string): boolean {
+export function deliverQueued(deps: DeliveryDeps, content: UserContent, queued: QueuedMeta): boolean {
   const agent = deps.session.currentAgent()
   if (agent === null) return false
-  const message = makeUserMessage(text)
+  const message = makeUserMessage(content)
   // ---- 同一同步段：从这里到投递结束禁止 await ----
-  return inputBeginFor(deps, message, 'queued') && deliverNow(deps, agent, message, 'queued')
+  return inputBeginFor(deps, message, 'queued', queued) && deliverNow(deps, agent, message, 'queued')
 }
 
-export async function deliverMessage(deps: DeliveryDeps, text: string): Promise<void> {
+export async function deliverMessage(deps: DeliveryDeps, content: UserContent): Promise<void> {
   const agent = deps.session.currentAgent()
-  const message = makeUserMessage(text)
+  const message = makeUserMessage(content)
 
   if (agent !== null) {
     const path: DeliveryPath = agent.status === 'running' ? 'steer' : 'wake'

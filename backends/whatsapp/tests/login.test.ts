@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { readdir } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import test from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { AuthenticationState } from '@whiskeysockets/baileys'
 import { CREDENTIALS_ENV } from '../src/config.js'
 import { restoreAuth } from '../src/session.js'
@@ -112,9 +113,12 @@ test('login: 参数解析的默认值、--help 与错误；已经删除的目录
 
 test('login: --help 打印用法后退出，不产生任何文件', async (t) => {
   const home = await tempDirFor(t, 'dsh-imi-whatsapp-login-')
-  const script = fileURLToPath(new URL('../login/login.js', import.meta.url))
+  // 脚本以子进程运行 .ts 源码：子进程不带 tsx 加载器；裸说明符相对子进程的工作目录解析，
+  // 所以在这里解析成绝对路径再传入。
+  const tsxLoader = pathToFileURL(createRequire(import.meta.url).resolve('tsx/esm')).href
+  const script = fileURLToPath(new URL('../login/login.ts', import.meta.url))
   const result = await new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
-    execFile(process.execPath, [script, '--help'], { cwd: home, env: { ...process.env, HOME: home } }, (error, stdout, stderr) => {
+    execFile(process.execPath, ['--import', tsxLoader, script, '--help'], { cwd: home, env: { ...process.env, HOME: home } }, (error, stdout, stderr) => {
       resolve({ code: error === null ? 0 : (error as { code?: number | null }).code ?? 1, stdout: String(stdout), stderr: String(stderr) })
     })
   })

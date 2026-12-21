@@ -2,7 +2,7 @@
 
 > 本文件是测试设计与分工基线，不是产品需求。
 > 黑盒边界：**需求文档 + 单窗口 IM 侧 + 大网关模型侧**。
-> 测试代码只允许 import `tests/l4/lib/index.mjs`（以及 `node:test` / `node:assert` /
+> 测试代码只允许 import `tests/l4/lib/index.ts`（以及 `node:test` / `node:assert` /
 > 仅用于临时文件清理的 `node:fs/promises`）；不 import 仓库 `src/`，不 import DSH 内部，
 > 不读 core 内部状态。
 
@@ -39,7 +39,7 @@
   `/sessions`、`/set-window-here`、markdown 配置。
 
 本次只给 harness 增加**启动配置透传**：`markdown`、`separator`、三个 `*LineWidth`，
-用于黑盒渲染测试。测试文件不得再改 `tests/l4/lib/`、`harness.mjs`、`profile.mjs`；
+用于黑盒渲染测试。测试文件不得再改 `tests/l4/lib/`、`harness.ts`、`profile.ts`；
 如确需新能力，先报告 lead，由 lead 统一改。
 
 ### 已知不可达 / 不测
@@ -92,7 +92,7 @@
 > 每个文件独立运行；P0 必做，P1 尽量，P2 可选/记录。
 > 断言栏写“至少”，实现时可按需求补强，但不要引入未规定断言。
 
-### F1 `output-accumulation.test.mjs`（target A / 临时零间隔 / FIFO）
+### F1 `output-accumulation.test.ts`（target A / 临时零间隔 / FIFO）
 
 - **P0-1 用户输入 target A 立即发送，后续输出按 interval 聚合**
   - `startHarness({ outputIntervalSec: 2, toolSettleDelayMs: 0 })`
@@ -130,7 +130,7 @@
 - **P2-9 boundary merge：`step/start`/`turn/start` 同时关闭 A/B 时一个气泡一个 footer**
   - 至少断言 A+B 在同一边界的文本顺序和 footer 数量；顺序若需求未定，只断言“同一气泡/一个 footer”。
 
-### F2 `status-ledger.test.mjs`（计数、idle 标记、reset、send failure）
+### F2 `status-ledger.test.ts`（计数、idle 标记、reset、send failure）
 
 - **P0-1 单 run：一条普通消息 → 恰一个 idle 标记；无自动唤醒**
   - `say` → 输出 → idle；`countOf(isIdleMarker)===1`，`countOf(isAutoWake)===0`，
@@ -160,7 +160,7 @@
 - **P2-9 `/status` 与 footer 的 ctx/status 口径**
   - `/status` 无 footer；`status:` 与最后状态气泡一致（稳态）；`ctx:` 缺失用 `--`。
 
-### F3 `output-blocks.test.mjs`（A/B/C/E 生命周期与边界）
+### F3 `output-blocks.test.ts`（A/B/C/E 生命周期与边界）
 
 - **P0-1 A 吸收工具段：500ms 窗口内 call+result 合入 A，一个 footer**
   - `startHarness({ toolSettleDelayMs: 500 })`；模型先 `text('before')` + `toolCall('bash','printf ok')`，
@@ -183,7 +183,7 @@
   - 用 `reasoning('R')` + `text('A')` + `text('B')` + toolCall；`/show-thinking on 3`；
   - 断言气泡内相对顺序 `[思考（共1行）]` < `A` < `B` < `[bash]`。
 
-### F4 `output-async-compact.test.mjs`（N/K/自动唤醒/压缩）
+### F4 `output-async-compact.test.ts`（N/K/自动唤醒/压缩）
 
 - **P0-1 tool-jobs N：20 行截断、auto wake 顺序、N 在 idle 之后**
   - 后台 job 输出 30 行；断言 `[任务]` N 最多 20 行 + `...`；
@@ -204,7 +204,7 @@
     断言 `[子 agent]` N；off 时不显示结论但 auto wake 仍在。
   - 若不稳定：`test.skip` + 说明“L4 当前不可稳定触发”，不阻塞交付。
 
-### F5 `output-render-tools.test.mjs`（plain/markdown/工具渲染）
+### F5 `output-render-tools.test.ts`（plain/markdown/工具渲染）
 
 - **P0-1 plain：默认 separator 出现在 A 的思考/正文/工具段之间；footer 前单换行**
 - **P0-2 markdown：块间 `---`、footer 前空行、工具 fence 至少 4 个反引号**
@@ -221,7 +221,7 @@
   - 能稳定触发的都测；present 文件可用临时文件。
 - **P2-8 `/show-thinking`：off 隐藏、on 行数预算；`/show-tools` 查询文本**
 
-### F6 `output-format-footer.test.mjs`（footer/指标/无 footer 状态气泡）
+### F6 `output-format-footer.test.ts`（footer/指标/无 footer 状态气泡）
 
 - **P0-1 无 usage：`ctx --/-- (--%) · running · -- tps · ttft ...`；四个字段固定**
 - **P0-2 有 usage：ctx 为 `k/k (n%)`、tps 整数、ttft 1 位小数；数值范围断言**
@@ -231,7 +231,7 @@
 - **P1-5 `/show-tools-result 0`：只调用头/状态行不占预算；错误标记仍显示**
 - **P1-6 `/status` 的 ctx 与 footer 同口径（缺失 `--`）**
 
-### F7 `interactions.test.mjs`（审批/问卷/模态/队列）
+### F7 `interactions.test.ts`（审批/问卷/模态/队列）
 
 - **P0-1 审批：允许（已有，不重复）/ 拒绝 / `/esc` 拒绝**
   - 拒绝后 agent 收到拒绝，工具不执行/结果错误；提示三行、无 footer。
@@ -254,7 +254,7 @@
   - `setSendHandler` 对 `[审批]`/`[问卷]` 首条返回 false；断言固定失败气泡，
     不出现伪造“允许/答案”；后续输入不被当成答案（按 UB 只断言设计动作）。
 
-### F8 `window-session.test.mjs`（窗口/会话/命令输出）
+### F8 `window-session.test.ts`（窗口/会话/命令输出）
 
 - **P0-1 首条输入自动固定、无回执；`/set-window-here` 回执且无 footer**
   - 先 `say`；断言无 `[窗口]`；再 `/set-window-here`；断言回执；再 re-pin 仍回执。
@@ -269,7 +269,7 @@
     断言成功/找不到/占用文案（占用难造可跳过）。
   - 名称回退链（title → 首条用户消息 → cwd 目录名）与参数形式
     （`/sessions <数量>`、`/sessions -1`、`/sessions <开始> <结束>`、用法错误、
-    窗口空 `没有可恢复的会话。`）由 L2 `tests/acceptance/sessions-window.test.mjs`
+    窗口空 `没有可恢复的会话。`）由 L2 `tests/acceptance/sessions-window.test.ts`
     覆盖；L4 只验证真实宿主日志下的行格式与 `/resume` 序号语义。
 - **P1-7 running gate：`/new` 运行中拒绝；`/resume` 运行中先中断再切换**
   - `hold()` + `/new` / `/resume`；断言文案与顺序；`/resume` 的旧 turn abort。
@@ -277,7 +277,7 @@
 - **P2-9 `/set-window-here` 在审批/问卷模态期间仍有效（backend 例外）**
   - 审批提示后 `/set-window-here`；断言回执、审批仍等待、下一次答案仍生效。
 
-### F9 `tree-fork-rewind.test.mjs`（会话家族：/rewind、/fork、/trees、/tree）
+### F9 `tree-fork-rewind.test.ts`（会话家族：/rewind、/fork、/trees、/tree）
 
 - **P0-1 `/rewind` 列表 + 执行：回执 + 输入框编辑气泡；模型请求历史不含被丢轮**
   - 两轮对话后 `/rewind`（真实宿主首轮前有内部上下文，两条都可回退）；
@@ -293,30 +293,30 @@
 
 | Agent | 文件 | 优先 |
 |---|---|---|
-| A | `output-accumulation.test.mjs`, `status-ledger.test.mjs` | P0/P1 |
-| B | `output-blocks.test.mjs`, `output-async-compact.test.mjs` | P0/P1 |
-| C | `output-render-tools.test.mjs`, `output-format-footer.test.mjs` | P0/P1 |
-| D | `interactions.test.mjs`, `window-session.test.mjs` | P0/P1 |
+| A | `output-accumulation.test.ts`, `status-ledger.test.ts` | P0/P1 |
+| B | `output-blocks.test.ts`, `output-async-compact.test.ts` | P0/P1 |
+| C | `output-render-tools.test.ts`, `output-format-footer.test.ts` | P0/P1 |
+| D | `interactions.test.ts`, `window-session.test.ts` | P0/P1 |
 
-每个 agent 只写自己的两个文件；不改 `tests/l4/lib/`、`harness.mjs`、`profile.mjs`、
+每个 agent 只写自己的两个文件；不改 `tests/l4/lib/`、`harness.ts`、`profile.ts`、
 `src/`、`docs/`。需要共享 helper 先报告 lead。
 
 ## 7. 运行与验收
 
 ```sh
 # 单文件
-node --test tests/l4/<file>.test.mjs
+node --import tsx/esm --test tests/l4/<file>.test.ts
 
 # 新增全部
-node --test tests/l4/output-accumulation.test.mjs \
-  tests/l4/status-ledger.test.mjs \
-  tests/l4/output-blocks.test.mjs \
-  tests/l4/output-async-compact.test.mjs \
-  tests/l4/output-render-tools.test.mjs \
-  tests/l4/output-format-footer.test.mjs \
-  tests/l4/interactions.test.mjs \
-  tests/l4/interactions-questionnaire.test.mjs \
-  tests/l4/window-session.test.mjs
+node --import tsx/esm --test tests/l4/output-accumulation.test.ts \
+  tests/l4/status-ledger.test.ts \
+  tests/l4/output-blocks.test.ts \
+  tests/l4/output-async-compact.test.ts \
+  tests/l4/output-render-tools.test.ts \
+  tests/l4/output-format-footer.test.ts \
+  tests/l4/interactions.test.ts \
+  tests/l4/interactions-questionnaire.test.ts \
+  tests/l4/window-session.test.ts
 
 # 全 L4（最终）
 npm run test:l4
@@ -340,15 +340,15 @@ listener warning，拆成 approval / questionnaire 两个文件）：
 
 | 文件 | 主要覆盖 |
 |---|---|
-| `output-accumulation.test.mjs` | 空 target A 跳过、`/output-interval 0` flush、无可见块 D、审批零间隔、压缩零间隔 |
-| `output-blocks.test.mjs` | A 吸收/窗口过期、B/C 顺序、`/show-tools` 过滤、E warning/单个 turn error、A 内容顺序 |
-| `output-async-compact.test.mjs` | tool-jobs N 20 行截断、auto wake 顺序、K off/on、K 不是 idle 标记 |
-| `output-render-tools.test.mjs` | plain/markdown、bash stderr/exit/budget、read/write/edit、glob/grep/present |
-| `output-format-footer.test.mjs` | footer 四字段、缺指标占位、usage 指标、idle 聚合、无 footer 气泡 |
-| `status-ledger.test.mjs` | 多 run idle 标记、`/esc` idle/running、`/status` 无 footer、`/new` reset 与新 session |
-| `interactions.test.mjs` | 审批拒绝/无效/esc/提示发送失败 |
-| `interactions-questionnaire.test.mjs` | 问卷单选/无效/自定义/多选/多页回退/取消/队列/模态 gate |
-| `window-session.test.mjs` | 窗口固定/回执/参数识别、`/new`/`/status`/`/sessions`/`/resume`、running gate |
+| `output-accumulation.test.ts` | 空 target A 跳过、`/output-interval 0` flush、无可见块 D、审批零间隔、压缩零间隔 |
+| `output-blocks.test.ts` | A 吸收/窗口过期、B/C 顺序、`/show-tools` 过滤、E warning/单个 turn error、A 内容顺序 |
+| `output-async-compact.test.ts` | tool-jobs N 20 行截断、auto wake 顺序、K off/on、K 不是 idle 标记 |
+| `output-render-tools.test.ts` | plain/markdown、bash stderr/exit/budget、read/write/edit、glob/grep/present |
+| `output-format-footer.test.ts` | footer 四字段、缺指标占位、usage 指标、idle 聚合、无 footer 气泡 |
+| `status-ledger.test.ts` | 多 run idle 标记、`/esc` idle/running、`/status` 无 footer、`/new` reset 与新 session |
+| `interactions.test.ts` | 审批拒绝/无效/esc/提示发送失败 |
+| `interactions-questionnaire.test.ts` | 问卷单选/无效/自定义/多选/多页回退/取消/队列/模态 gate |
+| `window-session.test.ts` | 窗口固定/回执/参数识别、`/new`/`/status`/`/sessions`/`/resume`、running gate |
 
 明确未覆盖/记录项：
 
@@ -361,5 +361,5 @@ listener warning，拆成 approval / questionnaire 两个文件）：
 - idle 异常开放 B：当前 L4 触发路径不稳定，未写。
 - `present` 的 description 追加：output-render-tools 那条用例用的是 `toolSettleDelayMs: 0`，结果按独立工具结果发送、没有调用参数，按需求不显示 description；带调用参数的场景由单测 B59/B64 固定。
 
-框架改动：`tests/l4/profile.mjs` / `harness.mjs` 增加 `markdown`、`separator`、
+框架改动：`tests/l4/profile.ts` / `harness.ts` 增加 `markdown`、`separator`、
 `argsLineWidth`、`toolResultsLineWidth`、`textResultsLineWidth` 透传；其余测试只读 `lib/`。

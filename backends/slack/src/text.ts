@@ -1,9 +1,10 @@
 // Slack text conversions, both directions, as pure functions.
 //
-// Inbound: normalizeInbound turns one event_callback payload into the single
-// text bubble that may enter core (or null). Outbound: neutralizeMentions
-// breaks Slack's mention control sequences so that model output cannot ping
-// anyone. The runtime owns acks, dedupe, the window and delivery.
+// Inbound: normalizeInbound turns one event_callback payload into the message
+// that may enter core (or null): its text plus references to its files, which
+// the runtime downloads later. Outbound: neutralizeMentions breaks Slack's
+// mention control sequences so that model output cannot ping anyone. The
+// runtime owns acks, dedupe, the window, downloads and delivery.
 
 export interface Inbound {
   eventId: string
@@ -17,6 +18,19 @@ export interface Inbound {
   direct: boolean
   /** Decoded; in a channel the bot mention is removed; trimmed. */
   body: string
+  /** The message's files in event.files order; voice and video are listed too, as their own kind. */
+  files: readonly InboundFile[]
+}
+
+/** One file of a message; its kind is decided here and nothing is downloaded (docs/design/slack.md §11.3). */
+export interface InboundFile {
+  readonly kind: 'image' | 'file' | 'voice' | 'video'
+  /** name, else title, else id, else 'file'. */
+  readonly name: string
+  /** Lower case; '' when Slack gave none. */
+  readonly mimetype: string
+  /** url_private_download, else url_private; null for external files and when Slack gave no address. */
+  readonly url: string | null
 }
 
 /** Only file_share carries user text among the subtypes that are not plain messages. */
@@ -61,8 +75,36 @@ export function neutralizeMentions(text: string): string {
 }
 
 /**
- * Normalize one event_callback payload into the text bubble it carries, or
- * null when the event is not user input this backend handles.
+ * The files of an event, in array order (docs/design/slack.md §11.3). The kind
+ * follows the mimetype prefix only: Slack documents no subtype for clips.
+ * External files keep no url: their url_private points wherever the app put
+ * it and the token must not follow (research §9.2).
+ */
+export function fileRefsOf(value: unknown): InboundFile[] {
+  if (!Array.isArray(value)) return []
+  const files: InboundFile[] = []
+  for (const item of value) {
+    if (!isRecord(item)) continue
+    const mimetype = typeof item.mimetype === 'string' ? item.mimetype.toLowerCase() : ''
+    const kind: InboundFile['kind'] = mimetype.startsWith('image/') ? 'image'
+      : mimetype.startsWith('audio/') ? 'voice'
+      : mimetype.startsWith('video/') ? 'video'
+      : 'file'
+    const external = item.mode === 'external' || item.is_external === true || item.filetype === 'remote'
+    files.push({
+      kind,
+      mimetype,
+      url: external ? null : idString(item.url_private_download) ?? idString(item.url_private),
+      name: idString(item.name) ?? idString(item.title) ?? idString(item.id) ?? 'file',
+    })
+  }
+  return files
+}
+
+/**
+ * Normalize one event_callback payload into the message it carries, or null
+ * when the event is not user input this backend handles. A message with no
+ * text is input as long as it has files; a message with neither is dropped.
  *
  * @param payload - the `payload` of an events_api envelope.
  * @param botUserId - the bot's own user id, used to drop its own messages and
@@ -93,7 +135,8 @@ export function normalizeInbound(payload: unknown, botUserId: string): Inbound |
   const rawText = typeof event.text === 'string' ? event.text : ''
   const text = direct ? rawText : stripBotMention(rawText, botUserId)
   const body = decodeSlackText(text).trim()
-  if (body === '') return null
+  const files = fileRefsOf(event.files)
+  if (body === '' && files.length === 0) return null
 
-  return { eventId, senderId, channel, threadTs: idString(event.thread_ts), direct, body }
+  return { eventId, senderId, channel, threadTs: idString(event.thread_ts), direct, body, files }
 }

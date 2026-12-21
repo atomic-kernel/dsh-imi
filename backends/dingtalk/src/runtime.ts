@@ -1,15 +1,37 @@
-// dingtalk backend 的有状态部分（设计 §4、§5）：Stream 连接循环、回调处理（ACK、去重、白名单）、
-// 固定窗口、经 sessionWebhook 的发送、固定回执、停止。
+// dingtalk backend 的有状态部分（设计 §4、§5、§13.4、§13.6）：Stream 连接循环、回调处理（ACK、去重、白名单）、
+// 固定窗口、入站媒体在到达序链上的下载与暂存、逐部件发送（文字经 sessionWebhook、媒体经服务端 API）、固定回执、停止。
 //
 // SDK 由调用方注入（index.ts 传入动态导入的真实 SDK，测试传入 fake）；本文件不导入 SDK，
-// 只依赖下面按用到的部分声明的结构类型。fetch 同样由调用方注入。
+// 只依赖下面按用到的部分声明的结构类型。fetch 同样由调用方注入，sessionWebhook、服务端 API 与下载共用。
 
+import { createReadStream } from 'node:fs'
+import { stat } from 'node:fs/promises'
+import { basename } from 'node:path'
+import type { Bubble, BubblePart, StageFn } from '../../../src/backends.js'
+import { mediaPlaceholder } from '../../shared/src/bubble.js'
 import { segmentText } from '../../shared/src/segment.js'
+import type { UploadFile } from '../../shared/src/multipart.js'
+import { createApi, timedSignal } from './api.js'
+import type { DingtalkApi } from './api.js'
 import type { BackendConfig } from './config.js'
 import { parseInbound } from './inbound.js'
-import type { Inbound } from './inbound.js'
-import { CHUNK_MAX, classifyResponse, describeResult, messageBody, normalizeWebhook, safeCode } from './outbound.js'
-import type { SendResult } from './outbound.js'
+import type { Inbound, MediaRef } from './inbound.js'
+import {
+  API_TIMEOUT_MS,
+  CHUNK_MAX,
+  DOWNLOAD_TIMEOUT_MS,
+  FILE_MAX_BYTES,
+  IMAGE_MAX_BYTES,
+  MEDIA_BUDGET_MS,
+  classifyResponse,
+  describeResult,
+  fileTypeOf,
+  imageContentType,
+  messageBody,
+  normalizeWebhook,
+  safeCode,
+} from './outbound.js'
+import type { RobotTarget, SendResult } from './outbound.js'
 import { isRecord, nonEmpty, numOf, prop, reasonOf } from './util.js'
 
 /** 核心注入的 logger（合同 §1：只有 info 与 warn 两级）。 */
@@ -18,16 +40,16 @@ export interface Logger {
   warn(message: string, ...args: unknown[]): void
 }
 
-/** 核心注入的入站回调：同步入队、永不 reject。 */
-export type Input = (text: string) => void | Promise<void>
+/** 核心入站回调（合同 §2）：一次用户气泡 = 一次调用；quote 是被引用消息的气泡（不加 `> `）。 */
+export type Input = (bubble: Bubble, quote?: Bubble) => void | Promise<void>
 
 export interface Runtime {
   /** 启动后台连接循环；不等待任何网络结果。 */
   start(): void
-  /** 断开连接；之后不再调用 input，在途的发送以 false 结束。 */
+  /** 断开连接；之后不再调用 input，在途的下载与发送以 false 结束。 */
   stop(): void
-  /** 发送一条逻辑消息：分段后逐条发往固定窗口。 */
-  send(text: unknown): Promise<boolean>
+  /** 发送一条逻辑消息：按部件顺序逐条发往固定窗口（文字经 sessionWebhook，媒体经服务端 API）。 */
+  send(bubble: Bubble): Promise<boolean>
 }
 
 // ---- backend 用到的 SDK 表面（结构类型；真实 SDK 与测试替身都满足）----
@@ -75,36 +97,51 @@ class WaitAbort extends Error {
   }
 }
 
-/** 回复目标：固定窗口最新一条被接受的消息所带的 sessionWebhook。 */
+/**
+ * 回复目标 = 固定窗口最新一条被接受的消息所带的路由信息：文字回 sessionWebhook，
+ * 媒体经服务端 API 发到 conversationId（群）/ userId（单聊）。send 开始时整体快照一次。
+ */
 interface Target {
+  readonly conversationId: string
   readonly webhook: string
   readonly expiresAt: number | null
+  readonly robotCode: string | null
+  readonly group: boolean
+  readonly userId: string | null
 }
 
-/** 固定窗口（输出点）：聊天身份 + 回复目标。 */
-interface Pin {
-  readonly conversationId: string
-  target: Target
-}
+/** 出站的 image / file 部件（只有 path 变体）。 */
+type MediaPart = Extract<BubblePart, { path: string }>
+
+/** 一次媒体发送的三种结局：发出；失败改发占位；stop / 截止放弃（整体 false，不发占位）。 */
+type MediaOutcome = 'sent' | 'placeholder' | 'gave-up'
 
 /**
  * 创建 runtime。不做任何网络操作；调用 start() 后才开始连接。
  * @param params.config - 已解析的 backend 配置。
  * @param params.logger - 核心注入的 logger。
  * @param params.input - 核心注入的入站回调。
+ * @param params.stage - 核心注入的入站媒体暂存（合同 §16）。
  * @param params.sdk - 已加载的 SDK 模块（或测试替身）。
- * @param params.fetchImpl - 用来向 sessionWebhook 发请求的 fetch（测试替身可注入）。
+ * @param params.fetchImpl - sessionWebhook、服务端 API 与下载共用的 fetch（测试替身可注入）。
+ * @param params.apiTimeoutMs / downloadTimeoutMs / mediaBudgetMs - 测试缝；缺省为 outbound.ts 的常量，不进配置。
  */
 export function createRuntime(params: {
   config: BackendConfig
   logger: Logger
   input: Input
+  stage: StageFn
   sdk: StreamSdk
   fetchImpl?: typeof fetch
+  apiTimeoutMs?: number
+  downloadTimeoutMs?: number
+  mediaBudgetMs?: number
 }): Runtime {
-  const { config, logger, input, sdk } = params
+  const { config, logger, input, stage, sdk } = params
   const fetchImpl = params.fetchImpl ?? globalThis.fetch
-  // logger 与 input 的校验只在 index.ts 的 imi_backend_start 里做一次（合同 §1）。
+  const downloadTimeoutMs = params.downloadTimeoutMs ?? DOWNLOAD_TIMEOUT_MS
+  const mediaBudgetMs = params.mediaBudgetMs ?? MEDIA_BUDGET_MS
+  // logger / input / stage 的校验只在 index.ts 的 imi_backend_start 里做一次（合同 §1）。
   if (!isRecord(sdk)) throw new TypeError(`${ERROR_PREFIX}createRuntime: sdk is required`)
   if (typeof fetchImpl !== 'function') throw new TypeError(`${ERROR_PREFIX}createRuntime: fetch is required`)
 
@@ -120,12 +157,21 @@ export function createRuntime(params: {
   let stopped = false
   /** 当前尝试的 client；被放弃的 client 的回调靠它识别。 */
   let current: StreamClient | null = null
-  /** 固定窗口：只有自动固定与 /set-window-here 写入。 */
-  let pin: Pin | null = null
+  /** 固定窗口（输出点）：只有自动固定与 /set-window-here 写入；每条被接受的消息刷新。 */
+  let pin: Target | null = null
   const seen = new Set<string>()
-  // stop() 时中止所有在途等待与请求。
+  /** 被接受的消息一条处理完（含下载、stage、input）才处理下一条；永不 reject。 */
+  let inboundTail: Promise<void> = Promise.resolve()
+  // stop() 时中止所有在途等待、请求、下载与上传。
   const stopController = new AbortController()
   const stopSignal = stopController.signal
+  const api: DingtalkApi = createApi({
+    clientId: config.clientId,
+    clientSecret: config.clientSecret,
+    fetchImpl,
+    stopSignal,
+    apiTimeoutMs: params.apiTimeoutMs ?? API_TIMEOUT_MS,
+  })
 
   // ---- 等待 primitives ----
 
@@ -231,7 +277,7 @@ export function createRuntime(params: {
     }
   }
 
-  // ---- 入站（设计 §4.1～§4.5）----
+  // ---- 入站：回调与过滤（设计 §4.1～§4.5）----
 
   function rememberSeen(msgId: string): boolean {
     if (seen.has(msgId)) return false
@@ -243,9 +289,9 @@ export function createRuntime(params: {
     return true
   }
 
-  function callCore(text: string): void {
+  function callCore(bubble: Bubble, quote?: Bubble): void {
     try {
-      const result = input(text)
+      const result = input(bubble, quote)
       if (result instanceof Promise) void result.catch((error: unknown) => log('warn', `核心 input 失败：${reasonOf(error)}`))
     } catch (error) {
       log('warn', `核心 input 抛出异常：${reasonOf(error)}`)
@@ -265,9 +311,9 @@ export function createRuntime(params: {
     }
   }
 
- /**
-   * SDK 事件监听器：同步执行，先 ACK 再处理，整段不向外抛出。
-   * 从收到回调到调用 input 没有 await，所以 input 的调用顺序就是消息到达顺序。
+  /**
+   * SDK 事件监听器：同步执行，先 ACK 再处理，整段不向外抛出。过滤、窗口固定、命令截获都在这个同步段里
+   * 完成；被接受的消息（需要下载的）排进到达序链，所以 input 的调用顺序仍是消息到达顺序。
    */
   function onCallback(client: StreamClient, message: unknown): void {
     try {
@@ -315,23 +361,98 @@ export function createRuntime(params: {
 
   function dispatch(inbound: Inbound, webhook: string): void {
     if (stopped) return
-    const target: Target = { webhook, expiresAt: inbound.expiresAt }
+    const target: Target = {
+      conversationId: inbound.conversationId,
+      webhook,
+      expiresAt: inbound.expiresAt,
+      robotCode: inbound.robotCode,
+      group: inbound.group,
+      userId: inbound.userId,
+    }
 
-    // backend 自有的唯一命令：在白名单过滤之后、引用拼装之前识别（正文已剔除群聊里的 @名字），不调用 input。
+    // backend 自有的唯一命令：在白名单过滤之后、引用拼装之前识别（正文已剔除群聊里的 @名字），不调用 input，媒体不下载。
     if (inbound.body === SET_WINDOW_HERE) {
-      pin = { conversationId: inbound.conversationId, target }
+      pin = target
       log('info', '窗口已由 /set-window-here 固定')
       sendReceipt(target)
       return
     }
 
-    if (pin !== null && pin.conversationId !== inbound.conversationId) return // 其它聊天：静默忽略
-    if (pin === null) pin = { conversationId: inbound.conversationId, target } // 首条有效输入自动固定，不发回执
-    pin.target = target // 每条被接受的消息都刷新回复目标
-    callCore(`${inbound.quote}${inbound.body}`)
+    if (pin !== null && pin.conversationId !== target.conversationId) return // 其它聊天：静默忽略
+    if (pin === null) log('info', '窗口已由首条有效消息固定') // 首条有效输入自动固定，不发回执
+    pin = target // 每条被接受的消息都刷新回复目标
+
+    // 全部过滤已通过，这里才开始下载（合同 §16）；链保证按到达序逐条处理。
+    inboundTail = inboundTail
+      .then(() => processInput(inbound))
+      .catch((error: unknown) => log('warn', `处理入站消息失败：${reasonOf(error)}`))
   }
 
-  // ---- 出站（设计 §5.1～§5.5）----
+  // ---- 入站：到达序链上的下载与暂存（设计 §13.4、§13.5）----
+
+  /** 被接受的一条消息：引用媒体 → 正文媒体 → 一次 input。 */
+  async function processInput(inbound: Inbound): Promise<void> {
+    const quote = inbound.quote === null ? undefined : await bubbleOf(inbound.quote.text, inbound.quote.media, inbound.robotCode)
+    const bubble = await bubbleOf(inbound.body, inbound.media, inbound.robotCode)
+    if (stopped || bubble.length === 0) return // stop 之后不再 input；占位保证非空
+    callCore(bubble, quote === undefined || quote.length === 0 ? undefined : quote)
+  }
+
+  /** 文字（非空时）在前、媒体按序在后；任一媒体失败只让它变成一行占位文字，与前面的文字合并。 */
+  async function bubbleOf(text: string, refs: readonly MediaRef[], robotCode: string | null): Promise<Bubble> {
+    const parts: BubblePart[] = text === '' ? [] : [{ type: 'text', text }]
+    for (const ref of refs) {
+      if (stopped) break
+      try {
+        parts.push(await download(ref, robotCode))
+      } catch (error) {
+        if (stopped) break // stop 打断的下载不记 warn
+        log('warn', `下载入站${ref.kind === 'image' ? '图片' : '文件'}失败：${reasonOf(error)}`)
+        pushText(parts, downloadPlaceholder(ref))
+      }
+    }
+    return parts
+  }
+
+  /** 不出现连续 text（合同 §16）：占位与前面的文字合并。 */
+  function pushText(parts: BubblePart[], text: string): void {
+    const last = parts.at(-1)
+    if (last?.type === 'text') parts[parts.length - 1] = { type: 'text', text: `${last.text}\n${text}` }
+    else parts.push({ type: 'text', text })
+  }
+
+  function downloadPlaceholder(ref: MediaRef): string {
+    return ref.kind === 'image' ? '[图片: 平台不支持下载]' : `[文件 ${ref.name ?? 'file'}: 平台不支持下载]`
+  }
+
+  /**
+   * 一个媒体：token → POST 换下载地址 → GET。robotCode 用本条消息回调的（引用媒体的下载码属于同一个机器人）。
+   * 图片整读成字节（media.md §4.1，核心按魔数嗅探）；文件把下载流原样交给核心的 stage。
+   * 超时（每个媒体各自计时，覆盖整个正文）、stop、平台拒绝都抛出，由 bubbleOf 变成占位。
+   */
+  async function download(ref: MediaRef, robotCode: string | null): Promise<BubblePart> {
+    if (ref.downloadCode === null) throw new Error(`回调没有带 ${ref.kind} 的 downloadCode`)
+    if (robotCode === null) throw new Error('回调没有带 robotCode') // 不猜它等于 clientId（研究 §9.3）
+    const token = await api.accessToken()
+    const url = await api.fileDownloadUrl(token, ref.downloadCode, robotCode)
+    const timed = timedSignal(downloadTimeoutMs, [stopSignal])
+    try {
+      const response = await api.openDownload(url, timed.signal)
+      if (ref.kind === 'image') return { type: 'image', data: new Uint8Array(await response.arrayBuffer()) }
+      const name = ref.name ?? 'file' // 官方：下载下来的名字是 *.file，名字要用回调里的 fileName
+      const body = response.body
+      if (body === null) throw new Error('下载没有返回正文') // 类型收窄：openDownload 已保证非空
+      const path = await stage(name, body)
+      return { type: 'file', path, name }
+    } catch (error) {
+      if (!stopped && timed.timedOut()) throw new Error(`下载超过 ${downloadTimeoutMs} 毫秒仍未完成`)
+      throw error
+    } finally {
+      timed.dispose()
+    }
+  }
+
+  // ---- 出站（设计 §5.1～§5.5、§13.6）----
 
   /**
    * 向 sessionWebhook POST 一个物理消息。受 `deadline` 与 stop() 约束，永不 reject。
@@ -377,12 +498,8 @@ export function createRuntime(params: {
     }
   }
 
-  async function send(text: unknown): Promise<boolean> {
-    if (!started || stopped || pin === null || typeof text !== 'string') return false
-    // 输出点只在开始时读取一次：之后重新固定不影响本次发送的目标。
-    const target = pin.target
-    const deadline = Date.now() + config.sendTimeoutMs
-    // 空字符串没有分段：一条都不发，按「全部发出」返回 true。
+  /** 一段文字按序发往 sessionWebhook（分段上限 CHUNK_MAX，上一条成功后才发下一条）；回执也用它。 */
+  async function deliverText(text: string, target: Target, deadline: number): Promise<boolean> {
     for (const chunk of segmentText(text, CHUNK_MAX)) {
       if (stopped) return false
       if (target.expiresAt !== null && target.expiresAt <= Date.now()) {
@@ -396,6 +513,73 @@ export function createRuntime(params: {
       }
     }
     return true
+  }
+
+  async function send(bubble: unknown): Promise<boolean> {
+    if (!started || stopped || pin === null || !Array.isArray(bubble)) return false
+    // 输出点只在开始时读取一次：之后重新固定不影响本次发送的目标。
+    const target = pin
+    // 空气泡一条都不发，按「全部发出」返回 true。
+    if (bubble.length === 0) return true
+    // 每个媒体部件给本次 send 追加一段预算：stat + token + 上传 + 接口方式发送。
+    const mediaCount = bubble.filter((part) => part.type !== 'text').length
+    const deadline = Date.now() + config.sendTimeoutMs + mediaBudgetMs * mediaCount
+    for (const part of bubble) {
+      if (stopped) return false
+      if (part.type === 'text') {
+        if (!(await deliverText(part.text, target, deadline))) return false
+        continue
+      }
+      const media = part as MediaPart
+      const outcome = await sendMedia(media, target, deadline)
+      if (outcome === 'gave-up') return false
+      // 媒体失败原位换成占位文字继续；占位自身发不出去才算整体失败。
+      if (outcome === 'placeholder' && !(await deliverText(mediaPlaceholder(media), target, deadline))) return false
+    }
+    return true
+  }
+
+  /** stat 预检（读不到 / 0 字节 / 超平台上限 → 抛 → 占位，不发请求）→ 流式上传 → 接口方式发送。 */
+  async function sendMedia(part: MediaPart, target: Target, deadline: number): Promise<MediaOutcome> {
+    try {
+      if (stopped || Date.now() >= deadline) return 'gave-up'
+      if (target.robotCode === null) throw new Error('回调没有带 robotCode，无法经服务端 API 发送')
+      if (!target.group && target.userId === null) throw new Error('单聊缺少发送者 userId（senderStaffId）：应用发布后钉钉才会返回它')
+      const file = await uploadFile(part)
+      const timed = timedSignal(deadline - Date.now(), [stopSignal])
+      try {
+        const token = await api.accessToken()
+        const mediaId = await api.uploadMedia(token, part.type, file, timed.signal)
+        if (stopped || Date.now() >= deadline) return 'gave-up'
+        const robot: RobotTarget = target.group
+          ? { robotCode: target.robotCode, group: true, openConversationId: target.conversationId }
+          : { robotCode: target.robotCode, group: false, userId: target.userId ?? undefined }
+        if (part.type === 'image') await api.sendRobotMessage(token, robot, 'sampleImageMsg', { photoURL: mediaId }, timed.signal)
+        else await api.sendRobotMessage(token, robot, 'sampleFile', { mediaId, fileName: file.name, fileType: fileTypeOf(file.name) }, timed.signal)
+        return 'sent'
+      } finally {
+        timed.dispose()
+      }
+    } catch (error) {
+      if (stopped || Date.now() >= deadline) return 'gave-up' // 只有 stop / 截止 → 整体 false
+      log('warn', `发送 ${part.type} ${part.path} 失败：${reasonOf(error)}；改发占位`)
+      return 'placeholder'
+    }
+  }
+
+  /** 出站文件：大小来自 stat（显式 Content-Length），字节在 multipart 首个 pull 时才从磁盘流式读取。 */
+  async function uploadFile(part: MediaPart): Promise<UploadFile> {
+    const { size } = await stat(part.path) // ENOENT 等直接抛
+    if (size === 0) throw new Error('文件是空的')
+    const limit = part.type === 'image' ? IMAGE_MAX_BYTES : FILE_MAX_BYTES
+    if (size > limit) throw new Error(`文件有 ${size} 字节，钉钉最多接受 ${limit} 字节`)
+    const name = part.name ?? basename(part.path)
+    return {
+      name,
+      size,
+      contentType: part.type === 'image' ? imageContentType(name) : 'application/octet-stream',
+      open: () => createReadStream(part.path),
+    }
   }
 
   /** 固定回执：只发一次，不重试；失败或超时只记日志，不回滚固定（设计 §5.5）。 */
@@ -428,6 +612,7 @@ export function createRuntime(params: {
     if (stopped) return
     stopped = true
     started = false
+    // 中止在途的 sessionWebhook 请求、token / 下载地址请求、下载与上传；链上排着的消息由 stopped 守卫跳过。
     stopController.abort()
     const closing = current
     current = null

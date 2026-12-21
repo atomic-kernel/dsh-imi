@@ -4,7 +4,7 @@
 共享的分段模块，以及每个 backend 必须交付的文档与测试。
 
 核心与 backend 之间的交互合同在 [`docs/design/backend-contract.md`](../docs/design/backend-contract.md)
-（三个导出函数、`input` 回调、配置、日志）。本文只写合同之外、纯 backend 侧的事情；
+（三个导出函数、`input` 回调、`stage` 暂存、配置、日志）。本文只写合同之外、纯 backend 侧的事情；
 两者冲突时以合同为准。
 
 ## 1. 定位
@@ -18,9 +18,10 @@
 ```text
 backends/
 ├─ README.md              本文：公共约定
-├─ tsconfig.json          全部 backend 的 TypeScript 配置（就地编译）
-├─ shared/                各 backend 共用的纯函数模块（目前只有分段）
-│  ├─ src/segment.ts
+├─ shared/                各 backend 共用的纯函数模块
+│  ├─ src/segment.ts      按平台上限分段
+│  ├─ src/multipart.ts    手工拼的 multipart/form-data（流式上传）
+│  ├─ src/bubble.ts       Bubble 的最小文本形态
 │  └─ tests/
 └─ <短名>/                一个 backend 一个目录，短名即配置里的 backend 值
    ├─ README.md           给用户看：入门、注册与登录、配置、回复预算、Markdown 支持、限制
@@ -35,22 +36,35 @@ backends/
 - 源码全部是 TypeScript。`src/index.ts` 导出合同要求的三个函数：
   `imi_backend_start`、`imi_backend_stop`、`imi_backend_send`。
 - 新增 backend：建目录，并在核心的加载表 `src/backends.ts` 里加一行短名。
-- backend 之间不互相 import；可以 import `../shared/src/segment.js`。
-- backend 不 import 核心的运行时模块；只读命令目录按合同 §3 走包的子路径导出。
+- backend 之间不互相 import；可以 import `../shared/src/*.js`（`segment` / `multipart` / `bubble`）。
+- backend 不 import 核心的运行时模块；只读命令目录按合同 §3 走包的子路径导出；合同类型
+  （`Bubble` / `BubblePart`）以 `import type` 从 `../../../src/backends.js` 引用，编译后擦除。
 
 ## 3. 构建与测试
 
 ```sh
-npm run build     # 先编译核心（dist/），再就地编译 backends（*.ts → 同目录 *.js）
-npm test          # 核心单测 + 验收 + backends/*/tests/*.test.js + tools
+npm run build          # 一次 tsc：核心与 backends 的源码按仓库目录镜像编译到 dist/
+npm test               # 构建、测试类型检查、核心单测与验收、backend 测试、tools
+npm run test:backends  # 只跑 backend 的测试
 ```
 
-- `tsc -p backends/tsconfig.json` 把每个 `.ts` 编译成同目录的 `.js`，产物已加入
-  `.gitignore`，不提交；发布时随 `backends/*/src`、`backends/*/login` 一起打包。
-- 核心按 `backends/<短名>/src/index.js` 加载 backend，所以这个文件名不能变。
-- 测试写成 `tests/*.test.ts`，用 `node:test` 与 `node:assert/strict`，编译后由
-  `node --test` 运行。不访问真实平台：平台 SDK / HTTP 通过注入的 fake 替身模拟。
-- 单独跑一个 backend 的测试：`npm run build && node --test backends/<短名>/tests/*.test.js`。
+- backends 与核心共用仓库根的 tsconfig：根 `tsconfig.json` 覆盖全部源码（含测试），只做类型检查，
+  也是编辑器使用的配置；`npm run build` 用继承它的 `tsconfig.build.json`（`rootDir: "."`、`outDir: "dist"`），
+  同一次 `tsc -p tsconfig.build.json` 按仓库目录镜像编译：`backends/<短名>/src/index.ts` 的产物是
+  `dist/backends/<短名>/src/index.js`。源码目录里不产生 `.js`；`dist/` 已加入 `.gitignore`，不提交。
+- 核心按 `dist/backends/<短名>/src/index.js` 加载 backend，所以源码入口 `src/index.ts` 的文件名不能变。
+- 发布包只带 backend 的 `src/` 与 `login/` 的编译产物；fake-tui 的 `app/` 的产物和 backend 的
+  `.d.ts` 由 `package.json` 的 `files` 排除规则挡在包外。
+- 源码里的相对 import 一律写 `.js` 后缀（NodeNext 约定），不写 `.ts`。
+- 测试不编译，直接运行源码：`tests/*.test.ts` 用 `node:test` 与 `node:assert/strict`，由
+  `npm run test:backends`（`node --import tsx/esm --test backends/*/tests/*.test.ts`）运行；
+  类型检查由根 `tsconfig.json` 负责（`npm run typecheck:test`）。不访问真实平台：平台 SDK / HTTP
+  通过注入的 fake 替身模拟。
+- 测试用 `process.execPath` 启动子进程运行 `.ts` 源码时，要给子进程带上 tsx 加载器。裸说明符
+  `tsx/esm` 相对子进程的工作目录解析，而子进程可能运行在临时目录里，所以要用解析后的绝对路径。
+- 单独跑一个 backend 的测试：`node --import tsx/esm --test backends/<短名>/tests/*.test.ts`。
+- 核心 / 验收 / L4 / tools 的测试同样是 `.ts`，由 tsx 直接运行（`npm run test:core`、
+  `npm run test:l4`）；它们的运行时值仍取自 `dist/`，所以要先 `npm run build`。
 
 ## 4. `/set-window-here`（唯一的 backend 命令）
 
@@ -110,31 +124,50 @@ segmentText(text, maxBytes, utf8ByteLength)  // 平台按 UTF-8 字节限制时
 - 计量函数必须可加：`measure(a + b)` 等于 `measure(a) + measure(b)`。
 - 不拆开代理对（emoji 等）和 CRLF 换行。
 - 需要切分时，如果预算的后半段里有换行，就在最后一个换行之后切分；否则在预算用尽的位置切分。
-- 最后一行（footer）能放进一段时不会被拆开，整体落在最后一段。
+- 最后一行能放进一段时不会被拆开，整体落在最后一段。
+- 带媒体的气泡：分段只作用于 text 部件；图片 / 文件部件不可拆，各成一条消息（平台允许时
+  可作**紧随其后**的文本的 caption；媒体之前的文字不能当 caption，会把顺序颠倒）。多数平台
+  不支持交错，拆成多条按原顺序发。拆分方式是 backend 自己的事，核心只保证给出的部件顺序
+  （见 [backend 合同 §16](../docs/design/backend-contract.md)）。
 - 单行超长时退化为硬切，但保证每次都有进展。
+
+`backends/shared/src/bubble.ts` 是气泡（Bubble）的最小文本形态，供尚未实现媒体上传的 backend 过渡：
+`textBubble(text)` 把一段文字包成气泡（入站只发文字时用）；`bubbleToText(bubble)` 把核心给的逻辑气泡
+降级成一条文本——text 部件原样，图片 / 文件部件换成合同 §1 的占位文本（`[图片 未发送]` /
+`[文件 <name> 未发送]`），按 `\n` 连接。`imi_backend_send(bubble)` 直接 `runtime.send(bubbleToText(bubble))`
+即可；这个降级不记日志。实现媒体上传后各 backend 改为逐部件发送，不再经过它。
 
 参数约束：`max` 必须是正整数，否则抛 `TypeError`；它还必须能容纳单个字符或一个 CRLF，
 否则抛 `RangeError`。各 backend 的上限都远大于这个下限，正常使用不会遇到。
 
-只要 footer 本身的长度不超过上限，它就只出现在最后一条物理消息上。这条规则由分段保证，
-backend 不需要再处理。
+只要最后一行本身不超过上限，它就只出现在最后一段。
+
+`backends/shared/src/multipart.ts` 是手工拼的 `multipart/form-data` 请求体（`multipartBody(fields, file)`，
+文件部分由 `UploadFile` 描述），供需要流式上传的平台使用：字节来自 `file.open()`，首个 `pull` 才打开文件；
+`length` 给出请求体的精确字节数，用来发送显式 `Content-Length` 而不是 chunked。telegram 的 Bot API 上传与
+dingtalk 的 `/media/upload` 共用它，不各自复制。
 
 ## 6. 每个 backend 的测试
 
 至少覆盖：
 
-- 入站过滤：私聊、群里真正 `@bot`、bot 自己的消息、非白名单用户、没有正文的消息；
-  剔除 `@bot` 后正文为空时不调用 `input`。
-- 引用拼装：引用块以 `> ` 开头，正文在前剔除 `@bot`、再拼引用。
+- 入站过滤：私聊、群里真正 `@bot`、bot 自己的消息、非白名单用户、既没有正文也没有媒体的消息；
+  剔除 `@bot` 后正文为空且没有媒体时不调用 `input`；纯图片 / 纯文件照常调用。
+- 引用：被引用消息的内容作为一个 Bubble 作为 `input` 第二个参数交给核心，不加 `> `；正文在前剔除 `@bot`。
+- 入站媒体：`input` 收到的 Bubble 形状（文字与媒体顺序；图片 `data`、文件 `path`）；媒体下载是异步的，仍按到达序调用。
+- **签名断言**：`input` 收到的必须是数组（Bubble）——string 入参会被核心 warn + 忽略，签名变更漏改会让该 backend 的所有输入静默失效。
 - 窗口固定：首条有效消息自动固定；固定后其它聊天的消息不调用 `input`；
   `/set-window-here` 在任何聊天都能重新固定并发回执；带参数时不是命令，按普通输入处理。
 - 回执：文本与目标正确；发送失败只记日志，不影响固定结果。
 - 发送：按调用顺序逐条发送；超长消息分段后顺序不变、拼接无损；没有输出点、
   未 start、已 stop 时返回 `false`；平台发送失败或超时返回 `false` 且不抛异常。
+- 发送媒体：部件顺序不变、媒体各成一条或作 caption；
+  媒体读不到 / 超平台上限时降级为文本占位且返回 `true`；大文件用流式上传（不断言整读）。
 - `stop` 之后不再调用 `input`；在途的 `send` 在有限时间内以 `false` 结束。
 - `send` 的调用栈内不调用 `input`。
 - 凭据只从环境变量读取：环境变量缺失或内容无效时，`start` 以带变量名的错误让插件加载失败。
-- 登录脚本运行后磁盘上没有新增文件；运行时的收发路径不向磁盘写入任何数据。
+- 登录脚本运行后磁盘上没有新增文件；运行时的收发路径不向磁盘写入任何数据（入站媒体经注入的
+  `stage` 由核心落盘，测试用 fake `stage`）。
 
 ## 7. 每个 backend 的文档
 
@@ -166,7 +199,10 @@ backend 不需要再处理。
   协议代码。运行时只依赖环境变量，不依赖登录产生的任何文件。
 - **backend 自身在运行时不向磁盘写入任何数据。** 包括 `~/.dsh-imi` 和其它任何位置。
   第三方库内部的行为不在此列，但 backend 不得调用会写磁盘的第三方接口。`~/.dsh-imi`
-  下的偏好文件由核心维护，与 backend 无关。
+  下的偏好文件由核心维护，与 backend 无关。入站媒体经 `start` context 注入的 `stage()`
+  由核心暂存到 `~/.dsh-imi/inbound/`，backend 不写、不删。backend 为出站上传**读取**核心
+  给出的路径不受上条限制，但应流式读取（`createReadStream` → multipart），不得把整个
+  文件读入内存。
 - **一个凭据对应一个账号对应一个窗口。** 同一个 backend 需要多个账号时，用不同的
   环境变量值启动多个 dsh 进程，这些进程可以共用同一个 profile。一份凭据同一时间只能
   给一个进程使用。

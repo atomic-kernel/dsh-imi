@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // fake chat server command line:
-//   node backends/fake-tui/app/chat-server/src/main.js [--host 127.0.0.1] [--port 7474] [--data ./data] [--seed]
+//   node dist/backends/fake-tui/app/chat-server/src/main.js [--host 127.0.0.1] [--port 7474] [--data ./data] [--seed]
 //
 // `--seed` fills an empty data directory with demo accounts and a group so
 // that a user can start chatting with the bot right away.
@@ -13,10 +13,10 @@ import type { ChatStore } from './store.js'
 
 const USAGE = `fake-tui chat server
 
-Usage: node backends/fake-tui/app/chat-server/src/main.js [--host 127.0.0.1] [--port 7474] [--data ./data] [--seed]
+Usage: node dist/backends/fake-tui/app/chat-server/src/main.js [--host 127.0.0.1] [--port 7474] [--data ./data] [--seed]
 
 Speaks newline-delimited JSON over TCP. Start it, then run the chat client:
-  node backends/fake-tui/app/chat-tui/src/main.js --server 127.0.0.1:7474 --user alice --pass pass1234`
+  node dist/backends/fake-tui/app/chat-tui/src/main.js --server 127.0.0.1:7474 --user alice --pass pass1234`
 
 export const SEED_ACCOUNTS = [
   { username: 'alice', displayName: '爱丽丝', password: 'pass1234' },
@@ -96,7 +96,7 @@ async function main(): Promise<void> {
       console.log('[chat-server] 数据目录里已经有账号，跳过 --seed；要使用演示账号，请换一个空的数据目录')
     }
   }
-  console.log(`[chat-server] 客户端：node backends/fake-tui/app/chat-tui/src/main.js --server ${server.host}:${server.port} --user <用户名> --pass <密码>`)
+  console.log(`[chat-server] 客户端：node dist/backends/fake-tui/app/chat-tui/src/main.js --server ${server.host}:${server.port} --user <用户名> --pass <密码>`)
 }
 
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -1,5 +1,7 @@
 # Telegram backend 设计（`telegram`）
 
+> **媒体切换（2026-12）**：本 backend 已按 [backend 合同 §16](../../../../docs/design/backend-contract.md) 切为 Bubble——`input(bubble, quote?)`，入站引用作为独立 quote 气泡交给核心（不加 `> `）；`imi_backend_send(bubble)` 经 `backends/shared/src/bubble.ts` 的 `bubbleToText` 降级发送（媒体暂以占位文本代替，不记日志）。文中 `quoteBlock` / `buildQuote` / `input(quote + body)` / `send(text)` / “非字符串入参”的描述为切换前写法。**真实媒体收发的设计在 [§11](#11-媒体与引用设计2026-12-20-追加)（2026-12-20 追加）**；§11 落地后，§1 / §3 / §4 / §8 / §9 中与媒体相关的描述以 §11 为准。
+
 > 状态：已定稿并按本文件实现（`src/*.ts`、`tests/*.test.ts`、`README.md`）。
 > 依据：合同 `docs/design/backend-contract.md`、公共约定 `backends/README.md`、平台事实
 > `docs/research/telegram.md`（下文用 [S*n*] 指它的出处编号）、共享分段
@@ -595,3 +597,472 @@ README 会明确写：本 backend 不渲染 Markdown，请保持 `markdown: fals
 
 除以上三处外，其余都与 README 和合同一致；与旧实现相比去掉了游标持久化与去重（§3.1）、去掉了五个配置键
 （§5.3）、不再提供 `login/` 脚本（§2），理由都在对应小节。
+
+## 11. 媒体与引用设计（2026-12-20 追加）
+
+> 状态：已定稿并按本节实现（`src/*.ts`、`tests/*.test.ts`，2026-12-20）。lead 已拍板的 7 条列在 §11.1，不再讨论；
+> 实现与下文伪码的偏离记在 [§11.11](#11111-实现偏离)。事实依据是
+> [研究 §9](../research/telegram.md#9-媒体与引用bot-api-事实与参考2026-12-20-补查)（下文沿用 `[S*n*]` 编号）。
+> 合同条款：[backend 合同 §1 / §2 / §5 / §6 / §16](../../../../docs/design/backend-contract.md)；总设计
+> [media.md §4.1 / §5.4 / §6](../../../../docs/design/media.md)。本节只写 telegram 特有的部分。
+
+### 11.1 已定（lead 拍板）
+
+1. **相册不合并**：media group 的每条消息各是一次 `input`。
+2. **入站**：`photo` → 按 `file_size ?? width×height` 取最大尺寸的 `file_id`（官方未承诺数组顺序）→ `getFile` → 字节 → `{ type:'image', data, mediaType:'image/jpeg' }`；
+   `document.mime_type` 以 `image/` 开头 → 同样作 image（PNG / JPEG / WEBP / GIF 之外由核心拒）；其它 `document` → `getFile` → 流式下载
+   → `context.stage(name, stream)` → `{ type:'file', path, name }`。voice / video / video_note / animation / audio / sticker / 位置 / 联系人
+   不进输入：无 caption 整条忽略，有 caption 只用 caption。
+3. `caption` 就是正文；群里的 mention 剔除照现有规则（`caption_entities`）。
+4. **引用**：被引用消息的 `text` / `caption` 作 quote 的 text；`photo` / `document` 同样下载进 quote 气泡（图片 `data`、文件 `stage`）；
+   只展开直接被引用的一条。
+5. **出站**：image → `sendPhoto`，file → `sendDocument`；caption 只能取媒体**之后紧邻**的 text 部件且 ≤ 1024 字符，否则媒体单独发、
+   文字单独发；文字仍走现有分段与限速；媒体失败原位占位 `[图片 未发送]` / `[文件 <name> 未发送]` 继续、返回 `true`；
+   `outboundQuote` 的 `reply_parameters` 只挂第一条真实消息。
+6. 全部过滤（`allowedUsers`、窗口、mention）通过后再 `getFile`（合同 §16）。
+7. **不做**：相册合并、重试、断点续传、进度、缩略图、文件名去重。
+
+### 11.2 模块与类型
+
+| 文件 | 改动 |
+|---|---|
+| `src/api.ts` | 线上类型补 `photo` / `document` / `animation` / `media_group_id` 等字段，新增 `TelegramPhotoSize`、`TelegramDocument`、`TelegramFile`、`UploadFile`；`BotApi` 新增 `getFile`、`downloadFile`、`sendPhoto`、`sendDocument`；现有 `call`（`api.ts:118-157`）拆成“发请求”与“读结果”两步，JSON 与 multipart 共用后半 |
+| `src/multipart.ts`（新；实现后已上提至 `backends/shared/src/multipart.ts`，与 dingtalk 共用） | `multipartBody(fields, file)`：手工拼 `multipart/form-data`，字节来自 `file.open()`，不碰文件系统（约 40 行，§11.6） |
+| `src/inbound.ts` | `Inbound` 新增 `media` / `quoteMedia`（`MediaRef[]`）；新增纯函数 `mediaOf(message)`；丢弃条件从 `body === ''` 改为 `body === '' && media.length === 0`（`inbound.ts:163`） |
+| `src/runtime.ts` | `RuntimeDeps` 新增 `stage`；`handleUpdate` 改为 async 并由到达序 Promise 链驱动（§11.4）；`send(text)` 改为 `send(bubble)`；`deliver` 泛化为逐部件（§11.5）；新增常量（§11.2 末表） |
+| `src/index.ts` | `createRuntime({ …, stage })`；`imi_backend_send(bubble)` 直接 `runtime.send(bubble)`（`index.ts:45-48`），去掉 `bubbleToText` |
+| `backends/shared/src/bubble.ts` | 把私有的 `placeholder(part)`（`bubble.ts:15-17`）导出为 `mediaPlaceholder(part)` 供本 backend 复用（§11.9 拍板点 4） |
+| `src/config.ts` | 不变 |
+
+类型（`api.ts`）：
+
+```ts
+export interface TelegramPhotoSize { file_id: string; file_unique_id?: string; width?: number; height?: number; file_size?: number }
+export interface TelegramDocument { file_id: string; file_unique_id?: string; file_name?: string; mime_type?: string; file_size?: number }
+export interface TelegramFile { file_id: string; file_size?: number; file_path?: string }
+/** TelegramMessage 新增：photo?: TelegramPhotoSize[]; document?: TelegramDocument; animation?: unknown; media_group_id?: string */
+
+/** 出站上传的文件：size 来自 stat，open() 每次重试重新打开（multipart body 只能消费一次）。 */
+export interface UploadFile { name: string; contentType: string; size: number; open(): AsyncIterable<Uint8Array> }
+export interface MediaRequest {
+  chatId: number; file: UploadFile; caption?: string
+  messageThreadId?: number | null; replyToMessageId?: number | null; signal?: AbortSignal; timeoutMs?: number
+}
+// BotApi 新增
+getFile(options: { fileId: string; signal?: AbortSignal }): Promise<TelegramFile>
+downloadFile(options: { filePath: string; signal?: AbortSignal; timeoutMs?: number }): Promise<AsyncIterable<Uint8Array>>
+sendPhoto(options: MediaRequest): Promise<TelegramMessage>
+sendDocument(options: MediaRequest): Promise<TelegramMessage>
+```
+
+类型（`inbound.ts`）：
+
+```ts
+/** 一条 Telegram 消息里需要下载的媒体：photo 一项，或 document 一项。 */
+export interface MediaRef { kind: 'image' | 'file'; fileId: string; name?: string; mediaType?: string }
+export interface Inbound {
+  body: string            // 不变
+  quote: string           // 不变：被引用消息的文字（text ?? caption），没有则 ''
+  quoteMedia: MediaRef[]  // 新增：被引用消息里要下载的媒体
+  media: MediaRef[]       // 新增：本条消息里要下载的媒体
+  // target / senderId / senderIsChat / messageId 不变
+}
+```
+
+新增常量（`runtime.ts` / `api.ts`，与 §5.3 同样不做成配置）：
+
+| 常量 | 值 | 说明 |
+|---|---|---|
+| `DOWNLOAD_MAX_BYTES` | 20 MiB | `getFile` 的平台上限 [S60]；`file_size` 已知且超限时直接占位，省一次请求 |
+| `DOWNLOAD_TIMEOUT_MS` | 60 000 | `getFile` 之后的整个下载（响应头 + 正文流）的上界 [S69 的 dsh-im 取 15 s，这里文件可到 20 MB] |
+| `CAPTION_MAX` | 1024 | 媒体 caption 上限 [S42]；按 UTF-16 code unit 计，两种计数解释下都不超（§7.1 同理） |
+| `PHOTO_MAX_BYTES` / `DOCUMENT_MAX_BYTES` | 10 MiB / 50 MiB | multipart 上传上限 [S59]；超限直接占位，不发请求 |
+| `MEDIA_TIMEOUT_MS` | 60 000 | 单个 `sendPhoto` / `sendDocument` 请求的超时上界（现有 `SEND_TIMEOUT_MS = 15 s` 对 50 MB 太短） |
+| `MEDIA_BUDGET_MS` | 60 000 | 每个媒体部件给本次 `send` 追加的截止时间（§11.5，拍板点 2） |
+
+### 11.3 入站：消息形状 → 气泡
+
+`normalizeInbound` 的前 3 步（`inbound.ts:148-157`：消息存在、聊天类型、发送者、群里点到 bot）不变；第 4 步改为：
+
+```ts
+const media = mediaOf(message)                 // 纯函数，只看字段形状；入参可为 undefined → []
+const body = …现有剔除 @bot + trim…
+if (body === '' && media.length === 0) return null
+const quoted = message.reply_to_message ?? message.external_reply   // 只展开直接被引用的一条
+return { body, quote: quotedText(message), quoteMedia: mediaOf(quoted), media, … }
+```
+
+`mediaOf(message)` 的规则（顺序即优先级）：
+
+1. `message.animation` 存在 → `[]`（此时 `document` 也会被设置 [S29]，必须先查 animation 才不会把动图当文件）。
+2. `photo` 是非空数组 → `[{ kind:'image', fileId: 最大尺寸(file_size ?? width×height).file_id, mediaType:'image/jpeg' }]`；`file_id` 不是字符串则 `[]`。
+   不带 `name`（照片没有有意义的文件名；核心的 `saveImage` 允许省略）。
+3. `document.file_id` 是字符串：`mime_type.toLowerCase().startsWith('image/')` →
+   `[{ kind:'image', fileId, name: file_name, mediaType }]`；否则 `[{ kind:'file', fileId, name: file_name ?? file_unique_id }]`
+   （`name` / `mime_type` 缺省时省略字段）。
+4. 其它（`voice` / `video` / `video_note` / `audio` / `sticker` / 位置 / 联系人 / 服务消息…）→ `[]`。
+
+| `message` 形状 | `body` | `media` | `input` 的气泡 | 备注 |
+|---|---|---|---|---|
+| 纯文本 | `text` 剔 `@bot` | `[]` | `[text]` | 与今天相同 |
+| 照片，无 caption | `''` | `[image]` | `[image]` | 纯图片是有效输入（合同 §5） |
+| 照片 + caption | caption 剔 `@bot` | `[image]` | `[text, image]` | 文字在前，理由见下 |
+| 文件（非 `image/*`）+ caption | caption | `[file]` | `[text, file]` | 文件经 `stage` 得 `path` |
+| `document` 的 `mime_type` 为 `image/png` 等 | caption | `[image]` | `[text, image]` | 由核心嗅探魔数；`image/svg+xml` 之类核心会拒 → 核心占位 `[图片 #k: 未入库]` |
+| 动图（`animation` + `document`），无 caption | `''` | `[]` | 忽略（`null`） | |
+| 语音 / 视频 / 视频消息 / 音频 / 贴纸，无 caption | `''` | `[]` | 忽略 | |
+| 以上任一 + caption | caption | `[]` | `[text]` | 只用 caption |
+| 相册（`media_group_id` 相同的 N 条） | 每条各自的 caption（通常只有一条有） | 每条各自 | N 次 `input`，按 update 顺序 | 不合并 |
+| caption 恰为 `/set-window-here`（可带图） | `/set-window-here` | — | 不调 `input` | 在 `handleUpdate` 第 2 步被截获（§3.7），媒体不下载 |
+| 回复一张无 caption 的照片 | `text` | `[image]` | `input([text], [image])` | quote = `[image]`，没有 text 部件 |
+| 回复带 caption 的照片 | `text` | `[image]` | `input([text], [text(caption), image])` | `quotedText` 已取 `reply_to_message.caption` |
+| 回复另一聊天 / 话题的消息（只有 `external_reply`） | `text` | 本条的媒体 | `input(…, [text?, …quoteMedia])` | `external_reply.photo` / `document` 同样下载；能否下载官方未写（研究 §9.2），失败则占位 |
+
+**文字在前、媒体在后**（`[text(caption), image]`）：Telegram 界面把 caption 画在图片下方，但气泡按文字在前组装——
+`bubble[0]` 是 text 才能让 `/pending add 看看这个` + 图片走 `/pending` 的投递路径（media.md §4.5），也让 `/status` + 图片得到明确的
+`[错误] 命令不接受附件。`，而不是把 `/status` 当普通文字送给模型。一次 Telegram 消息最多一个媒体部件，所以不变量
+“不出现连续 text”只在媒体下载失败变成占位文字时需要处理（§11.4 的 `toBubble` 负责合并）。
+
+群里点到 bot 的判定（§3.3）本来就同时查 `caption_entities`，带 caption 的照片 `@bot` 即可触发；caption 里的 `@bot` 照 §3.4 剔除。
+
+### 11.4 入站：runtime 的串行链与下载流程
+
+**到达序 Promise 链。** 现在 `runLoop` 用同步 `for` 逐条调 `handleUpdate`（`runtime.ts:178-185`）。下载是异步的，合同 §2 要求
+“异步处理仍按到达序调用 `input`”，所以改为：
+
+```ts
+let inboundTail: Promise<void> = Promise.resolve()       // runtime 内；start 时重建
+let inboundAbort: AbortController                        // start 时新建；stop() 时 abort
+…
+for (const update of updates) {
+  if (stopped) return
+  inboundTail = inboundTail
+    .then(() => handleUpdate(update, me))
+    .catch((error) => warn(`inbound update failed (${reasonOf(error)})`))
+}
+```
+
+轮询循环本身不等链（继续 `getUpdates`）；链保证一条处理完（含下载、`stage`、`input`）才处理下一条。代价是 media.md §2.1
+已接受的：一个大文件的下载会推迟同一 backend 之后的输入（含 `/set-window-here` 与它的回执）。
+
+**`handleUpdate`（async）**，前三步与 §3.7 完全相同且保持同步（在第一个 `await` 之前完成，所以窗口固定与过滤顺序不变）：
+
+```ts
+async function handleUpdate(update: TelegramUpdate, me: TelegramUser): Promise<void> {
+  if (stopped) return
+  const inbound = normalizeInbound(update, me)
+  if (inbound === null) return
+  // 1. allowedUsers   2. /set-window-here 截获（媒体不下载）   3. 窗口过滤 / 固定 —— 与 §3.7 相同
+
+  // 4. 全部过滤通过后才下载（合同 §16）
+  const media = await materialize(inbound.media, inboundAbort.signal)
+  const quoteMedia = await materialize(inbound.quoteMedia, inboundAbort.signal)
+  if (stopped) return                                   // stop 之后不再 input（§4.5 的保证改由这里承担）
+  lastInput = { target: inbound.target, messageId: inbound.messageId }
+  info(`accepted ${inbound.target.chatType} message from user ${inbound.senderId}`)
+  const quote = toBubble(inbound.quote, quoteMedia)     // text 在前 + 媒体；相邻 text 合并
+  input(toBubble(inbound.body, media), quote.length === 0 ? undefined : quote)
+}
+```
+
+**下载 → stage → 部件**：
+
+```ts
+/** 逐个下载；任何一个失败只让该部件变成一行占位文字，同消息其它部件与文字照常。 */
+async function materialize(refs: MediaRef[], signal: AbortSignal): Promise<BubblePart[]> {
+  const parts: BubblePart[] = []
+  for (const ref of refs) {
+    if (stopped || signal.aborted) break
+    try { parts.push(await load(ref, signal)) }
+    catch (error) {
+      warn(`inbound ${ref.kind} download failed (${reasonOf(error)})`)      // 原因只进日志
+      parts.push({ type: 'text', text: ref.kind === 'image' ? '[图片: 平台不支持下载]' : `[文件 ${ref.name ?? '未命名'}: 平台不支持下载]` })
+    }
+  }
+  return parts
+}
+
+async function load(ref: MediaRef, signal: AbortSignal): Promise<BubblePart> {
+  const file = await api.getFile({ fileId: ref.fileId, signal })
+  const filePath = file.file_path
+  if (typeof filePath !== 'string' || filePath === '') throw new Error('getFile returned no file_path')
+  const body = await api.downloadFile({ filePath, signal })                 // AsyncIterable<Uint8Array>
+  if (ref.kind === 'image') {
+    // 图片整读：受 getFile 20 MB 上限约束，字节进内存可接受（media.md §4.1）
+    const chunks: Uint8Array[] = []; let size = 0
+    for await (const chunk of body) { chunks.push(chunk); size += chunk.byteLength }
+    const data = new Uint8Array(size); let offset = 0
+    for (const chunk of chunks) { data.set(chunk, offset); offset += chunk.byteLength }
+    return { type: 'image', data, mediaType: ref.mediaType, ...(ref.name === undefined ? {} : { name: ref.name }) }
+  }
+  const path = await stage(ref.name ?? 'file', body)                          // 下载流原样交核心落盘，不聚合
+  return { type: 'file', path, ...(ref.name === undefined ? {} : { name: ref.name }) }
+}
+
+/** 文字（非空时）在前、媒体在后；相邻 text 合并成一个（占位文字紧跟正文时）。 */
+function toBubble(text: string, media: BubblePart[]): Bubble {
+  const parts: BubblePart[] = text === '' ? [] : [{ type: 'text', text }]
+  for (const part of media) {
+    const last = parts.at(-1)
+    if (part.type === 'text' && last?.type === 'text') parts[parts.length - 1] = { type: 'text', text: `${last.text}\n${part.text}` }
+    else parts.push(part)
+  }
+  return parts
+}
+```
+
+- `file_size` 已知且 `> DOWNLOAD_MAX_BYTES`（`PhotoSize.file_size` / `Document.file_size`）时 `load` 直接抛错，不调 `getFile`；
+  `getFile` 返回 400 `file is too big`（服务端文案，研究 §9.2）走同一条占位路径——两种来源一个结果，不区分原因。
+- `stage` reject（磁盘满、核心已关闭）按平台下载失败处理（合同 §16）：`load` 抛 → 占位文字；核心保证不留半写文件。
+- `stop()`：`stopped = true`、`inboundAbort.abort()`，在途 `fetch` 与正文流随即报错；`handleUpdate` 在 `input` 前再查一次 `stopped`。
+  此时已 `stage` 的文件由核心在 shutdown 时随进程目录删除（合同 §16）。
+- `downloadFile` 的 60 s 超时覆盖整个正文流：超时让 `for await` / `stage` 抛错 → 占位，不会永久挂住链。
+
+### 11.5 出站：`send(bubble)`
+
+签名改为 `send(bubble: Bubble): Promise<boolean>`；`sendReceipt` 继续用 `deliver(textBubble(WINDOW_RECEIPT_TEXT), …)`。
+开始时的快照与现状相同（§4.1），多了两件事：
+
+- 形状检查：`!Array.isArray(bubble)` → `false`；`bubble.length === 0` → `true`（对应今天的空字符串）。
+- 截止时间：`deadline = now + SEND_DEADLINE_MS + MEDIA_BUDGET_MS × 媒体部件数`；`giveUp` 计时器与 §4.4 同一机制，只是时长换成新的
+  `deadline - now`（拍板点 2）。
+
+**逐部件发送**（替代 §4.2 的 `deliver(text)`）：
+
+```ts
+type Outcome = 'sent' | 'failed' | 'gave-up'      // attempt 的结果：failed = 平台拒绝 / 网络错误；gave-up = 停止 / 中止 / 截止 / 429 等不到
+
+async function deliver(bubble: Bubble, target: Target, replyToMessageId: number | null, deadline: number, signal: AbortSignal): Promise<boolean> {
+  let quoted = false                                   // reply_parameters 只挂第一条真实消息
+  const takeReply = () => (quoted || replyToMessageId === null ? null : (quoted = true, replyToMessageId))
+  const remaining = () => deadline - clock.now()
+  const slot = () => target.chatType === 'private' ? Promise.resolve(true) : waitForGroupSlot(target.chatId, deadline, signal)
+  const text = async (body: string): Promise<boolean> => {      // 文字：分段 + 群预算 + attempt；任一段非 sent 即整体失败
+    for (const chunk of segmentText(body, TEXT_MAX)) {
+      if (!(await slot())) return false
+      const reply = takeReply()                                              // 在 attempt 之外取：429 重试时仍带同一个 reply_parameters
+      const outcome = await attempt(() => api.sendMessage({ chatId: target.chatId, text: chunk, messageThreadId: target.threadId,
+        replyToMessageId: reply, signal, timeoutMs: remaining() }), deadline, signal)   // api 侧封顶 15 s，与今天相同
+      if (outcome !== 'sent') return false
+    }
+    return true
+  }
+  for (let i = 0; i < bubble.length; i += 1) {
+    if (stopped || signal.aborted) return false
+    const part = bubble[i]!
+    if (part.type === 'text') { if (!(await text(part.text))) return false; continue }
+    const next = bubble[i + 1]
+    const caption = next?.type === 'text' && next.text.length <= CAPTION_MAX ? next.text : undefined   // 只取紧随其后且 ≤ 1024 的文字
+    if (!(await slot())) return false
+    const outcome = await sendMedia(part, caption, target, takeReply(), deadline, signal)
+    if (outcome === 'gave-up') return false
+    if (outcome === 'placeholder') {
+      quoted = false                                   // 占位才是第一条真实消息
+      if (!(await text(mediaPlaceholder(part) + (caption === undefined ? '' : `\n${caption}`)))) return false
+    }
+    if (caption !== undefined) i += 1                  // 文字已作 caption 发出
+  }
+  return true
+}
+```
+
+- **caption 规则**：媒体之后紧邻的 text 部件，且 `length ≤ CAPTION_MAX`；更长或不相邻 → 媒体单独发，文字按 §4.2 分段单独发。
+  核心保证不出现连续 text，所以 `next` 只可能是媒体或结束。`[text, image, text, file, text]` → `sendMessage`、`sendPhoto(caption)`、
+  `sendDocument(caption)`，三条物理消息。气泡以媒体结尾时 footer 会成为它的 caption（media.md §5.3 “footer 自然成为最后一个
+  text 部件”的直接结果，footer 显示在图下），接受。
+- **媒体失败 ≠ 逻辑消息失败**（合同 §1）：`sendMedia` 返回 `'placeholder'` 时，占位文本（加上被吞掉的 caption）走普通文字路径，
+  占位自身发不出去才返回 `false`。`'gave-up'`（停止、截止、429 等不到）直接 `false`，与文字段一致。
+- **`attempt`**：把现有 `sendChunk`（`runtime.ts:231-265`）的循环体抽成 `attempt(request, deadline, signal): Promise<Outcome>`——发前查
+  `stopped` / `aborted` / 剩余时间（→ `'gave-up'`），成功 `recordSent` 后 `'sent'`，只有 `status === 429 && retryAfter` 整数时等待
+  `retry_after + 1 s` 再调一次 `request()`（等待超出截止 → `'gave-up'`），其它错误记 `send failed (…)` → `'failed'`。文字段与媒体共用它；
+  429 重试时媒体通过 `file.open()` 重新打开文件流（body 只能消费一次）。
+- **`sendMedia`**：
+
+```ts
+async function sendMedia(part, caption, target, reply, deadline, signal): Promise<'sent' | 'placeholder' | 'gave-up'> {
+  try {
+    const file = await uploadFile(part)                                   // stat：读不到 / 超平台上限 → 抛 → 占位，不发请求
+    const send = part.type === 'image' ? api.sendPhoto : api.sendDocument
+    const outcome = await attempt(() => send({ chatId: target.chatId, file, caption, messageThreadId: target.threadId,
+      replyToMessageId: reply, signal, timeoutMs: Math.min(remaining(), MEDIA_TIMEOUT_MS) }), deadline, signal)
+    if (outcome !== 'failed') return outcome                              // sent 原样；gave-up 由 deliver 返回 false
+    warn(`send ${part.type} ${part.path} failed; sending a placeholder instead`)   // 原因已由 attempt 记过
+    return 'placeholder'
+  } catch (error) {
+    warn(`send ${part.type} ${part.path} failed (${reasonOf(error)}); sending a placeholder instead`)
+    return 'placeholder'
+  }
+}
+
+const IMAGE_TYPES = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif' }
+async function uploadFile(part: Exclude<BubblePart, { type: 'text' }>): Promise<UploadFile> {
+  const { size } = await stat(part.path)                                   // node:fs/promises；ENOENT 等直接抛
+  const limit = part.type === 'image' ? PHOTO_MAX_BYTES : DOCUMENT_MAX_BYTES
+  if (size > limit) throw new Error(`file is ${size} bytes, Telegram accepts ${limit}`)
+  const name = part.name ?? basename(part.path)
+  return { name, size, contentType: IMAGE_TYPES[extname(name).toLowerCase()] ?? 'application/octet-stream', open: () => createReadStream(part.path) }
+}
+```
+
+  出站 `image.path` 不带 `mediaType`（合同 §16），部件头的 `Content-Type` 按扩展名映射四种图片类型，其它（含 `.svg`）用
+  `application/octet-stream`；这个头对结果的影响官方未说明（研究 §9.3），坏图 / 尺寸超限由 `sendPhoto` 以 400 拒绝 → 占位。
+- **预算与节奏**：每条物理消息（文字段、媒体、占位）前都先过 `slot()`（私聊直接放行），成功后 `recordSent`；媒体与 caption
+  合并后是 1 条。
+- **`reply_parameters`**：`takeReply()` 只在第一条真实消息上取到值；媒体先发时挂在 `sendPhoto` / `sendDocument` 上；媒体失败时
+  占位文字接手。`allow_sending_without_reply: true` 与 §4.2 相同 [S32]。
+
+### 11.6 `api.ts`：JSON 与 multipart 共用的请求管线
+
+把 `call`（`api.ts:118-157`）拆成两步，错误分类、`redirect: 'error'`、token 脱敏（`safe`）、超时与中止逻辑一行不改地复用：
+
+```ts
+// 第一个参数是完整 URL：JSON 调用是 new URL(`./bot${token}/${method}`, API_ROOT)，下载是 new URL(`./file/bot${token}/${path}`, API_ROOT)
+async function sendRequest(url: URL, init: { method?: 'GET' | 'POST'; headers?: Record<string, string>; body?: BodyInit; duplex?: 'half' },
+                           options: { signal?: AbortSignal; timeoutMs: number }): Promise<Response>   // 现 call 的 :119-136；redirect: 'error' 不变
+async function readResult<T>(method: string, response: Response, options): Promise<T>                           // 现 call 的 :138-156
+const call = (method, payload, options) =>
+  sendRequest(methodUrl(method), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) }, options)
+    .then((response) => readResult<T>(method, response, options))
+
+// BotApi 新增
+getFile: ({ fileId, signal }) => call<TelegramFile>('getFile', { file_id: fileId }, { signal, timeoutMs: SHORT_TIMEOUT_MS })
+
+async downloadFile({ filePath, signal, timeoutMs = DOWNLOAD_TIMEOUT_MS }) {
+  // GET https://api.telegram.org/file/bot<token>/<file_path>；响应不是 Bot API 的 JSON 包装，只看 HTTP 状态
+  const response = await sendRequest(new URL(`./file/bot${token}/${encodePath(filePath)}`, API_ROOT), { method: 'GET' }, { signal, timeoutMs })
+  if (!response.ok) {
+    await response.body?.cancel()
+    throw new BotApiError(safe(`telegram file download failed (HTTP ${response.status})`), { status: response.status })
+  }
+  if (response.body === null) throw new BotApiError('telegram file download returned no body')
+  return response.body                  // ReadableStream<Uint8Array>，实现 AsyncIterable<Uint8Array>；signal 中止时流报错
+}
+
+sendPhoto:    (o) => sendMedia('sendPhoto', 'photo', o)        // 每次调用都重新 multipartBody()，所以 429 重试天然重建 body
+sendDocument: (o) => sendMedia('sendDocument', 'document', o)
+```
+
+`sendMedia`（`api.ts` 内部）= 拼 `fields` → `multipartBody(fields, { field, name, contentType, size, open })` → `sendRequest` 带
+`'content-type': multipart/form-data; boundary=…`、`'content-length': String(length)`、`body`、`duplex: 'half'` → `readResult`
+（`timeoutMs` 取 `min(传入, MEDIA_TIMEOUT_MS)`，与 `sendMessage` 的 `min(…, SEND_TIMEOUT_MS)` 同形，`api.ts:193`）。
+`encodePath` 只做与 dsh-im 相同的防御（`telegram-api.mjs:331-345` [S69]）：拒绝以 `/` 开头、含 `\ ? #`、分段 decode 后为 `.` / `..`
+的 `file_path`，然后交给 `new URL()` 编码。
+
+**multipart 请求形状**（字段顺序无关，服务端统一收进 `args_` / `files_`，研究 §9.3）：
+
+| 字段 | 值 | 出现条件 |
+|---|---|---|
+| `chat_id` | `String(chatId)` | 总是 |
+| `photo` / `document` | 文件部件：`Content-Disposition: form-data; name="photo"; filename="<转义后>"`、`Content-Type: <按扩展名>` | 总是 |
+| `caption` | 紧随其后的 text 部件原文（无 `parse_mode`，纯文本） | `caption !== undefined` |
+| `reply_parameters` | `JSON.stringify({ message_id, allow_sending_without_reply: true })`（JSON **字符串**字段，与 dsh-im 同） | `replyToMessageId !== null` |
+| `message_thread_id` | `String(threadId)` | 目标带话题 |
+
+没有 `parse_mode`：本 backend 一律纯文本（§7.3），caption 里的 `**粗体**` 原样显示，核心 `markdown` 配置对 caption 同样没有作用。
+`link_preview_options` 不是 `sendPhoto` / `sendDocument` 的参数 [S42][S61]——caption 里的 URL 会在客户端生成链接预览，接受。
+
+**`multipartBody`**（`src/multipart.ts`，实现后已上提至 `backends/shared/src/multipart.ts`；研究 §9.5 选项 (b)）：
+
+```ts
+export function multipartBody(fields: ReadonlyArray<readonly [string, string]>,
+  file: { field: string; name: string; contentType: string; size: number; open(): AsyncIterable<Uint8Array> },
+): { body: ReadableStream<Uint8Array>; contentType: string; length: number }
+```
+
+- `boundary = '----dshimi' + randomBytes(12).toString('hex')`（24 个十六进制字符，≤ 70 字节的上限 [S68]）。
+- 头部：每个字段 `--B\r\nContent-Disposition: form-data; name="k"\r\n\r\nv\r\n`；文件
+  `--B\r\nContent-Disposition: form-data; name="photo"; filename="N"\r\nContent-Type: T\r\n\r\n`；尾部 `\r\n--B--\r\n`。
+  `N` 按 undici / 浏览器规则转义：`"`→`%22`、`\r`→`%0D`、`\n`→`%0A`，其它 UTF-8 原样（实测 undici 对中文文件名就是这样写的）[S71]。
+  字段值里的 CRLF 不需要处理，multipart 只认边界。
+- `length = byteLength(头部) + file.size + byteLength(尾部)`；显式 `content-length` 让请求不用 chunked（研究 §9.4）。
+  文件在上传中被改写时 undici 抛 `Request body length does not match content-length header` → 一次上传失败 → 占位。
+- `body` 在**首个 `pull`** 才调 `open()[Symbol.asyncIterator]()`（没发出去的请求不打开文件），`pull` 依次吐头部、文件 chunk、尾部；
+  `cancel()` 调 `iterator.return?.()` 是 ReadableStream 合同的收尾。实测（Node 24 undici）abort 落在正文中途时 undici 不主动调
+  `cancel()`，而是在后台把 body 排空、fd 随 EOF 或写错误释放（≈ 数百 ms）——"不漏 fd" 成立，但不依赖 `cancel()`。
+
+### 11.7 失败表
+
+| 方向 | 场景 | 行为 | 用户 / 模型看到 |
+|---|---|---|---|
+| 入站 | `getFile` 400 `file is too big`（> 20 MB）；`file_size` 已知超限 | 不下载，该部件占位 | 模型看到 `[文件 <name>: 平台不支持下载]`（图片同理）；日志 warn |
+| 入站 | `getFile` / 下载的网络错误、超时（10 s / 60 s）、非 2xx、`file_path` 缺失 | 同上 | 同上 |
+| 入站 | `stage` reject（磁盘满、核心已关闭） | 同上；核心不留半写文件 | 同上 |
+| 入站 | `image/*` 但不在 PNG / JPEG / WEBP / GIF（如 `image/svg+xml`） | 作 image 交给核心；核心嗅探不出魔数时按声明值调 `saveImage`，DSH 拒绝 | 核心占位 `[图片 #k: 未入库]` + `[附件] N 个附件未入库…` |
+| 入站 | 动图 / 语音 / 视频 / 贴纸…无 caption | 整条忽略 | 无 |
+| 入站 | 引用的媒体下载失败 | quote 里一行占位文字 | 模型看到 `> [图片: 平台不支持下载]` |
+| 入站 | `stop` 时在途下载 | 中止，不再 `input` | 无 |
+| 出站 | `stat` 读不到（ENOENT 等） | 占位，不发请求 | `[图片 未发送]` / `[文件 <name> 未发送]`（+ caption）；日志 warn |
+| 出站 | 文件 > 10 MB（photo）/ 50 MB（document） | 占位，不发请求 | 同上 |
+| 出站 | `sendPhoto` 400（坏图 / 尺寸 / 比例超限）、`sendDocument` 4xx | 记 warn（含方法名、状态、平台 description），占位继续，`send` 返回 `true` | 同上 |
+| 出站 | 上传超时（60 s）、网络错误、上传中文件被改写（长度不符） | 同上 | 同上 |
+| 出站 | 媒体 429 | 等 `retry_after + 1 s` 重发（重建 body，重新 `open()`）；等待超出截止 → `'gave-up'` | 通常无感；失败时 `[发送失败] 消息未送达。` |
+| 出站 | 占位文字自身发送失败、任何文字段失败 | `send` 返回 `false` | `[发送失败] 消息未送达。` |
+| 出站 | `stop` 中止在途上传 | `send` 立即返回 `false`；fd 随 undici 排空 body 后释放 | 无 |
+
+### 11.8 测试清单
+
+**`tests/helpers.ts` 的扩展**（fake 仍然不碰网络与磁盘）：
+
+- `createFakeApi` 新增脚本项与记录：`files?: Record<fileId, TelegramFile | Error>`（`getFile` 默认返回
+  `{ file_id, file_path: 'documents/file_1.bin' }`，可给 `apiError(400)` 模拟 `file is too big`）；
+  `downloads?: Record<filePath, Uint8Array | AsyncIterable<Uint8Array>>`（默认把字节切成两个 chunk 的 async generator，用来证明流式
+  透传）；`sendMedia?: (call: MediaCall, index) => Promise<TelegramMessage>`（默认 `ok`）。
+  `state` 新增 `getFileCalls: string[]`、`downloadCalls: string[]`、`mediaCalls: MediaCall[]`，其中
+  `MediaCall = { kind: 'photo' | 'document', chatId, caption, messageThreadId, replyToMessageId, file: UploadFile, signal }`；
+  脚本可以 `for await (call.file.open())` 统计字节数与 chunk 数。
+- `makeFixture` 新增 `stage?: StageFn` 注入；默认 fake `stage` 收集 `{ name, chunks: Uint8Array[] }` 进 `fixture.stageCalls`，返回
+  `/fake/inbound/<n>-<name>`；`fixture.bubbles: Bubble[]` / `fixture.quotes: Bubble[]` 记录原始气泡（现有 `inputs` / `quotes` 的文本
+  形式保留，由它们经 `bubbleToText` 派生）。
+- 下载链多了几层 `await`：`settle()` 默认轮数够用时不动；不够的用例用 `fixture.nextInput()`（`input` 被调用时 resolve）等待。
+
+| 文件 | 用例 |
+|---|---|
+| `inbound.test.ts` | §11.3 表格逐行：照片 → `[image]` + `mediaType: 'image/jpeg'`、无 `name`；`photo` 空数组 → `[]`；`document` `image/png` → image 带 `name`/`mediaType`；其它 document → file，`name` 缺省取 `file_unique_id`；`animation` + `document` → `[]`；`voice` + caption → `body` 为 caption、`media: []`；无 caption 的不支持类型 → `null`；caption 的 `@bot` 剔除；`quoteMedia` 取自 `reply_to_message`，其次 `external_reply`；`body === ''` 且有媒体 → 不是 `null` |
+| `runtime-inbound.test.ts` | 私聊照片 → `input([{ type:'image', data, mediaType:'image/jpeg' }])`，字节等于 fake 下载内容；文件 → `stageCalls[0]` 有 2 个 chunk、`path` 为 fake 返回值、`input` 在 `stage` resolve 之后才调用；caption + 照片 → `[text, image]`；纯照片 → `[image]`；回复照片 → `quotes[0]` 为 `[image]` 或 `[text, image]`；两条 update，第一条带文件且下载被 deferred 卡住、第二条纯文本 → `input` 顺序仍是到达序；`getFile` 400 / 下载非 2xx / `stage` reject → 占位文字且同消息文字照常、warn 含原因；`file_size` 超限不调 `getFile`；非白名单用户、其它窗口、未点到的群消息、`/set-window-here` + 照片 → `getFileCalls` 为空；`stop` 时在途下载 → 不再 `input` |
+| `runtime-send.test.ts` | `[text, image, text, file, text]` → `sendMessage`、`sendPhoto(caption)`、`sendDocument(caption)`，`reply_parameters` 只在第一条（媒体开头时挂在 `sendPhoto` 上）；caption 1025 字符 → 媒体无 caption、文字分段单独发；`sendMedia` 抛 400 → `sendMessage('[图片 未发送]\n<caption>')` 且 `send` 返回 `true`；`stat` ENOENT（路径不存在）→ 占位且 `mediaCalls` 为空；`mediaCalls[0].file.size` 等于测试文件自身的 `stat`（用 `helpers.ts` 的路径，不写磁盘），脚本 `open()` 读到的字节数等于 `size`；媒体 429 → 等 `retry_after` 后重发且 `open()` 被再次调用；群预算：媒体各占一个槽位；截止时间随媒体数增加（虚拟时钟推进 60 s 后带一个媒体的在途 `send` 仍未放弃）；`stop` 中止在途上传（`signal.aborted`）；`send([])` → `true`，`send('x')` → `false`；现有文字用例全部保留 |
+| `api.test.ts` | `getFile` POST `{ file_id }` 到 `/bot<token>/getFile`；`downloadFile` GET `/file/bot<token>/<file_path>` 并原样返回 `response.body`，非 2xx → `BotApiError` 带 `status`，错误信息不含 token；`sendPhoto` / `sendDocument`：`init.duplex === 'half'`，`init.headers['content-length']` 等于 body 实际字节数，`new Response(init.body, { headers: init.headers }).formData()` 解析出 `chat_id`、文件（`name` / `size` / `type`）、`caption`、`reply_parameters`（JSON 字符串）、`message_thread_id`，字段名分别是 `photo` / `document`；不带可选字段时不出现；429 在上传路径同样归一化 `status` / `retryAfter`；`open()` 只被调用一次 |
+| `multipart.test.ts`（新） | `length` 等于实际字节数；多 chunk `open()` 逐 chunk 吐出、首个 `pull` 前 `open` 未被调用；`cancel()` 后迭代器已关闭（`open()` 返回的生成器的 `finally` 跑过）；中文文件名原样、`"` 转义为 `%22`；字段值含 CRLF 不破坏结构 |
+| `index.test.ts` | 缺 `stage` 抛错（已有）；`imi_backend_send` 对非数组返回 `false` |
+
+真机验证（不入 `node --test`）：私聊发照片 / PNG / GIF / PDF / 30 MB 文件 / 相册；回复一张图问“这是什么”；群里 `@bot` + 照片；
+`/pending add 看看这个` + 照片；模型输出 `![](/tmp/x.png)` 与 `present` 一个 20 MB 文件。
+
+### 11.9 待 lead 拍板
+
+1. **流式上传方案**：推荐 (b) `fetch` + `ReadableStream` + 手工 multipart + 显式 `Content-Length`（研究 §9.5）；若更想要 (c) 整读 `Blob`，
+   需先改合同 §1 / §16 与 `backends/README` §8 的“不得把整个文件读入内存”措辞（平台上限有界时允许整读）。
+2. **媒体的时间预算**：`MEDIA_TIMEOUT_MS = 60 s` / 请求、`MEDIA_BUDGET_MS = 60 s` / 媒体部件（§11.2 表）。备选是维持 60 s 总预算——
+   实现更少一行，但 50 MB 在慢链路上会把整条回复拖成 `[发送失败]`。
+3. **入站气泡顺序**：`[text(caption), image]` 文字在前（§11.3 末），而不是 Telegram 界面显示的媒体在前。
+4. **`mediaPlaceholder(part)`**：从 `backends/shared/src/bubble.ts` 导出（lead 已建议），由开发顺手把私有 `placeholder` 改名导出。
+
+### 11.10 不做什么
+
+- 相册合并（`sendMediaGroup` / 定时等待）、重试、断点续传、进度、缩略图（`thumbnail` 字段）、文件名去重。
+- voice / video / video_note / animation / audio / sticker / 位置 / 联系人 / 支付 / dice 的收发。
+- 出站 `file_id` 复用（出站只有本机路径）、URL 方式发送、`show_caption_above_media`、`has_spoiler`、`protect_content`、
+  `disable_content_type_detection`、paid broadcast、caption 的 `parse_mode` / `caption_entities`。
+- 把图片扩展名的 `file` 部件升级成 `sendPhoto`（media.md §5.2 允许，但 `present` 的语义是“作为文件交付”，不升级）。
+- chunked 上传（显式 `Content-Length` 已足够；服务端虽接受 chunked，不依赖）。
+- 入站大小上限之外的校验（MIME 嗅探、图片尺寸）——交给核心 / DSH。
+
+### 11.11 实现偏离
+
+实现与上文伪码的差异（均已与 lead 对齐）：
+
+1. **§11.5 `deliver` 的 reply 锚点**：媒体路径不预先 `takeReply()`，而是传 `quoted ? null : replyToMessageId`，`'sent'` 后置
+   `quoted = true`；占位走 `text()` 里的 `takeReply()`。原伪码在占位时 `quoted = false`，会让 `[text, image(失败), text]` 的占位
+   再挂一次 `reply_parameters`，违反拍板点 7。
+2. **`MediaRef.size?: number`**：承载 `PhotoSize.file_size` / `Document.file_size`，供 §11.4 "已知超限不调 `getFile`"。
+3. **§11.6 `encodePath`**：`file_path` 含 `\ ? #`、或有空段 / `.` / `..` 段即拒绝，其余逐段 `encodeURIComponent`；不做"分段 decode"。
+4. **`TelegramMediaHost`**（`api.ts`）：`Message` 与 `ExternalReplyInfo` 共用的最小媒体字段形状（`text` / `caption` / `photo` /
+   `document` / `animation`），`mediaOf` 接受它，`external_reply` 以它声明。
+5. **`stop()` 不等入站链**：靠 `stopped` 守卫（`handleUpdate` 顶部与 `input` 前各一次）+ `inboundAbort.abort()` 保证 stop 后不再 `input`。
+6. **`UploadFile` 定义在 `src/multipart.ts`**（它是 multipart 的输入类型；实现后该文件已上提至 `backends/shared/src/multipart.ts`），`api.ts` 再导出；§11.2 把它列在 `api.ts`。
+7. **`sendRequest(method, url, init, options)`** 多一个方法名参数：错误信息（`telegram <method> …`）需要它。
+8. **群预算与媒体 deadline 的叠加**：带媒体的 `send` 有 120 s 以上预算，预算满时会等槽位（≤ 60 s）再发，而不是像纯文字那样
+   直接放弃；§4.4 "群聊单条逻辑消息最多 15 段" 只对纯文字气泡成立。
+9. **`inboundTail` / `inboundAbort` 在 `createRuntime` 体内创建一次**（§11.4 伪码写 start 时新建）：`start()` 只调一次
+   （`index.ts` 守卫），与 per-start 的 `started` / `pollAbort` 并存，无行为差异。
+10. **§11.5 的 `uploadFile(part)` / `remaining()` 内联进 `sendMedia`**（`stat` + 大小预检在 try 块内，deadline 直接相减）；
+    `attempt` 的签名是 `(chatId, request, deadline, signal)`。

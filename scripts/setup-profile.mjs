@@ -118,17 +118,17 @@ function main() {
   const profileDir = resolveProfileDir(profile)
   const patchPath = join(profileDir, 'cordis.patch.yml')
   const installArgs = buildInstallArgs(profile, repoRoot)
-  // The package entry is ./dist/index.js (built by `npm run build`); dsh loads
+  // The package entry is ./dist/src/index.js (built by `npm run build`); dsh loads
   // the repo path directly, so a fresh clone without dist fails deep inside
   // `--dump-config` with no useful message. Surface it up front instead.
-  const distHint = `${join(repoRoot, 'dist', 'index.js')} not found; run "npm install --include=dev && npm run build" in the repo first`
+  const distHint = `${join(repoRoot, 'dist', 'src', 'index.js')} not found; run "npm install --include=dev && npm run build" in the repo first`
 
   if (dryRun) {
-    if (!existsSync(join(repoRoot, 'dist', 'index.js'))) process.stderr.write(`setup-profile: ${distHint}\n`)
+    if (!existsSync(join(repoRoot, 'dist', 'src', 'index.js'))) process.stderr.write(`setup-profile: ${distHint}\n`)
     process.stdout.write(`setup-profile (dry-run)\n  dsh ${installArgs.join(' ')}\n  patch: ${patchPath}\n${PROFILE_PATCH_TEMPLATE}`)
     return
   }
-  if (!existsSync(join(repoRoot, 'dist', 'index.js'))) throw new Error(distHint)
+  if (!existsSync(join(repoRoot, 'dist', 'src', 'index.js'))) throw new Error(distHint)
 
   execFileSync('dsh', installArgs, { stdio: 'inherit' })
   const { action } = writeProfilePatch(patchPath)

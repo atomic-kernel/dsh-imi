@@ -15,27 +15,27 @@ L4 在**同一个 Node 进程**里跑真实 DSH 核心和真实 dsh-imi 核心�
 **测试只 import 一个入口**（黑盒纪律，不 import 仓库 `src/` 与 DSH 内部）：
 
 ```js
-import { startHarness, text, toolCall, hold, includes, isIdleMarker } from './lib/index.mjs'
+import { startHarness, text, toolCall, hold, includes, isIdleMarker } from './lib/index.ts'
 ```
 
 ## 文件
 
 ```text
 tests/l4/
-  harness.mjs          startHarness(options)：装配真实 DSH + manual backend + lib
+  harness.ts          startHarness(options)：装配真实 DSH + manual backend + lib
   TEST-PLAN.md         本轮补充测试的设计、覆盖矩阵与用例清单（非规范）
   lib/                 测试人员使用的全部助手（本文档的主体）
-    index.mjs          唯一 import 入口
-    bubbles.mjs        气泡记录器（texts / find / has / waitFor）
-    predicates.mjs     气泡判定（isIdleMarker / isAutoWake / includes …）
-    parts.mjs          模型响应构造器（text / reasoning / toolCall / hold）
-    script.mjs         模型脚本引擎（按序应答、hold、默认行为）
-    request-view.mjs   查看模型收到的输入（userTexts / hasToolResult …）
-    oracle.mjs         用户侧状态计数 oracle（status-flow §1.2）
-    wait.mjs           waitFor
+    index.ts          唯一 import 入口
+    bubbles.ts        气泡记录器（texts / find / has / waitFor）
+    predicates.ts     气泡判定（isIdleMarker / isAutoWake / includes …）
+    parts.ts          模型响应构造器（text / reasoning / toolCall / hold）
+    script.ts         模型脚本引擎（按序应答、hold、默认行为）
+    request-view.ts   查看模型收到的输入（userTexts / hasToolResult …）
+    oracle.ts         用户侧状态计数 oracle（status-flow §1.2）
+    wait.ts           waitFor
   model/               框架自身机制（controller / parts 编译 / plugin）+ 离线自测
   backends/manual      唯一的“平台”：测试进程本身（见 ../backends/manual/README.md）
-  *.test.mjs           黑盒用例：
+  *.test.ts           黑盒用例：
     output-flow / status-flow / send-control / concurrency / smoke
     output-blocks / output-async-compact / output-accumulation
     output-render-tools / output-format-footer
@@ -50,7 +50,7 @@ tests/l4/
 ```js
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { startHarness, text, includes, isIdleMarker, FOOTER_RE } from './lib/index.mjs'
+import { startHarness, text, includes, isIdleMarker, FOOTER_RE } from './lib/index.ts'
 
 test('一个普通回合：正文 + footer + 恰一个 idle 标记', { timeout: 45_000 }, async () => {
   const h = await startHarness({ toolSettleDelayMs: 0, outputIntervalSec: 0 })
@@ -128,7 +128,7 @@ h.model.compaction(text('我的压缩摘要'))                        // /compac
 
 ### 3.2 响应 DSL
 
-part 构造器（`lib/parts.mjs`）：
+part 构造器（`lib/parts.ts`）：
 
 | 构造器 | 字段 | 说明 |
 |---|---|---|
@@ -216,7 +216,7 @@ oracle 不再用计数推断；`[ERROR] dsh-imi内部异常` 不动。
 1. **先脚本后输入**：`h.model.chat(...)` 必须在第一次 `input/say` 之前；脚本耗尽会挂起
    并 warn，不会悄悄编造应答。
 2. **一个进程一个活跃 harness**：同时开两个会直接抛错；顺序 start→close→start 没问题
-   （约 0.5–3s 一次 boot，`close()` 会把模型控制器清理干净）。node --test 按文件分进程，
+   （约 0.5–3s 一次 boot，`close()` 会把模型控制器清理干净）。node --import tsx/esm --test 按文件分进程，
    每个文件内顺序跑多个用例即可。
 3. **`close()` 放 finally**：断言失败也必须关 harness，否则挂起的模型请求会拖住进程；
    close 时若有未响应请求会打 warning（hold 用例是正常现象）。
@@ -234,16 +234,20 @@ oracle 不再用计数推断；`[ERROR] dsh-imi内部异常` 不动。
 
 ```sh
 # 仅离线（不需要 boot DSH）：框架自身行为
-node --test tests/l4/lib/*.test.mjs tests/l4/model/*.test.mjs
+node --import tsx/esm --test tests/l4/lib/*.test.ts tests/l4/model/*.test.ts
 
 # 黑盒用例（进程内启动真实 DSH；需要先构建 dist）
-node --test tests/l4/*.test.mjs
+node --import tsx/esm --test tests/l4/*.test.ts
 
 # 全套 L4（= npm run test:l4：build + 上面全部）
 npm run test:l4
 ```
 
 不要把 L4 加进默认 `npm test` glob：每个场景文件都要 boot 真实 DSH profile。
+
+L4 的测试、lib 与模型插件（`model/plugin.ts`）都是 TypeScript，由 tsx 直接运行：DSH 在本进程内
+启动，其插件加载走主线程 `import(url)`，tsx 的加载器钩子同样覆盖 `.ts` 插件。运行时值仍取自
+`dist/`（先 `npm run build`），类型 `import type` 自源码树。
 
 ## 8. 典型场景配方
 
@@ -263,15 +267,15 @@ npm run test:l4
   连续压缩先等上一条的 `Compacted …` 回执再发下一条；自动压缩用假 `usage.inputTokens` 逼近 context window 触发。
 - **插话成功**：脚本 `chat(hold(), text('done'))`，`say` 第一条 → 等 `pending()` →
   `say` 第二条 → 手动 `respond` 第一条为 `toolCall`（步骤 2 会领取插话，发
-  `[插话] 已进入当前回合`）。现成范例：status-flow.test.mjs。
+  `[插话] 已进入当前回合`）。现成范例：status-flow.test.ts。
 - **丢弃提示**：hold 期间 `say` 两条再 `/esc` → 每条被丢弃的消息一条 `[INFO] 消息已丢弃。`，随后一条 `[INFO: 回合已中断]`；
-  锚点格留给 run 的 idle 标记，oracle 的 `count`/`clamped` 都归零。现成范例：status-flow.test.mjs。
+  锚点格留给 run 的 idle 标记，oracle 的 `count`/`clamped` 都归零。现成范例：status-flow.test.ts。
 - **输出聚合**：`outputIntervalSec: 2` + 慢工具（`sleep 2.5`），可在一个用例里同时验证
-  目标 A 立即发送、interval flush、idle 聚合三种 flush。现成范例：output-flow.test.mjs。
+  目标 A 立即发送、interval flush、idle 聚合三种 flush。现成范例：output-flow.test.ts。
 - **自动唤醒**：`toolCall('bash', { command: 'sleep 1', description: '...', timeoutMs: 100 })`
   把命令转后台 job（注意参数是 `timeoutMs`）。工具结果会正常回到模型——所以 run 1 需要
   两个脚本条目（后台化 + 确认），job 完成后才发 `[状态变更] 模型自动唤醒` + `[任务]` N 块，
-  唤醒的 run 2 需要第三个条目。现成范例：status-flow.test.mjs。
+  唤醒的 run 2 需要第三个条目。现成范例：status-flow.test.ts。
 
 ## 9. 覆盖边界
 

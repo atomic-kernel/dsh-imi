@@ -34,6 +34,7 @@
 | `tool/result.meta` 持久化 | `DSH/dsh-tools/src/contracts.ts:153-164` |
 | read/write/edit 结构化 meta | `DSH/dsh-tool-fs/lib/index.js:324,594,1400` |
 | bash meta 只有 cwd | `DSH/dsh-tool-bash/lib/index.js:678`；`dsh-tool-bash/src/render.ts:18-39` |
+| pwsh 渲染标记与 bash 同形（deliberate twin；`parseExitStatus` 共用） | `DSH/dsh-tool-pwsh/src/render.ts:1-17,48-102`；`DSH/dsh-shell/src/render.ts:37-43`（0.3.0-rc.4 核对） |
 | 并行结果 model order | `DSH/dsh-tools/lib/types/batch.js:82-89,106-118` |
 | 工具超时/取消 | `DSH/dsh-tool-call-timeout-policy/lib/index.js:93-107`；`DSH/dsh-tools/lib/types/pipeline.js:700-722` |
 | tps 公式 | `TUI/lib/types/channel/projection.js:437-449,619-641,975-993` |

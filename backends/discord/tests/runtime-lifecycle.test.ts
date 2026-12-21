@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
+import { textBubble } from '../../shared/src/bubble.js'
 import { BOT_ID, apiError, dmMessage, makeFixture, settle } from './helpers.js'
 
 test('start verifies the token once, then hands the handlers to the gateway and starts it', async (t) => {
@@ -13,6 +14,7 @@ test('start verifies the token once, then hands the handlers to the gateway and 
   assert.deepEqual(fixture.inputs, [], 'handlers are registered but READY has not arrived')
   fixture.gateway.ready()
   fixture.gateway.message(dmMessage({ id: '2' }))
+  await settle()
   assert.deepEqual(fixture.inputs, ['hello'])
 })
 
@@ -68,7 +70,7 @@ test('after stop no message reaches input, even after a late READY', async () =>
   fixture.gateway.ready()
   fixture.gateway.message(dmMessage({ id: '2' }))
   assert.deepEqual(fixture.inputs, [])
-  assert.equal(await fixture.runtime.send('x'), false)
+  assert.equal(await fixture.runtime.send(textBubble('x')), false)
 })
 
 test('the bot id comes from READY; a READY without one is warned about once until a later READY supplies it', async (t) => {
@@ -78,13 +80,15 @@ test('the bot id comes from READY; a READY without one is warned about once unti
   fixture.gateway.ready({ username: 'no-id' })
   fixture.gateway.ready({ username: 'still-no-id' })
   fixture.gateway.message(dmMessage({ id: '1' }))
+  await settle()
   assert.deepEqual(fixture.inputs, [])
   assert.equal(fixture.logger.warns().filter((line) => /did not include a bot user id/.test(line)).length, 1)
 
   fixture.gateway.ready()
   fixture.gateway.message(dmMessage({ id: '2', userId: BOT_ID }))
+  await settle()
   assert.deepEqual(fixture.inputs, [], "the bot's own message is never input")
   fixture.gateway.message(dmMessage({ id: '3' }))
+  await settle()
   assert.deepEqual(fixture.inputs, ['hello'])
 })
-

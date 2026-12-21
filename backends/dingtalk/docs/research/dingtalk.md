@@ -272,3 +272,185 @@ x-acs-dingtalk-access-token: <accessToken>
 - **企业内部应用（带机器人能力）**：官方文档**没有**写明每个企业（组织）或每个开发者最多能创建多少个企业内部应用，也**没有**提额、申请或付费提升的说明——**未确认**。
 - 查过的页面（访问日期均为 2026-12-18；正文从文档站的静态源 `https://icms-document.oss-cn-beijing.aliyuncs.com/zh-CN/dingtalk/<命名空间>/topics/<slug>.html` 读取）：https://open.dingtalk.com/document/dingstart/create-application（「应用创建与配置」：*创建应用* / *添加应用能力*）、https://open.dingtalk.com/document/dingstart/application-configuration-and-management（「常见问题」：*应用配置与管理* / *应用部署* / *应用上架* / *应用市场*）、https://open.dingtalk.com/document/dingstart/application-type-introduction（「应用类型与能力说明」）、https://open.dingtalk.com/document/orgapp/create-an-application（「创建应用」）、https://open.dingtalk.com/document/orgapp/overview-of-development-process（「开发流程概述」）、https://open.dingtalk.com/document/orgapp/application-management（「概述」）、https://open.dingtalk.com/document/development/development-robot-overview（「概述」）、https://open.dingtalk.com/document/development/faq-robot（「常见问题」）；另对 `dingstart` 全部 168 个主题和 `development` / `orgapp` 中标题含“常见问题 / 限制 / 上限 / 数量 / 配额 / 额度”的 49 个主题做了全文检索，都没有“每个企业 N 个应用”的表述。
 - 唯一查到的官方机器人数量上限是**按群**计的：「一个钉钉群最多可以配置多少个机器人？有上限吗？——有限制，每个群最多只能配置 10 个机器人，且这 10 个机器人都可启用」（https://open.dingtalk.com/document/development/faq-robot，*常见问题*，访问日期 2026-12-18），与 §3 的 [S31] 一致；它不是应用总数上限。
+
+## 9. 媒体与引用：开放平台事实与参考（2026-12-20 补查）
+
+> 目的：为 [设计 §13「媒体与引用设计」](../design/dingtalk.md#13-媒体与引用设计2026-12-20-追加) 提供「图片 / 文件 + 引用」的事实依据。
+> 官方页面访问日期均为 **2026-12-20**；正文仍从文档站的静态源 `https://icms-document.oss-cn-beijing.aliyuncs.com/zh-CN/dingtalk/<命名空间>/topics/<slug>.html`
+> 读取（§8 的办法；`development` 与 `dingstart` 两个命名空间）。新增出处编号从 [S39] 起，清单在 §9.10；`[S20]` / `[S27]` / `[S31]` 沿用 §7。
+>
+> 与 §6「文件与图片」的关系：§6 当时只记了一句「附件通过 `content.downloadCode` 调 `v1.0/robot/messageFiles/download` 换取临时下载链接」，
+> 并把出站写成「先 `media/upload` 再 `sampleFile` / `sampleImageMsg`」，**没有说明发送途径**。本节补齐两点：① 下载接口是 **POST 换 URL 再 GET**，
+> 不是直接返回流；② **`sessionWebhook`（Webhook 方式）官方不支持图片 / 文件**，`sampleImageMsg` / `sampleFile` 只能走接口方式（主动发送 API）。
+
+### 9.1 新增来源
+
+| 简称 | 路径 / 版本 |
+|---|---|
+| `SDK` | 本仓库已安装的 `dingtalk-stream@2.1.4`：`node_modules/dingtalk-stream/dist/client.mjs`、`dist/constants.mjs`、`dist/constants.d.ts` |
+| `dsh-im` | 仓库 `https://github.com/xmanrui/dsh-im` @ `608e46cf`（与 §1.1 相同），`src/channels/dingtalk/dingtalk-api.mjs`、`dingtalk-bridge.mjs`、`test/channels/dingtalk/dingtalk-bridge.test.mjs`、`docs/方案/Issue-211-钉钉群聊与私聊引用附件修复方案.md` |
+
+### 9.2 入站各 `msgtype` 的字段形状与下载码
+
+官方「机器人接收消息」页逐类型给出了字段表（[S20]，2026-12-20 重读；下表的「官方形状」列是原文示例）：
+
+| `msgtype` | 官方形状 | 下载码字段 | 正文 / 其它字段 | 群里 @机器人能否收到 |
+|---|---|---|---|---|
+| `text` | `text: { content }` | — | `text.content` | 能 |
+| `picture` | `content: { downloadCode }` | `content.downloadCode` | 无正文 | 能（官方未说不支持；dsh-im 真机验证过群里 @ 发图 [S48][S49]） |
+| `richText` | `content: { richText: [ { text: "你好" }, { downloadCode, type: "picture" } ] }` | 条目级 `downloadCode` | 条目 `text`（文本）/ `type: "picture"`（图片）；官方注明列表「可以包含 text / picture」 | 能 |
+| `file` | `content: { downloadCode, fileName }` | `content.downloadCode` | `content.fileName`（文件名） | **不能**：「群聊会话中：群成员@机器人，机器人不支持接收语音、文件、视频类型」[S20][S39] |
+| `audio` | `content: { duration, downloadCode, recognition }` | `content.downloadCode` | `content.recognition`「语音识别后的文本」、`duration`（毫秒） | **不能**（同上） |
+| `video` | `content: { duration, downloadCode, videoType }` | `content.downloadCode` | `videoType`、`duration` | **不能**（同上） |
+
+补充事实：
+
+- **`content` 是对象还是字符串**：官方示例是对象；dsh-im 的 `parsedMessageContent` 两种都兼容（对象直接用，字符串就 `JSON.parse`，`dingtalk-bridge.mjs:185-194`），其原生文件夹具用的是 **JSON 字符串** `content: JSON.stringify({ spaceId, fileId, fileName, downloadCode })`（`dingtalk-bridge.test.mjs:561-569`）[S49][S50]。本 backend 按两种形态都解析。
+- **文件消息的真实字段比官方多**：dsh-im 夹具里原生 `file` 的 `content` 还带 `spaceId`、`fileId`（`dingtalk-bridge.test.mjs:564-569`）[S49]；官方页没有列出，**用途未查到**（下载只要 `downloadCode`，见 §9.3）。
+- **richText 图片条目的下载码有两个字段名**：官方是 `downloadCode`，dsh-im 夹具里同时出现 `pictureDownloadCode`（`dingtalk-bridge.test.mjs:1073`）与 `downloadCode`（`:1075`），它的取法是 `downloadCode ?? pictureDownloadCode`（`dingtalk-bridge.mjs:210-212`）[S49][S50]。
+- **richText 文本条目的形态**：`{ text: string }`（官方）、`{ text: { content } }`（dsh-im 夹具 `:1074`）、`{ type: "text", content }`（dsh-im `richTextEntryText` 认这三种，`dingtalk-bridge.mjs:201-208`）[S49][S50]。
+- **下载码的时效、能下载几次**：官方**未查到**；只有错误码 `invalidParameter.robotCode.downloadCode`「下载码有误或者已经过期」[S39]。
+- **入站大小上限**：官方**未查到**（回调里也没有 `size` 字段）。
+- **SDK 的类型声明**只有 `RobotTextMessage`（`msgtype: 'text'`），没有图片 / 文件类型（`constants.d.ts:9-31`）[S47]；本 backend 的 `StreamClient` 结构类型不涉及消息体，不受影响。
+
+### 9.3 下载：`POST messageFiles/download` 换 URL，再 GET
+
+官方「下载机器人接收消息的文件内容」页 [S39]：
+
+| 项 | 事实 |
+|---|---|
+| HTTP | `POST https://api.dingtalk.com/v1.0/robot/messageFiles/download`（**POST，不是 GET**） |
+| 鉴权 | 请求头 `x-acs-dingtalk-access-token`（企业内部应用的 accessToken，§9.4） |
+| 请求体 | `{ "downloadCode": String（必填）, "robotCode": String（必填） }` |
+| 权限 | `qyapi_robot_sendmsg`「企业内机器人发消息权限」——**与接口方式发消息是同一个权限** |
+| 响应 | `{ "downloadUrl": String }`「文件的临时下载链接」——**接口本身不返回字节，是 JSON 里一个 URL** |
+| 第二步 | 官方三步说明：「访问临时下载链接，获取文件内容」——即 GET `downloadUrl` 得到字节流 |
+| 响应示例 | `"downloadUrl" : "http://wukong-**********gEv&Signature=…&Expires=1671377946"`——示例是 **http**，带签名与 `Expires` 参数 |
+| 文件名 | 「在文件被下载到本地后，需开发者替换本地下载的文件扩展名」——下载下来的名字形如 `xxxx.file`，扩展名要自己定（本 backend 用回调里的 `fileName`，图片不需要） |
+| 错误码 | `invalidParameter.robotCode.empty`（robotCode 为空）、`invalidParameter.robotCode.auth`（downloadCode 与 robotCode 不匹配 / 企业不匹配 / 仅支持企业自建或三方应用授权调用）、`invalidParameter.robotCode.downloadCode`（下载码有误或已过期） |
+
+- **`robotCode` 从哪来**：机器人回调自带 `robotCode`「机器人编码。自定义机器人无 robotCode」（[S20] 字段表）；SDK 的 `RobotMessageBase` 也声明了 `robotCode: string`（`constants.d.ts:23`）[S47]。`robotCode` 是否等于 Client ID **未确认**（§3 [S31]）；dsh-im 的取法是回调的 `robotCode` 优先、`clientId` 兜底（`dingtalk-bridge.mjs:431`、`dingtalk-api.mjs:536`）[S50][S10]。本 backend **只用回调里的 `robotCode`**，缺失即按下载失败占位（不猜它等于 clientId）。
+- **下载 URL 的 scheme**：官方示例是 `http://`；dsh-im 的 `secureDingtalkDownloadUrl` 把 `http:`（端口空或 80）**改写成 `https:`** 后再 GET（`dingtalk-api.mjs:153-165`），其 Issue-211 真机验收下载了 10 个引用文件（`Issue-211…md:225-227`），说明真实链接升级到 https 可用 [S10][S48]。dsh-im 不做 host 白名单。
+- **dsh-im 的下载实现**：`messageFileDownloadUrl`（token → POST → 取 `downloadUrl ?? download_url` → 升级 https，`dingtalk-api.mjs:590-630`）→ `downloadImage` / `downloadFile` 都是 `fetch(downloadUrl, { redirect: 'follow' })` 后 **整读成 Buffer**（`:868-942`；文件也是整读）[S10]。图片经共享的 `fetchImageBuffer`（带 `maxBytes`）[S10]。超时统一 15 s（`DEFAULT_TIMEOUT_MS`，`:18`）。
+- **下载 URL 的有效期**：官方只说「临时」，样例 URL 带 `Expires=`；具体时长**未查到**。本 backend 拿到 URL 后立即 GET，不缓存。
+
+### 9.4 access token：新旧两个接口，必须缓存
+
+| | 新版（推荐）[S41] | 旧版 [S42] |
+|---|---|---|
+| HTTP | `POST https://api.dingtalk.com/v1.0/oauth2/accessToken` | `GET https://oapi.dingtalk.com/gettoken?appkey=&appsecret=` |
+| 请求 | `{ appKey, appSecret }`（= Client ID / Client Secret） | 查询参数 `appkey` / `appsecret` |
+| 响应 | `{ accessToken, expireIn: 7200 }` | `{ errcode, errmsg, access_token, expires_in: 7200 }` |
+| 权限 | `qyapi_base` | 无 |
+| 状态 | 官方「未接入的开发者建议使用新版」 | 官方「本接口已完成升级，后续将维持现有功能且不再新增能力」 |
+
+- **有效期 7200 秒**，「有效期内重复获取会返回相同结果并自动续期，过期后获取会返回新的」[S41][S42]。
+- **必须缓存**：「开发者应自行缓存 accessToken……不可频繁调用本接口获取凭证……防止被系统限流」[S41]；旧版「不能频繁调用 gettoken 接口，否则会受到频率拦截」[S42]。
+- **SDK 自带的 `getAccessToken()` 不可用**（`client.mjs:86-96`）：走旧版 GET、把 `clientSecret` 拼进 URL、用 axios 且**没有超时**、**不缓存**（每次调用都请求）、返回 `any`、只把结果写进 `config.access_token` [S47]。本 backend 不用它，自己用注入的 `fetch` 调新版接口并缓存（dsh-im 的做法：提前 60 秒刷新、并发请求合并，`dingtalk-api.mjs:498-523`）[S10]。
+- 现有 backend（§5.2）**不获取 token**（回复走 sessionWebhook 不需要）；媒体阶段新增 token 缓存，只用于：下载地址、上传、接口方式发送。
+
+### 9.5 引用：钉钉没有官方引用字段，被引用附件靠 `repliedMsg` 快照
+
+- **官方回调字段表没有引用 / 回复字段**（[S19][S20]）。运行时字段是 `text.isReplyMsg === true` + `text.repliedMsg`（§2.4、[S11]），现有 backend 已用它取引用文字（`src/inbound.ts:90-101` `quoteText`）。
+- **`repliedMsg` 的形状**（dsh-im `dingtalkReplyMessage`，`dingtalk-bridge.mjs:232-254`）[S50]：`{ msgType, content, msgId, senderId, senderNick, createdAt }`；`content` **私聊是对象、群聊是 JSON 字符串**（§2.4 [S11]；夹具 `dingtalk-bridge.test.mjs:369`）[S49]。`msgType` 取值见到的有 `text` / `picture` / `file` / `richText` / `voice` / `audio` / `video` / `interactivecard` / `chatrecord`（`dingtalk-bridge.mjs:297-301`）[S50]。
+- **被引用消息的媒体可达性——真机已确认带下载码**（dsh-im Issue-211 §9.1，`Issue-211…md:204-206`）[S48]：
+  - 群聊、私聊引用**文件**：`content` 均包含 `downloadCode`、`fileName`、`fileId`、`spaceId`；
+  - 群聊原生**图片**引用：`content` 包含 `downloadCode`；
+  - 私聊**图文**（richText）引用：`content.richText: [{ msgType: "picture", downloadCode }, { msgType: "text", content }]`——**条目用 `msgType` / `content`，直接富文本用 `type` / `text`**，解析前要把 `msgType` 归一成 `type`（`dingtalk-bridge.mjs:238-244`）[S50]。
+  - 因此「直接使用现有下载接口即可，无需增加按 ID 下载接口、权限、依赖、配置或缓存」[S48]。`fileId` / `spaceId` 的下载接口**未查到**，不需要。
+- **引用里的语音 / 视频**：dsh-im 把引用的 `audio` / `voice` / `video` 当**文件**下载（`prepareDingtalkReplyAttachments`，`dingtalk-bridge.mjs:319`）[S50]；lead 已定语音 / 视频不进输入，本 backend 对引用里的语音 / 视频同样不下载（§13.5）。
+- **引用快照没有下载码时**：dsh-im 抛明确错误「钉钉未提供引用附件的下载信息」（`dingtalk-bridge.mjs:322-328`）[S50]；本 backend 按下载失败留一行占位（合同 §5）。
+- **没有按 `msgId` 回读消息的接口**（dsh-im 的 `loadReplyContent` 钩子在钉钉渠道未接线，`dingtalk-bridge.mjs:289-296` 只在 options 提供时才有）[S50]；被引用内容只能来自 `repliedMsg` 快照。
+- **出站引用**：接口方式与 Webhook 方式的请求体都没有「回复某条消息」字段（[S20][S43][S44]）；不做。
+
+### 9.6 出站：Webhook 方式不支持图片 / 文件，只能走接口方式
+
+官方「消息发送与接收类型」页的消息类型表（[S20]，2026-12-20 重读，逐字）：
+
+| 消息类型 | 接口方式发送 | Webhook 方式发送 |
+|---|---|---|
+| Text / Markdown / ActionCard / Link | ✅ | ✅ |
+| **图片 Image** | ✅ | **❌** |
+| **Audio / File / Video** | ✅ | **❌** |
+| FeedCard | ❌ | ✅ |
+
+- 「方式二：Webhook 方式」一节列出的 `msgtype` 只有 `text` / `link` / `markdown` / `actionCard` / `feedCard`，**没有 `sampleImage` / `sampleFile` / `richText`**（[S20]）。
+- `sessionWebhook` 属于 Webhook 方式：「通过机器人接收消息中 sessionWebhook 字段，进行消息发送」，示例用 `OapiRobotSendRequest`（自定义机器人 webhook 的请求类），「更多消息类型，请参考消息发送与接收类型」（[S45] = §7 的 [S27]，2026-12-20 重读）。
+- **结论**：lead 第 3 条写的「经 sessionWebhook 发 `msgtype: sampleImage` / `sampleFile`」在官方文档里**不成立**——这两个 `msgKey` 只属于接口方式的 `msgParam` 模板。dsh-im 的 `sendFile` / `sendImage` 也走接口方式（`groupMessages/send` / `oToMessages/batchSend`，`dingtalk-api.mjs:751-771`），从不经 sessionWebhook [S10]。是否「未文档化但能用」**未确认**，可作真机验证项，但不作为设计依据。
+- **接口方式两个端点**（都要求请求头 `x-acs-dingtalk-access-token`、权限 `qyapi_robot_sendmsg`，官方注明「暂不支持 @ 功能」[S45]）：
+
+| | 群聊 [S43] | 单聊 [S44] |
+|---|---|---|
+| HTTP | `POST https://api.dingtalk.com/v1.0/robot/groupMessages/send` | `POST https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend` |
+| 请求体 | `msgKey`、`msgParam`（「长度限制 15000 字节以内」）、`openConversationId`（会话 ID）、`robotCode` | `robotCode`（「必须使用企业内部应用机器人的 robotCode」）、`userIds`（≤ 20）、`msgKey`、`msgParam` |
+| 响应 | 加密消息 id（`processQueryKey`） | `processQueryKey`、`invalidStaffIdList`（无效的 userId）、`flowControlledStaffIdList`（被限流的 userId） |
+| 目标字段来源 | `openConversationId` = 回调的 `conversationId`（dsh-im 做法，§2.4 [S11]） | `userIds: [senderStaffId]`（dsh-im 用 `senderStaffId ?? senderId`，`dingtalk-bridge.mjs:181-182, 430-440`；加密的 `senderId` 能否作 userId **未确认**；`senderStaffId` **应用发布后才返回** [S20]） |
+
+- **媒体消息模板**（接口方式，[S20]）：
+  - 图片：`msgKey: "sampleImageMsg"`，`msgParam: { photoURL }`——「photoURL 可填写图片的完整 URL 路径，也可填写图片的 mediaId。mediaId 可通过上传媒体文件接口获取 `media_id`」。没有 caption / 文字字段。
+  - 文件：`msgKey: "sampleFile"`，`msgParam: { mediaId, fileName, fileType }`——「文件类型，支持 xlsx、pdf、zip、rar、doc、docx 格式」。没有 caption。
+- **相关错误码**（[S43][S44] 的错误码表，两页都有）：`invalidParameter.msgKey.invalid`「msgKey 无效」、`不支持的消息类型`、`无匹配的消息模型`、`消息内容不合法，需要 file 属性`、`含有不合适的图片`、`含有不合适的内容`、`发送频繁限流` / `发送消息频率过快` / `用 TOKEN 发送限流错误`、`不允许主动发单聊，请检查机器人状态是否已启用`、`没有有效的机器人单聊会话`、`session 不存在` / `session 已过期`、`invalidParameter.msgParam.tooLong`「消息内容太长」。
+- **顺序**：文字仍走 sessionWebhook、媒体走接口方式，两条途径都由本 backend 串行调用（合同 §1 的串行合同），物理消息的发出顺序 = 部件顺序；两条途径的投递延迟是否一致官方**未说明**，接受。
+- **回复预算**：接口方式的限流错误码与 §4.2 相同，没有数字；接口方式不受 `sessionWebhook` 时效约束（媒体因此不会因 Webhook 过期而发不出）。
+
+### 9.7 上传：`/media/upload` 是 multipart
+
+官方「上传媒体文件」页 [S40]：
+
+| 项 | 事实 |
+|---|---|
+| HTTP | `POST https://oapi.dingtalk.com/media/upload`（旧版 oapi 域） |
+| 鉴权 | **查询参数** `access_token`（不是请求头） |
+| 查询参数 | `access_token`、`type`（`image` / `voice` / `video` / `file`）——官方 curl 示例把 `type` 放在 `-F` 表单字段里，参数表把它列在请求体；两种放法都有示例，C# 的备注说「出现 40004 时需将 type 加在 URL 后面」 |
+| 请求体 | **`multipart/form-data`**，「文件标识名为 `media`」；`media` 是 FileItem，「有 filename、filelength、content-type 等信息」 |
+| 上限 / 格式 | `image`：**最大 20MB**，jpg / gif / png / bmp；`voice`：2MB，amr / mp3 / wav；`video`：20MB，mp4；`file`：**最大 20MB**，doc / docx / xls / xlsx / ppt / pptx / zip / pdf / rar |
+| 权限 | `qyapi_base`「调用企业 API 时需要具备的基本权限」 |
+| 响应 | `{ errcode: 0, errmsg: "ok", media_id, created_at, type }`；`media_id`「可复用，同一个 media_id 多次使用」「仅能在钉钉客户端内使用」 |
+| 上传次数 / 频率 | 官方**未查到**单独的上传频率限制 |
+
+- **大小数字是 20MB 还是 20 MiB**：官方写「20MB」，**未说明**；dsh-im 不做本地预检（`sendArtifact` 直接上传，`dingtalk-api.mjs:697-782`）[S10]。
+- **图片格式不含 webp**：官方列表只有 jpg / gif / png / bmp；webp / svg 由平台拒绝 → 占位（本 backend 不转码，合同 §14）。
+- **`file` 类型列表不含 txt / md / csv / json**：上传页列了 8 种（含 xls / ppt），`sampleFile` 的 `fileType` 说明只列 6 种（无 xls / ppt）；其余扩展名是否被拒**未确认**。dsh-im 对任意文件都传 `extname(fileName).slice(1).toLowerCase()`（`dingtalkFileType`，`dingtalk-api.mjs:367-369`），其 Issue-211 只验收了**入站** TXT / PDF / DOCX / XLSX / ZIP [S10][S48]；出站 TXT 未验收。
+- **dsh-im 的上传实现**：`FormData` + `Blob([file.bytes])`——**整读**后交给 `fetch`（`dingtalk-api.mjs:721-732`），60 s 超时（`requestMultipart`，`:303-351`）[S10]。
+
+### 9.8 上传形态结论：整读 vs 流式
+
+| 问题 | 结论 | 依据 |
+|---|---|---|
+| `/media/upload` 是 multipart 吗 | **是**：`multipart/form-data`，一个文件部件 `media`，`access_token` / `type` 在查询参数 | [S40] |
+| 能流式吗 | **能**：请求体就是普通的 multipart 文件部件，可用 `createReadStream` + 手工 multipart 边界 + 显式 `Content-Length` 流式发出（telegram `backends/telegram/src/multipart.ts` 已有同款实现，研究 §9.5 的选项 (b)） | [S40]；telegram 设计 §11.6 |
+| 平台上限 | 图片 20 MB、文件 20 MB（格式见 §9.7） | [S40] |
+| 最简实现 | 把 telegram 的 `multipartBody(fields, file)` **上提到 `backends/shared/src/multipart.ts`**，dingtalk 以 `multipartBody([], { field: 'media', … })` 调用（钉钉没有文本字段） | 迁移方案见设计 §13.2 |
+| 整读例外需要吗 | **不需要**：流式即可；只有 stat 预检（0 字节 / 超 20 MB → 占位） | — |
+
+### 9.9 dsh-im 的钉钉媒体与引用做法要点（只取思路）
+
+- **入站归一化** `dingtalkInboundMessage`（`dingtalk-bridge.mjs:353-408`）[S50]：`text` 取 `text.content`；`richText` 的文本条目按序用 `\n` 拼接、图片条目（`type === 'picture'`，下载码 `downloadCode ?? pictureDownloadCode`）各成一个惰性 `images[]` 源；`file` 的 `content.downloadCode` + `fileName` 成一个惰性 `files[]` 源；`robotCode` 取回调的 `message.robotCode`。惰性源在真正需要时才调 `api.downloadImage` / `downloadFile`（都整读）。
+- **引用附件**（Issue-211 的修复，`prepareDingtalkReplyAttachments`，`dingtalk-bridge.mjs:316-350`）[S48][S50]：只在**本地命令 / 交互判定之后**解析被引用的 `picture` / `richText` / `file`，复用同一个 `dingtalkInboundMessage` 解析伪消息（外层补 `robotCode: message.robotCode`，richText 条目 `msgType → type`）；与本条消息按 `downloadCode` 去重；引用的 `audio` / `voice` / `video` 当文件下载；引用文件在命令判定之后**预取**（怕排队让下载码失效），引用图片保持惰性；缺下载码则整条失败并提示用户重发附件（本 backend 改为占位，合同 §5）。
+- **出站** `sendFile` / `sendImage`（`dingtalk-api.mjs:1179-1197`）→ `sendArtifact`（`:697-782`）[S10]：token → `media/upload?access_token=&type=` multipart（整读 `Blob`）→ `media_id` → 接口方式发送（群 `openConversationId` / 单聊 `userIds`），`fileType` = 扩展名；错误按 401/403 → 权限、413 → 过大、429 → 限流归类为文案。
+- **群聊 @ 判定先于下载**：dsh-im 测试「checks the group mention before downloading a picture」（`dingtalk-bridge.test.mjs:1085`）[S49]，与本项目的「过滤全部通过后才下载」（合同 §16）一致。
+- **不照搬的部分**：整读上传、整读下载文件、下载码预取 / 去重、引用附件缺失即整条失败、dsh-im 自己的 15 s / 60 s 超时体系。
+
+### 9.10 新增引用清单
+
+### 网页来源（访问日期 2026-12-20；正文经 OSS 静态源读取）
+
+- **[S39]** https://open.dingtalk.com/document/development/download-the-file-content-of-the-robot-receiving-message（下载机器人接收消息的文件内容：三步说明、`POST /v1.0/robot/messageFiles/download` 请求头 / 体 / 响应体 `downloadUrl`、`.file` 扩展名备注、错误码表）
+- **[S40]** https://open.dingtalk.com/document/development/upload-media-files（上传媒体文件：`multipart/form-data`、`media` 部件、查询参数 `access_token` / `type`、四种类型的大小与格式、`qyapi_base`、响应体 `media_id`、curl 示例）
+- **[S41]** https://open.dingtalk.com/document/development/obtain-the-access-token-of-an-internal-app（获取企业内部应用的 accessToken：`POST /v1.0/oauth2/accessToken`、`appKey` / `appSecret`、响应 `accessToken` / `expireIn`、缓存要求、`invalidClientIdOrSecret`）
+- **[S42]** https://open.dingtalk.com/document/development/obtain-orgapp-token（获取企业内部应用的 access_token：旧版 `GET /gettoken`、「已完成升级…建议使用新版」、7200 秒、频率拦截）
+- **[S43]** https://open.dingtalk.com/document/development/the-robot-sends-a-group-message（机器人发送群聊消息：请求头 / 体 `msgParam` 15000 字节、`openConversationId`、`robotCode`、错误码表；2026-12-20 重读，补齐 §7 [S28] 未抓到的部分）
+- **[S44]** https://open.dingtalk.com/document/development/chatbots-send-one-on-one-chat-messages-in-batches（批量发送人与机器人会话中机器人消息：`robotCode`「必须使用企业内部应用机器人的 robotCode」、`userIds`、响应 `processQueryKey` / `invalidStaffIdList` / `flowControlledStaffIdList`、错误码表；2026-12-20 重读）
+- **[S45]** https://open.dingtalk.com/document/dingstart/robot-reply-and-send-messages（机器人回复/发送消息：Webhook 方式两种地址——应用机器人 Webhook url 与 `sessionWebhook`，示例都是 `OapiRobotSendRequest` + `msgtype text`，「更多消息类型请参考消息发送与接收类型」；服务端 API 列表「暂不支持 @ 功能」；2026-12-20 重读）
+- **[S46]** https://open.dingtalk.com/document/dingstart/robot-application-overview（机器人应用概述：企业内部应用机器人的唯一标识字段是 `robotCode`）
+- 重读：[S20]（消息类型表「Webhook 方式」对图片 / 文件为 ❌；各 `msgtype` 的接收字段表；`sampleImageMsg` / `sampleFile` 模板参数）、[S27]（= [S45]）、[S31]（`robotCode` 在机器人保存发布后于开发者后台查看）
+
+### SDK 与仓库来源
+
+格式：`包名@版本:路径:行号` / `仓库 @ commit:路径:行号`。
+
+- **[S47]** `dingtalk-stream@2.1.4:dist/client.mjs:86-96`（`getAccessToken`：旧版 GET、secret 拼 URL、axios 无超时、不缓存、返回 `any`）；`dist/constants.mjs:2`（`GET_TOKEN_URL = "https://oapi.dingtalk.com/gettoken"`）；`dist/constants.d.ts:9-31`（`RobotMessageBase` 声明 `robotCode: string`，`RobotMessage` 只有 `RobotTextMessage`）
+- **[S48]** `dsh-im @ 608e46cf:docs/方案/Issue-211-钉钉群聊与私聊引用附件修复方案.md:113-120`（§4.2 下载路径表：`downloadCode` / `pictureDownloadCode` 是最小主路径）、`:204-206`（§9.1 真机确认的引用字段：文件 `downloadCode` / `fileName` / `fileId` / `spaceId`，图片 `downloadCode`，richText 条目 `msgType` / `content`）、`:225-231`（§9.3 真机下载证据；音频 / 视频 / 多图未真机验证）
+- **[S49]** `dsh-im @ 608e46cf:test/channels/dingtalk/dingtalk-bridge.test.mjs:66-94`（`repliedMsg` richText 夹具）、`:355-369`（引用各类型的 `content`：私聊对象 / 群聊 JSON 字符串）、`:558-594`（原生 `file` 的 `content` 是 JSON 字符串且带 `spaceId` / `fileId`；`robotCode` 透传给下载）、`:1066-1083`（richText 的 `pictureDownloadCode` 与嵌套 `text.content`）、`:1085`（群聊先判 @ 再下载）
+- **[S50]** `dsh-im @ 608e46cf:src/channels/dingtalk/dingtalk-bridge.mjs:185-194`（`parsedMessageContent`）、`:196-208`（`richTextEntries` / `richTextEntryText`）、`:210-219`（`downloadCodeFor` / `dingtalkImageEntries`）、`:232-254`（`dingtalkReplyMessage`：`msgType → type` 归一、外层 `robotCode`）、`:256-313`（`dingtalkReplyReference`）、`:316-350`（`prepareDingtalkReplyAttachments`：命令之后、去重、预取、缺码即失败）、`:353-408`（`dingtalkInboundMessage`）、`:430-440`（`robotTarget`：`robotCode ?? clientId`，单聊 `userIds: [sender]`）
+- **[S10]** 补充行号：`dsh-im @ 608e46cf:src/channels/dingtalk/dingtalk-api.mjs:153-165`（`secureDingtalkDownloadUrl`：http → https）、`:303-351`（`requestMultipart`，60 s）、`:367-369`（`dingtalkFileType`）、`:498-523`（`accessToken` 缓存：提前 60 秒、并发合并）、`:590-630`（`messageFileDownloadUrl`）、`:697-782`（`sendArtifact`：token → multipart 上传 → 接口方式发送）、`:868-942`（`downloadImage` / `downloadFile`：整读）、`:1179-1197`（`sendFile` / `sendImage`）

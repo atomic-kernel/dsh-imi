@@ -655,7 +655,7 @@ function shortId(id: string): string {
 
 /**
  * 渲染窗口内行集：首行「会话树（N 个会话）：」+ 根会话行；行 = `<n>  u|a <preview>`
- * （a 行无文本用 noBody）；分支头只在「该分支在窗口内出现自有行」时、其首行之前
+ * （u / a 行没有文字时都用 noBody——纯媒体的用户消息，media.md §6）；分支头只在「该分支在窗口内出现自有行」时、其首行之前
  * 输出（`├|└ 分支 <短id>（从 #<锚行号> 后分叉）`，无锚省略括号）；`· 当前` 标
  * 当前会话行（根行/分支头）；`◀` 标当前行（在窗内时）。缩进：根行 4、行 6+2*深度、
  * 分支头 = 父行缩进。树整体不做段落化改写（调用方决定 plain 原样或 markdown 代码块）。
@@ -684,7 +684,7 @@ export function renderTreeText(
       )
     }
     const indent = ' '.repeat(6 + 2 * row.depth)
-    const preview = row.preview !== '' ? row.preview : (row.kind === 'a' ? labels.noBody : '')
+    const preview = row.preview !== '' ? row.preview : labels.noBody
     lines.push(
       `${indent}${row.line}  ${row.kind} ${preview}`
       + `${row.line === model.currentLine ? ` ${labels.cursor}` : ''}`,

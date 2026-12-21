@@ -2,9 +2,11 @@
 // session/input/interactions/backend 接成一个运行时，并负责失败清理与一次性的 shutdown。
 //
 // 装配顺序（design output-flow §4 / backend-contract §10）：
-//   装配完成（含事件队列与处理循环已启动）→ backend.start(config, { logger, input })。
+//   装配完成（含事件队列与处理循环已启动）→ backend.start(config, { logger, input, stage })。
 //   早到的入站消息在 start 期间只入队，排在队列头按序处理（取代旧 startup gate 与
 //   port.mjs bind/unbind 机制；TS 化后同路径不变）。
+// 入站回调（backend-contract §2）：气泡 / 引用非法 → 先删两者里合法 path 部件的暂存文件再 warn + 忽略；
+// 已关闭 → 忽略并删暂存文件；合法 → 同步入队 { type:'inbound', bubble, quote }（quote 缺省归一为 []）。
 //
 // 零 DSH import：全部宿主能力经 ctx 与 modules 注入。模块工厂由 src/index.mjs
 // 组装（composition root）；单测传入 fake modules，不加载真实 session/input/interactions。
@@ -16,7 +18,8 @@ import type { SessionController } from './session/controller.js'
 import type { Interactions } from './interactions/index.js'
 import type { InputController } from './input/index.js'
 import type { PresetController } from './presets/index.js'
-import type { BackendModule } from './backends.js'
+import { createStage, type Stage } from './input/stage.js'
+import { isBubble, type BackendModule } from './backends.js'
 import type { ParsedConfig } from './config.js'
 import type { RenderFn } from './output/machine.js'
 import type { FooterFn } from './output/machine.js'
@@ -32,6 +35,8 @@ export interface ModuleFactories {
   createInteractions: typeof import('./interactions/index.js').createInteractions
   createInputController: typeof import('./input/index.js').createInputController
   createPresetController?: typeof import('./presets/index.js').createPresetController
+  /** 入站媒体暂存（media.md §4.4）；缺省真实实现，测试注入临时目录。 */
+  createStage?: typeof createStage
   render: RenderFn
   footer: FooterFn
   formatCtx: (used: number | undefined, window: number | undefined) => string
@@ -149,6 +154,8 @@ export async function createRuntime({ ctx, raw, core, modules }: {
 
   // 事件队列先行：machine 的 send actor 完成结果要 pushEvent 回队（design §5）。
   const events = modules.createEventQueue()
+  // 入站暂存目录归属本进程；shutdown 在 backend.stop() 之后整目录删（否则在途 stage 会在删除后重建文件）。
+  const stage: Stage = (modules.createStage ?? createStage)()
 
   let machine: Core | undefined
   let session: SessionController | undefined
@@ -204,7 +211,7 @@ export async function createRuntime({ ctx, raw, core, modules }: {
     switch (event?.type) {
       case 'inbound':
         if (closed) return undefined
-        return input!.handleInput(event.text)
+        return input!.handleInput(event.bubble, event.quote)
       case 'host':
         if (closed) return undefined
         return machine!.handleHostEvent(event as HostEvent)
@@ -231,14 +238,18 @@ export async function createRuntime({ ctx, raw, core, modules }: {
     step(() => machine?.sendRealtime(text), 'event loop error bubble')
   }
 
-  /** backend input 回调（backend-contract §2）：同步入队、永不 reject、非字符串 warn+忽略。 */
-  function inputCallback(text: unknown): void {
-    if (typeof text !== 'string') {
-      warn('dsh-imi: input callback expects a string; ignored')
-      return undefined
+  /** backend input 回调（backend-contract §2）：同步入队、永不 reject；非法气泡 warn + 忽略，暂存文件都删。 */
+  function inputCallback(bubble: unknown, quote?: unknown): void {
+    if (closed) {
+      stage.discardStaged(bubble, quote)
+      return
     }
-    events.push({ type: 'inbound', text })
-    return undefined
+    if (!isBubble(bubble) || (quote !== undefined && !isBubble(quote))) {
+      stage.discardStaged(bubble, quote)
+      warn('dsh-imi: input callback expects a bubble; ignored')
+      return
+    }
+    events.push({ type: 'inbound', bubble, quote: quote ?? [] })
   }
 
   const loop = modules.createEventLoop({
@@ -264,6 +275,7 @@ export async function createRuntime({ ctx, raw, core, modules }: {
     step(unwireInteractions, 'interactions.unwire')
     step(unwireMachine, 'machine.unwire')
     await stepAsync(() => session?.release(), 'session.release')
+    await stepAsync(() => stage.cleanup(), 'stage.cleanup')
   }
 
   try {
@@ -271,7 +283,7 @@ export async function createRuntime({ ctx, raw, core, modules }: {
       logger,
       config: { toolSettleDelayMs: core.toolSettleDelayMs, outputIntervalSec: core.outputIntervalSec },
       prefsSnapshot: () => session!.prefsSnapshot(),
-      send: (text) => backend.imi_backend_send(text),
+      send: (bubble) => backend.imi_backend_send(bubble),
       pushEvent: (event) => events.push(event),
       render: modules.render,
       footer: modules.footer,
@@ -313,6 +325,7 @@ export async function createRuntime({ ctx, raw, core, modules }: {
       output: machine,
       interactions,
       presentation: { formatCtx: modules.formatCtx },
+      discardStaged: stage.discardStaged,
     })
     assertRuntimePieces({ machine, session, interactions, input })
 
@@ -326,7 +339,7 @@ export async function createRuntime({ ctx, raw, core, modules }: {
       warn(`dsh-imi: event loop crashed: ${reasonOf(error)}`)
     })
 
-    await backend.imi_backend_start(raw, { logger, input: inputCallback })
+    await backend.imi_backend_start(raw, { logger, input: inputCallback, stage: stage.stage })
     started = true
   } catch (error) {
     await cleanupPartial()
@@ -346,6 +359,7 @@ export async function createRuntime({ ctx, raw, core, modules }: {
       step(unwireInteractions, 'interactions.unwire')
       step(unwireMachine, 'machine.unwire')
       await stepAsync(() => backend.imi_backend_stop(), 'backend.stop')
+      await stepAsync(() => stage.cleanup(), 'stage.cleanup') // backend.stop 之后：不再有在途 stage
       await stepAsync(() => session?.release(), 'session.release')
     })()
     return closing

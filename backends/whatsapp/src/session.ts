@@ -1,9 +1,10 @@
-// 与 Baileys 的一次连接（设计 §3.1、whatsapp-env-credentials.md §4、§6）：本 backend 唯一接触 Baileys 的文件。
+// 与 Baileys 的一次连接（设计 §3.1、§14.4、§14.6、whatsapp-env-credentials.md §4、§6）：本 backend 唯一接触 Baileys 的文件。
 //
 // 模块顶层对 Baileys 只有一处 `import type`，编译后不存在；真正的加载是 loadBaileys 里的
 // `await import()`，所以没安装 Baileys 时本模块照样可以被加载。登录脚本也用这里的
 // loadBaileys、socketOptions 和 createMemoryKeyStore：它们只负责与协议库对接，不保存任何东西。
 
+import type { Readable } from 'node:stream'
 import type {
   AuthenticationState,
   SignalDataTypeMap,
@@ -11,6 +12,7 @@ import type {
   SignalKeyStore,
   SocketConfig,
   WASocket,
+  WAMessage,
 } from '@whiskeysockets/baileys'
 import { CREDENTIALS_ENV, LOGIN_COMMAND } from './config.js'
 import { log } from './log.js'
@@ -47,17 +49,32 @@ export interface SessionEvents {
 
 export interface Session {
   /**
-   * 发送一条文本。`messageId` 是调用方生成的消息 id。连接已结束或 `signal` 中止时立即 reject，
-   * 不等待 Baileys 返回。
+   * 发送一条内容。`messageId` 是调用方生成的消息 id；媒体消息另给 `mediaUploadTimeoutMs`（上传的空闲超时）。
+   * 连接已结束或 `signal` 中止时立即 reject，不等待 Baileys 返回。
    */
-  sendText(
+  send(
     jid: string,
-    text: string,
-    options: { messageId: string; signal: AbortSignal },
+    content: SendContent,
+    options: { messageId: string; signal: AbortSignal; mediaUploadTimeoutMs?: number },
   ): Promise<{ key?: { id?: string } } | undefined>
+  /**
+   * 下载一条媒体消息（`{ key, message }`）的正文：解密后的流边下载边吐出，MAC 校验在流末尾，
+   * 所以消费者必须把流错误当作失败。媒体过期时协议库自动请求发送方重传一次。
+   * 连接已结束或 `signal` 中止时立即 reject；流拿到之后的中止由消费者 `destroy()`。
+   */
+  downloadMedia(message: unknown, options: { signal: AbortSignal }): Promise<Readable>
   /** 幂等。调用 socket.end()，不调用 logout()（后者会移除手机上的关联设备）。 */
   end(): Promise<void>
 }
+
+/**
+ * 发送的内容：一段文字、一张图片或一个文档（设计 §14.6）。图片 / 文件只给流，Baileys 逐 chunk 读取，
+ * 本 backend 不把文件读入内存。
+ */
+export type SendContent =
+  | { text: string }
+  | { image: { stream: Readable }; mimetype: string }
+  | { document: { stream: Readable }; mimetype: string; fileName: string }
 
 export interface OpenSessionDeps {
   /**
@@ -293,6 +310,8 @@ export async function openSession({
       warn(`处理 Baileys 事件时出错（${reasonOf(error)}）`)
     }
   }
+  /** 下载上下文里的 logger：协议库在重传时会用它记日志，形状必须是 pino 的，所以不能用核心注入的 logger。 */
+  const sdkLogger = silentLogger()
 
   const end = (): Promise<void> => {
     ended = true
@@ -338,9 +357,25 @@ export async function openSession({
   })
 
   return {
-    async sendText(jid, text, { messageId, signal }) {
+    async send(jid, content, { messageId, signal, mediaUploadTimeoutMs }) {
       if (ended) throw new Error('whatsapp session closed')
-      return raceAbort(socket.sendMessage(jid, { text }, { messageId }), signal)
+      return raceAbort(
+        socket.sendMessage(jid, content, { messageId, ...(mediaUploadTimeoutMs === undefined ? {} : { mediaUploadTimeoutMs }) }),
+        signal,
+      )
+    },
+    async downloadMedia(message, { signal }) {
+      if (ended) throw new Error('whatsapp session closed')
+      const target = message as WAMessage
+      return raceAbort(
+        socket.downloadMediaMessage(
+          target,
+          'stream',
+          { options: { signal } },
+          { reuploadRequest: (stale) => socket.updateMediaMessage(stale), logger: sdkLogger },
+        ),
+        signal,
+      )
     },
     end,
   }

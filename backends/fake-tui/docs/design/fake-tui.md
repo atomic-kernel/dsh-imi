@@ -1,5 +1,7 @@
 # fake-tui backend 设计
 
+> **媒体切换（2026-12）**：本 backend 已按 [backend 合同 §16](../../../../docs/design/backend-contract.md) 切为 Bubble——`input(bubble, quote?)`，入站引用作为独立 quote 气泡交给核心（不加 `> `）；`imi_backend_send(bubble)` 经 `backends/shared/src/bubble.ts` 的 `bubbleToText` 降级发送（媒体暂以占位文本代替，不记日志）。文中 `quoteBlock` / `buildQuote` / `input(quote + body)` / `send(text)` / “非字符串入参”的描述为切换前写法；真实媒体收发在本 backend 的媒体阶段实现时更新。
+
 > 状态：设计稿第 2 版，已按审核意见修订并实现（实现中的小调整已同步进来）。依据：[backend 合同](../../../../docs/design/backend-contract.md)、
 > [backends/README.md](../../../README.md)、[现状梳理](../research/fake-tui.md)（下文「梳理 §n」指它）。
 > 本文覆盖三部分的 TypeScript 重写：backend 本体（`src/`）、假聊天服务器（`app/chat-server/`）、
@@ -79,7 +81,7 @@ backends/fake-tui/
   `process.env` 只在 `parseConfig` 里读。没有任何第三方依赖或平台 SDK。
 - `app/` 的两个程序从 `src/protocol/` import 协议代码（相对路径 `../../../src/protocol/index.js`），
   依赖方向与现在相同：服务器、客户端 → 协议模块；backend 不 import `app/`。
-- TypeScript 源文件按 `backends/tsconfig.json` 就地编译成同名 `.js`，相对 import 一律写 `.js` 后缀、
+- TypeScript 源文件按根 `tsconfig.build.json` 镜像编译到 `dist/backends/fake-tui/` 下的同名 `.js`，相对 import 一律写 `.js` 后缀、
   类型用 `import type`（`verbatimModuleSyntax`）。
 
 不建的抽象：没有「平台接口」层，`runtime.ts` 直接调用 `client.request(...)`；没有事件系统或状态机；
@@ -447,7 +449,7 @@ backend 只登录、不注册。创建账号的两种办法（都写进用户 RE
 ### 10.3 `main.ts`：命令行
 
 ```text
-node backends/fake-tui/app/chat-server/src/main.js [--host 127.0.0.1] [--port 7474] [--data ./data] [--seed]
+node dist/backends/fake-tui/app/chat-server/src/main.js [--host 127.0.0.1] [--port 7474] [--data ./data] [--seed]
 ```
 
 - 启动后打印：监听地址、数据目录、启动客户端的命令行；`--seed` 生效时打印创建的账号与密码。
@@ -464,8 +466,8 @@ node backends/fake-tui/app/chat-server/src/main.js [--host 127.0.0.1] [--port 74
 ## 11. 终端聊天客户端
 
 ```text
-node backends/fake-tui/app/chat-tui/src/main.js --server 127.0.0.1:7474 --user alice --pass pass1234
-node backends/fake-tui/app/chat-tui/src/main.js --register --user bob --display 鲍勃 --pass pass5678
+node dist/backends/fake-tui/app/chat-tui/src/main.js --server 127.0.0.1:7474 --user alice --pass pass1234
+node dist/backends/fake-tui/app/chat-tui/src/main.js --register --user bob --display 鲍勃 --pass pass5678
 ```
 
 - 去掉交互式询问用户名和密码：参数不全时打印用法并退出。这是本机的假账号，密码写在命令行里没有风险。
@@ -535,7 +537,7 @@ interface ViewState {
 
 1. **简介与能力**：本地假聊天服务器 + 终端客户端 + 默认 backend；私聊、群聊（需要 @bot）、引用、
    `/set-window-here`；不支持图片、话题、Markdown 渲染。
-2. **前置条件**：Node ≥ 22；已经安装 dsh（`setup-profile` 会执行 `dsh plugin add`）；仓库源码目录
+2. **前置条件**：Node `^24.22.3 || >=26.13.1`；已经安装 dsh（`setup-profile` 会执行 `dsh plugin add`）；仓库源码目录
    （服务器和客户端不随 npm 包发布）；在仓库里执行 `npm install --include=dev && npm run build`——
    在 `NODE_ENV=production` 的环境里 npm 会跳过开发依赖，不加 `--include=dev` 就没有 TypeScript 编译器；
    不需要任何真实 IM 账号。
@@ -549,9 +551,9 @@ interface ViewState {
 
    ```sh
    # 终端 1：假聊天服务器，创建演示账号和群「研发」
-   node backends/fake-tui/app/chat-server/src/main.js --seed
+   node dist/backends/fake-tui/app/chat-server/src/main.js --seed
    # 终端 2：聊天客户端，扮演 alice
-   node backends/fake-tui/app/chat-tui/src/main.js --user alice --pass pass1234
+   node dist/backends/fake-tui/app/chat-tui/src/main.js --user alice --pass pass1234
    # 终端 3：dsh
    DSH_IMI_USERNAME=dshbot DSH_IMI_PASSWORD=botpass1234 dsh --profile dsh-imi-fake-tui
    ```
@@ -573,8 +575,8 @@ interface ViewState {
 
 ## 14. 测试计划
 
-全部写在 `backends/fake-tui/tests/*.test.ts`，用 `node:test` 与 `node:assert/strict`，编译后由
-`node --test backends/fake-tui/tests/*.test.js` 运行。三类替身：
+全部写在 `backends/fake-tui/tests/*.test.ts`，用 `node:test` 与 `node:assert/strict`，不编译，由
+`node --import tsx/esm --test backends/fake-tui/tests/*.test.ts` 运行。三类替身：
 
 - **fake `ChatClient`**（`tests/helpers.ts`）：`request` 记录 `{ type, data, timeoutMs }` 后交给测试给的
   `onRequest` 脚本（成功、失败、挂起、按 `timeoutMs` 超时）；`emit(event, data)` 用创建 client 时传入的

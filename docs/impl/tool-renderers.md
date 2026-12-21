@@ -1,7 +1,7 @@
 # 工具渲染模块化与内容型输入工具渲染
 
 > 状态：已实现（v2，双评审意见已并入，裁决见 §8；代码评审后的修正：结果气泡路径只对内容型工具传 argsRaw、确认句按首行比对、查表用 Object.hasOwn、read/present 专属函数移回各自文件）
-> 需求基线：[工具与渲染](../requirements/tools-and-rendering.md) §1–§7、§11、§13、§14 与 `docs/requirements/tools/*.md`（16 个专用工具一工具一文件）。
+> 需求基线：[工具与渲染](../requirements/tools-and-rendering.md) §1–§7、§11、§13、§14 与 `docs/requirements/tools/*.md`（17 个专用工具一工具一文件）。
 > 取代：[thinking-width-and-tool-rendering](thinking-width-and-tool-rendering.md) 中关于 todo_write / apply_patch 渲染格式、非预期调用例外、失败标记的描述（A/B 两项仍有效）。
 
 ## 1. 目标
@@ -30,6 +30,7 @@ src/output/
    ├─ content.ts      内容型工具的共用适配器：视图 → { call, section }，预算/宽度/包裹/拼接/失败
    ├─ types.ts        内容型工具的视图接口
    ├─ bash.ts read.ts glob.ts grep.ts present.ts job_output.ts job_kill.ts job_list.ts   （原样搬迁）
+   ├─ pwsh.ts          pwsh 与 bash 同形（DSH 侧 deliberate twin）：bash.ts 的 defineShellTool 工厂，只换工具名与 fence 语言
    └─ write.ts edit.ts apply_patch.ts todo_write.ts subagent.ts send_message.ts create_goal.ts update_goal.ts
 ```
 

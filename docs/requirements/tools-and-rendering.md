@@ -105,7 +105,7 @@
 - 没并入结果时先发出的气泡，它的内容同样按这套预算裁剪；之后的结果气泡里确认句不占额度，错误文本占额度。
 - 行数的计算：先去掉文本末尾的全部换行，再按换行分行；来自参数的行（write 的 `content`、edit 的 `old_string` / `new_string`、`prompt`、`message`）保留空行，空行占额度。错误文本、goal 的 `objective`、apply_patch 的上下文行里的空行同样保留并占额度，只有 `meta.diffs` 跳过空行。去掉末尾换行对每个文本字段分别进行（如 `old_string` 为 `a\n\n` 时只显示 `-a`）。
 - 宽度的计算：按显示后的整行计算，`-`、`+`、待办符号、状态字母等前缀都计入；超过 `toolResultsLineWidth` 时保留前 N 个字符（N 为该宽度）并在末尾加 `...`，`...` 不计入 N。`argsLineWidth` 对调用头里的每个短字段（文件名、agent 名、描述、apply_patch 的每个路径、update_goal 的 action）分别生效；todo_write 调用头里的确认句和 apply_patch 的 `N 个文件` 不截断。`argsLineWidth` 超出时同样保留前 N 个字符再加 `...`。确认句、状态句和 apply_patch 结果气泡里的文件行不做宽度截断。
-- 其它工具：`/show-tools` 的行数只对 bash 等命令类工具的命令行生效（见 [bash](tools/bash.md)）；`/show-tools-result` 的行数是结果正文的预算，`-1` 不限制，`0` 只显示头部（以及不占预算的状态行/错误标记/宿主文本/glob-grep total 标记）；各工具的细则见各自文档的「预算分配」。
+- 其它工具：`/show-tools` 的行数只对 bash 等命令类工具的命令行生效（见 [bash](tools/bash.md)、[pwsh](tools/pwsh.md)）；`/show-tools-result` 的行数是结果正文的预算，`-1` 不限制，`0` 只显示头部（以及不占预算的状态行/错误标记/宿主文本/glob-grep total 标记）；各工具的细则见各自文档的「预算分配」。
 
 ## 2. 分隔与拼接
 
@@ -127,17 +127,18 @@
 ## 3. 专用工具索引
 
 
-以下 16 个工具做专门格式，各自的调用头、内容、结果文本、各情形的渲染、退回通用渲染的情形、预算分配与已知限制见 `tools/` 下一工具一文件；本文只写对所有工具生效的通用规则（§1、§2、§6、§7）。
+以下 17 个工具做专门格式，各自的调用头、内容、结果文本、各情形的渲染、退回通用渲染的情形、预算分配与已知限制见 `tools/` 下一工具一文件；本文只写对所有工具生效的通用规则（§1、§2、§6、§7）。
 
 | 工具 | 一句话说明 |
 |---|---|
 | [bash](tools/bash.md) | 调用头是命令行（`/show-tools` 的行数只对它这类命令类工具生效）；结果拆成 stdout/stderr，末尾的状态行不占行数额度 |
+| [pwsh](tools/pwsh.md) | 与 bash 同形的命令类工具：调用头是命令行，结果拆成 stdout/stderr，末尾的状态行不占行数额度；只差工具名与多行命令的 fence 语言 |
 | [read](tools/read.md) | 调用头带文件名；内容是读取到的文件内容 |
 | [write](tools/write.md) | 内容型输入工具：内容是修改前后的对比行，新建文件时是写入内容的 `+` 行；确认句 `Created file` / `Updated file` 留在内容后面 |
 | [edit](tools/edit.md) | 内容型输入工具：内容是 `-`/`+` 对比行；成功句留在内容后面 |
 | [glob](tools/glob.md) | 调用头是「查找模式 in 目录」；内容每行一个路径，被截断时末尾带总数标记 |
 | [grep](tools/grep.md) | 调用头是「查找模式 in 目录 (文件过滤)」；内容按文件分组，每行「行号: 内容」 |
-| [present](tools/present.md) | 调用头是本次呈递的文件数；内容每个文件一行「路径 — 说明」 |
+| [present](tools/present.md) | 调用头是本次呈递的文件数；内容每个文件一行「路径 — 说明」；可读的文件另作为文件部件发送（见 [媒体](media.md)） |
 | [job_output](tools/job_output.md) | 调用头是任务 id（等待时加 `(wait)`）；内容是任务的增量输出，末尾的 `[status: ...]` 是状态行 |
 | [job_kill](tools/job_kill.md) | 调用头是任务 id；内容是宿主返回的文本 |
 | [job_list](tools/job_list.md) | 调用头只有工具名；内容每行一个后台任务 |
@@ -148,7 +149,7 @@
 | [create_goal](tools/create_goal.md) | 内容型输入工具：内容是目标描述，只来自结果，结果到达后才显示 |
 | [update_goal](tools/update_goal.md) | 内容型输入工具：调用头带动作（如 `pause`）；内容是「阶段 · 目标描述」一行 |
 
-- 8 个内容型输入工具（write、edit、apply_patch、todo_write、subagent、send_message、create_goal、update_goal）的内容是模型给出的输入或目标结果，按 §1 的结果规则显示；其它 8 个工具的调用和成功结果维持现有渲染（§15）。
+- 8 个内容型输入工具（write、edit、apply_patch、todo_write、subagent、send_message、create_goal、update_goal）的内容是模型给出的输入或目标结果，按 §1 的结果规则显示；其它 9 个工具的调用和成功结果维持现有渲染（§15）。
 - 问卷（`ask_user_question`）不走工具卡，见第 12 节；清单之外的其它工具用通用渲染（§4）。
 
 ## 4. 通用工具
@@ -308,7 +309,7 @@ markdown：
 - 内容型输入工具的结果气泡只放确认句、状态句或错误，不重复内容；确认句和状态句一律保留，唯一的例外是 apply_patch 正常成功时的 `Success. Updated the following files:`，结果气泡里改为只放文件行（见 [apply_patch](tools/apply_patch.md)）。apply_patch 的结果气泡放文件行与状态句；create_goal / update_goal 的内容只来自结果，出现在这里（同样受 `/show-tools-result` 的正则和行数控制，见 [create_goal](tools/create_goal.md)、[update_goal](tools/update_goal.md)）。
 - 其它工具的结果气泡沿用现有规则，body 复用各自的结果规则：通用为 `(no output)`/文本，bash、read、glob、grep、present、job_output、job_kill、job_list 见 `tools/` 下各自文档；错误加标记（§6）。
 - 结果气泡没有调用参数：read 的文件名只能来自 `meta.path`/信封；present 只显示结果里的路径，不显示调用参数中的 description；job_output 仍保留末尾 `[status: ...]` 状态行，job_kill/job_list 的结果气泡只有正文。内容取自调用参数的内容型输入工具（write、edit、apply_patch、todo_write、subagent、send_message）的内容只在先发出的调用气泡里显示，结果气泡不根据结果合成内容。
-- 可见性：调用不可见时结果不显示；其它工具在 `/show-tools` 或 `/show-tools-result` 任一不匹配时结果气泡为空；内容型输入工具在 `/show-tools-result` 正则不匹配或行数为 0 时，内容、错误文本和标记不显示，如果结果气泡只剩 `[工具结果] <工具名>(callId: …)` 一行，这一行仍然发出。
+- 可见性：调用不可见时结果不显示；其它工具在 `/show-tools` 或 `/show-tools-result` 任一不匹配时结果气泡为空（例外：present 可读的 `Presented` 文件仍作为文件部件发送，不受两个开关控制，见 [媒体](media.md) §2.2）；内容型输入工具在 `/show-tools-result` 正则不匹配或行数为 0 时，内容、错误文本和标记不显示，如果结果气泡只剩 `[工具结果] <工具名>(callId: …)` 一行，这一行仍然发出。
 - 空结果：通用 `(no output)`；bash/read 同各自文档；write/edit 空结果 `(no output)`。
 - `/show-tools-result` 行数为 0：通用/read/glob/grep/present/job_kill/job_list 只显示头部；job_output 显示头部+状态行；bash 显示头部+状态；write/edit 显示头部+确认句；错误显示头部+标记。
 
@@ -485,7 +486,7 @@ source → 标签映射（哪些来源展示见 [完整块与输出顺序](outpu
 - 来自新旧对比（`meta.diffs`）的 diff 行只显示非空行；对比数据无法区分“零行”和“单个空行”，单个空行会丢失。
 - 结果气泡（C）没有调用参数：read 的文件名只能来自结果里的路径或信封；present 只显示路径，不显示调用参数里的 description。write / edit / apply_patch / todo_write / subagent / send_message 的内容只在先发出的调用气泡里显示，结果气泡不根据结果合成内容。
 - glob/grep 的结构化 meta 缺失时回退宿主文本，可能显示完整的 `(Showing ...)`/spill 行。
-- present 不读文件系统，因此不显示 dsh-tui 文件卡里的大小/修改时间；依赖结果文本的 `Presented <path>` 行。
+- present 的渲染不读文件系统，因此不显示 dsh-tui 文件卡里的大小/修改时间；依赖结果文本的 `Presented <path>` 行。可读的 `Presented` 路径另作为文件发送，不受 `/show-tools-result` 控制。
 - glob/grep 的 `... (<total> total)` 标记不占行数额度，与普通正文行预算不同。
 - job_output 的状态行依赖宿主结果末尾恰好是 `[status: ...]`；格式变化时回退普通正文，状态行可能被行数预算截断。
 - job_kill/job_list 正文保持宿主文本：job_list 的尾部 job 可能被行数预算截断，job_kill 的 already-finished 状态是句内文本，不做单独状态行处理。
@@ -496,8 +497,8 @@ source → 标签映射（哪些来源展示见 [完整块与输出顺序](outpu
 
 ## 14. 不变量
 
-1. bash 现在解析末尾状态行，并按文本约定拆分 stdout/stderr；非零 exit 不算工具错误。
-2. glob/grep 优先使用结构化搜索 meta（paths/matches），present 优先使用 args.files + `Presented` 行；三者都不读文件系统。
+1. bash / pwsh 解析末尾状态行，并按文本约定拆分 stdout/stderr；非零 exit 不算工具错误。
+2. glob/grep 优先使用结构化搜索 meta（paths/matches），present 优先使用 args.files + `Presented` 行；三者的渲染都不读文件系统（present 的文件部件发送是核心在渲染之外的行为）。
 3. job_output 的 `[status: ...]`（以及紧邻的 `[output truncated]`）是预算外状态行；job_kill/job_list 正文保持宿主文本。
 4. 工具参数/结果的行数/截断可配置；`...` 不占预算；glob/grep 的 total 标记也不占行数额度。
 5. 问卷不重复普通工具卡，且不受 `/show-*` 影响；子 agent 内部 transcript 不搬进主窗口。

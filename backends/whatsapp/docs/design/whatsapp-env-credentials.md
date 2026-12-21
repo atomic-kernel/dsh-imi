@@ -34,7 +34,7 @@
 
 ## 3. 登录脚本 `login/login.ts`
 
-用法：`node backends/whatsapp/login/login.js [--timeout <seconds>] [--help]`。`--auth-dir` 删除；`--timeout`、`--help` 和退出码不变。
+用法：`node dist/backends/whatsapp/login/login.js [--timeout <seconds>] [--help]`。`--auth-dir` 删除；`--timeout`、`--help` 和退出码不变。
 
 1. `loadBaileys()` 之后新建登录状态：`creds = sdk.initAuthCreds()`；`keys = createMemoryKeyStore()`，与运行时共用同一个函数（§4）。
 2. 用 `socketOptions(sdk, { creds, keys })` 创建 socket。二维码、扫码后 515 的重建（最多 3 次）、440、其它断开、整体超时、Ctrl+C 的处理与 `whatsapp.md` §6.2 相同。401 的提示不再提凭据目录，改为「请重新运行本脚本」。
@@ -92,7 +92,7 @@
 - **信号**：`messages.upsert` 里 `messageStubType` 为 CIPHERTEXT 的消息。数值由 `session.ts` 在建连时从 `sdk.proto.WebMessageInfo.StubType.CIPHERTEXT` 读取，backend 不写死数字（原因见 §8.5）。`session.ts` 用 `message(raw, appended, undecryptable)` 的第三个参数把结果告诉 runtime。
 - **计数**：runtime 在处理一条消息的最前面判断它，早于「补投的消息是否太旧」的判断，因为重启后离线期间的消息都是补投的，它们无法解密时同样要告警。计数之后忽略这条消息，不调用 `input`。其它类型的 `messageStubType` 仍然静默忽略。
 - **节流**：本次运行中第一次出现时立即记一条 warn；之后每 `UNDECRYPTABLE_WARN_INTERVAL_MS`（60 秒）最多记一条，每条都带累计条数。计数在进程的生命周期内累计，重连不清零。
-- **文案**：`有消息因为无法解密而丢失（本次运行累计 N 条）。请停止 dsh，重新运行 node backends/whatsapp/login/login.js 扫码登录，用它输出的新值替换环境变量 DSH_IMI_WHATSAPP_CREDENTIALS 后再启动 dsh`。
+- **文案**：`有消息因为无法解密而丢失（本次运行累计 N 条）。请停止 dsh，重新运行 node dist/backends/whatsapp/login/login.js 扫码登录，用它输出的新值替换环境变量 DSH_IMI_WHATSAPP_CREDENTIALS 后再启动 dsh`。
 - 协议库遇到解密失败时会先向发送方请求重发，然后才抛出这条占位消息（§8.5），所以累计数是上限，不代表每一条都永久丢失。
 
 ## 7. 测试计划

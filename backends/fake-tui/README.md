@@ -23,7 +23,7 @@
 
 ## 2. 前置条件
 
-- Node.js 22 或更新版本。
+- Node.js `^24.22.3 || >=26.13.1`。
 - 已经安装 dsh 命令行（创建 profile 的脚本会执行 `dsh plugin add`）。
 - dsh-imi 的**源码目录**：假聊天服务器和客户端不随 npm 包发布，只能在仓库里运行。
 - 在仓库目录里安装依赖并编译。设置了 `NODE_ENV=production` 时 npm 会跳过开发依赖，而编译需要的
@@ -34,7 +34,7 @@
   npm run build
   ```
 
-  `npm run build` 会把 `backends/fake-tui/**/*.ts` 就地编译成同名 `.js`；下文的命令运行的都是编译产物。
+  `npm run build` 会把 `backends/fake-tui/` 下 `src/` 与 `app/` 里的 `.ts` 编译到 `dist/backends/fake-tui/` 下的对应位置；下文的命令运行的都是编译产物。
 - 不需要任何真实 IM 账号，也不需要额外安装任何依赖。
 
 ## 3. 注册与登录
@@ -54,7 +54,7 @@
 2. **自己注册**：用客户端注册一个账号并进入聊天界面：
 
    ```sh
-   node backends/fake-tui/app/chat-tui/src/main.js --register --user dshbot --display 机器人 --pass botpass1234
+   node dist/backends/fake-tui/app/chat-tui/src/main.js --register --user dshbot --display 机器人 --pass botpass1234
    ```
 
    注册完成后按 `Ctrl+C` 退出客户端即可。
@@ -100,10 +100,10 @@ profile 的 `cordis.patch.yml` 里，dsh-imi 这一项的配置示例（`backend
 
 ```sh
 # 终端 1：假聊天服务器（默认监听 127.0.0.1:7474，数据保存在 ./data）。--seed 创建演示账号和群「研发」
-node backends/fake-tui/app/chat-server/src/main.js --seed
+node dist/backends/fake-tui/app/chat-server/src/main.js --seed
 
 # 终端 2：聊天客户端，用 alice 登录
-node backends/fake-tui/app/chat-tui/src/main.js --user alice --pass pass1234
+node dist/backends/fake-tui/app/chat-tui/src/main.js --user alice --pass pass1234
 
 # 创建 profile（一次性命令；默认配置就是 fake-tui）
 node scripts/setup-profile.mjs dsh-imi-fake-tui
@@ -172,3 +172,5 @@ DSH_IMI_USERNAME=dshbot DSH_IMI_PASSWORD=botpass1234 dsh --profile dsh-imi-fake-
 - 引用回复时，交给 DSH 的引用内容是被引用消息的全文，最多 4000 个单元。
 - 数据保存在服务器的数据目录（默认 `./data`）里，密码以哈希形式保存；删除这个目录可以重新开始。
 - 线协议（帧格式、请求、事件、错误码）的完整说明见 [设计文档 §3](docs/design/fake-tui.md)。
+
+> 图片 / 文件：本 backend 不做媒体支持，只做合同 §16 的签名切换（入站图片 / 文件被忽略、出站媒体以占位文本发送）；媒体支持的整体设计见 [docs/design/media.md](../../docs/design/media.md)。

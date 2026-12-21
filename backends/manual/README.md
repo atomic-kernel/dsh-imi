@@ -1,5 +1,7 @@
 # manual backend
 
+> **媒体切换（2026-12）**：本 backend 已按 [backend 合同 §16](../../docs/design/backend-contract.md) 切为 Bubble——`input(bubble, quote?)`，入站引用作为独立 quote 气泡交给核心（不加 `> `）；`imi_backend_send(bubble)` 经 `backends/shared/src/bubble.ts` 的 `bubbleToText` 降级发送（媒体暂以占位文本代替，不记日志）。文中 `quoteBlock` / `buildQuote` / `input(quote + body)` / `send(text)` / “非字符串入参”的描述为切换前写法；真实媒体收发在本 backend 的媒体阶段实现时更新。
+
 > `manual` 是只供测试使用的 dsh-imi backend：**测试进程本身就是 backend**。它没有平台连接、账号和消息协议，
 > 唯一的用途是让核心的 L4 测试（`tests/l4`）在同一个进程里驱动整个核心。不要在面向用户的 profile 里使用它。
 >
@@ -18,9 +20,9 @@ manual 把"平台"的两端都交给测试代码：
 
 ## 2. 前置条件
 
-- Node.js 22 或更高版本，不需要安装任何额外的依赖。
-- 使用前先在仓库根目录执行 `npm run build`。它会把 `backends/manual/src/index.ts` 就地编译成
-  `backends/manual/src/index.js`；核心的加载表和 L4 harness 都按 `src/index.js` 这个路径加载 manual，
+- Node.js `^24.22.3 || >=26.13.1`，不需要安装任何额外的依赖。
+- 使用前先在仓库根目录执行 `npm run build`。它会把 `backends/manual/src/index.ts` 编译成
+  `dist/backends/manual/src/index.js`；核心的加载表和 L4 harness 都按这个路径加载 manual，
   源码 `.ts` 不能直接被加载。
 
 ## 3. 注册与登录
@@ -49,7 +51,7 @@ profile 里只需要 `backend: manual`。manual 另外读取两个可选的配�
 
 ```js
 import { bindSink, getInput, imi_backend_send, imi_backend_start, imi_backend_stop, isStarted } from
-  '../../backends/manual/src/index.js'
+  '../../dist/backends/manual/src/index.js'
 
 const bubbles = []
 const unbind = bindSink((text) => {
@@ -78,7 +80,7 @@ unbind()
 
 ```sh
 npm run build
-node --test backends/manual/tests/*.test.js   # manual 自己的单元测试
+node --import tsx/esm --test backends/manual/tests/*.test.ts   # manual 自己的单元测试
 npm run test:l4                               # 核心的 L4 测试，经 manual 驱动整个核心
 ```
 
@@ -115,5 +117,5 @@ npm run test:l4                               # 核心的 L4 测试，经 manual
 - **`imi_backend_stop()`**：可以重复调用，未启动时调用不会有任何效果。stop 之后正在进行的 `send` 会在很短时间内
   以 `false` 结束，正在发送的回执会被放弃。
 - **日志**：全部通过核心注入的 `logger.warn` 输出，前缀为 `[dsh-imi:backend:manual]`。
-- **模块只有一个实例**：L4 harness 与核心加载的必须是同一份 `backends/manual/src/index.js`，harness 绑定的 sink
+- **模块只有一个实例**：L4 harness 与核心加载的必须是同一份 `dist/backends/manual/src/index.js`，harness 绑定的 sink
   才能作用于核心使用的那份 manual。这依赖 dsh 从仓库路径加载插件，以及 Node 默认的路径解析方式；详见设计文档 §0.2。

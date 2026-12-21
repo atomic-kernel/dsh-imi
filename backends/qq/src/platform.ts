@@ -18,6 +18,8 @@ export const INTENTS = 1 << 25
 export const ANCHOR_REJECTED_CODES: ReadonlySet<number> = new Set([40034128, 40034005, 304103])
 /** Treated as "this bot may not send Markdown". Not in the official code table; the SDK guide and dsh-im use it as that signal (research [S47][S24]). */
 export const MARKDOWN_REJECTED_CODE = 40034090
+/** Hard limit of every upload type (research [S50]). Larger parts are replaced by a placeholder without a request. */
+export const UPLOAD_MAX_BYTES = 200 * 1024 * 1024
 
 const TOKEN_PATH = '/app/getAppAccessToken'
 /** Same limit the SDK applies when it fetches a token. */
@@ -41,8 +43,8 @@ export interface QqTarget {
 export type QqBotEvent = 'ready' | 'resumed' | 'disconnected' | 'error' | 'message'
 
 /**
- * The capabilities the runtime needs from the SDK client. The real `QQBot`
- * instance satisfies it structurally; tests provide a fake.
+ * The capabilities the runtime needs from the SDK client. `createQqBot` wraps the
+ * real `QQBot` into this shape; tests provide a fake.
  */
 export interface QqBot {
   on(event: QqBotEvent, handler: (...args: never[]) => void): unknown
@@ -50,6 +52,15 @@ export interface QqBot {
   stop(): void
   sendText(target: QqTarget, content: string): Promise<unknown>
   sendMarkdown(target: QqTarget, content: string): Promise<unknown>
+  /**
+   * Uploads a local file and returns its `file_info`. The SDK routes by size: under 5 MB the whole file
+   * is read and sent as base64 (the platform's binary-upload limit, research [S51]), 5 MB and above go
+   * up in chunks and never sit in memory whole (research [S56]). `target` only supplies scope and
+   * targetId; `onProgress` runs after every chunk and stops the remaining ones when it throws.
+   */
+  uploadMedia(target: QqTarget, fileType: 1 | 4, localPath: string, fileName?: string, onProgress?: () => void): Promise<{ fileInfo: string; ttl: number }>
+  /** Sends one `msg_type: 7` media message; `target.msgId` present makes it a passive reply. */
+  sendMedia(target: QqTarget, fileInfo: string): Promise<unknown>
 }
 
 type FetchLike = (url: string, init?: RequestInit) => Promise<Response>
@@ -124,7 +135,31 @@ export async function verifyCredentials(
   log.warn(`${TAG} 暂时无法连接 QQ 开放平台（token 接口没有返回 access_token，HTTP ${response.status}），将在后台继续尝试`)
 }
 
-type SdkModule = { QQBot: new (options: QQBotOptions) => QqBot }
+/**
+ * The slice of the SDK client `createQqBot` adapts. The real `QQBot` satisfies it
+ * structurally (method parameters compare bivariantly, so `ReplyTarget` and our
+ * `QqTarget` agree); it is spelled out here so the test fake need not imitate the
+ * whole SDK class.
+ */
+interface SdkBot {
+  on: QqBot['on']
+  start: QqBot['start']
+  stop: QqBot['stop']
+  sendText: QqBot['sendText']
+  sendMarkdown: QqBot['sendMarkdown']
+  uploadMedia(opts: {
+    target: QqTarget
+    fileType: number
+    localPath: string
+    fileName?: string
+    srvSendMsg: boolean
+    onProgress?: () => void
+  }): Promise<{ file_info: string; ttl: number }>
+  mediaApi: { sendMediaMessage(scope: QqScope, targetId: string, fileInfo: string, creds: unknown, opts: { msgId?: string }): Promise<unknown> }
+  getCredentials(): unknown
+}
+
+type SdkModule = { QQBot: new (options: QQBotOptions) => SdkBot }
 type LoadSdk = () => Promise<SdkModule>
 
 const loadDefaultSdk: LoadSdk = () => import('@tencent-connect/qqbot-nodejs')
@@ -135,7 +170,12 @@ function sdkLogger(log: QqLogger): QQBotOptions['logger'] {
   return { info: () => {}, debug: () => {}, warn: forward, error: forward }
 }
 
-/** Lazily import the official SDK and build a client with its defaults corrected (design §3.1). */
+/**
+ * Lazily import the official SDK and build a client with its defaults corrected
+ * (design §3.1), wrapped into `QqBot` (design §12.6): the SDK's upload is called
+ * with `srv_send_msg: false` so the message is sent separately, passively when
+ * there is an anchor, and never counts against the active-message quota.
+ */
 export async function createQqBot(
   appId: string,
   appSecret: string,
@@ -148,7 +188,7 @@ export async function createQqBot(
   } catch (error) {
     throw new Error('dsh-imi qq: 无法加载 @tencent-connect/qqbot-nodejs，请确认已安装依赖（npm install）', { cause: error })
   }
-  return new sdk.QQBot({
+  const bot = new sdk.QQBot({
     appId,
     appSecret,
     intents: INTENTS,
@@ -159,4 +199,16 @@ export async function createQqBot(
     tokenBaseUrl: API_BASE,
     logger: sdkLogger(log),
   })
+  return {
+    on: (event, handler) => bot.on(event, handler),
+    start: (signal) => bot.start(signal),
+    stop: () => bot.stop(),
+    sendText: (target, content) => bot.sendText(target, content),
+    sendMarkdown: (target, content) => bot.sendMarkdown(target, content),
+    uploadMedia: async (target, fileType, localPath, fileName, onProgress) => {
+      const { file_info, ttl } = await bot.uploadMedia({ target: { scope: target.scope, targetId: target.targetId }, fileType, localPath, fileName, srvSendMsg: false, onProgress })
+      return { fileInfo: file_info, ttl }
+    },
+    sendMedia: (target, fileInfo) => bot.mediaApi.sendMediaMessage(target.scope, target.targetId, fileInfo, bot.getCredentials(), { msgId: target.msgId }),
+  }
 }

@@ -3,13 +3,15 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import type { Bubble } from '../../../src/backends.js'
 import * as backend from '../src/index.js'
+import { textBubble } from '../../shared/src/bubble.js'
 import { CREDENTIALS_ENV, LOGIN_COMMAND } from '../src/config.js'
 import { SDK_MISSING_MESSAGE } from '../src/session.js'
 import { createLogger } from './helpers.js'
 
 function context(): backend.BackendContext {
-  return { logger: createLogger(), input: () => undefined }
+  return { logger: createLogger(), input: () => undefined, stage: async () => '' }
 }
 
 /** 在 `run` 运行期间把凭据环境变量设为 `value`（undefined 表示删除），结束后恢复原值。 */
@@ -32,6 +34,7 @@ test('index: 只导出合同要求的三个函数', () => {
 test('index: 缺 logger 或 input 时 start 抛错', async () => {
   await assert.rejects(backend.imi_backend_start({}, undefined as unknown as backend.BackendContext), /missing context.logger/)
   await assert.rejects(backend.imi_backend_start({}, { logger: createLogger() } as unknown as backend.BackendContext), /missing context.input/)
+  await assert.rejects(backend.imi_backend_start({}, { logger: createLogger(), input: () => undefined } as unknown as backend.BackendContext), /missing context.stage/)
 })
 
 test('index: 未设置凭据环境变量时 start 抛出含变量名和登录命令的错误，此时还没有加载 Baileys', async () => {
@@ -69,7 +72,7 @@ test('index: 设置了凭据但没安装 Baileys 时 start 抛出带安装命令
 test('index: start 失败之后 send 返回 false，stop 没有副作用，之后可以再次 start', async () => {
   await withCredentials(undefined, async () => {
     await assert.rejects(backend.imi_backend_start({}, context()), /未设置/)
-    assert.equal(await backend.imi_backend_send('x'), false)
+    assert.equal(await backend.imi_backend_send(textBubble('x')), false)
     await backend.imi_backend_stop()
     // 失败后的状态已复位：再次 start 得到同样的错误，而不是 already started。
     await assert.rejects(backend.imi_backend_start({}, context()), /未设置/)
@@ -77,24 +80,36 @@ test('index: start 失败之后 send 返回 false，stop 没有副作用，之�
 })
 
 test('index: 未 start、已 stop 时 send 返回 false', async () => {
-  assert.equal(await backend.imi_backend_send('x'), false)
+  assert.equal(await backend.imi_backend_send(textBubble('x')), false)
   await backend.imi_backend_stop()
-  assert.equal(await backend.imi_backend_send('x'), false)
+  assert.equal(await backend.imi_backend_send(textBubble('x')), false)
+  assert.equal(await backend.imi_backend_send('x' as unknown as Bubble), false)
 })
 
-test('源码: 不引用文件系统，也没有凭据目录、凭据文件或协议库的文件式存储', () => {
+test('源码: 运行时不写磁盘，只有 runtime.ts 为出站媒体读文件；没有凭据目录、凭据文件或协议库的文件式存储；stage 与气泡原样交给 runtime', () => {
   const root = fileURLToPath(new URL('..', import.meta.url))
-  const sources = ['src', 'login'].flatMap((dir) =>
+  const sources = new Map(
+    ['src', 'login'].flatMap((dir) =>
     readdirSync(join(root, dir))
       .filter((name) => name.endsWith('.ts'))
-      .map((name) => join(dir, name)),
+      .map((name) => [`${dir}/${name}`, readFileSync(join(root, dir, name), 'utf8')] as const),
+    ),
   )
-  assert.ok(sources.includes('src/index.ts') && sources.includes('login/login.ts'))
-  for (const name of sources) {
-    const text = readFileSync(join(root, name), 'utf8')
-    assert.equal(/['"](node:)?fs(\/promises)?['"]/.test(text), false, `${name} 引用了文件系统`)
+  assert.ok(sources.has('src/index.ts') && sources.has('login/login.ts'))
+  for (const [name, text] of sources) {
     for (const forbidden of ['.dsh-imi', 'authDir', 'creds.json', 'whatsapp-auth', 'useMultiFileAuthState']) {
       assert.equal(text.includes(forbidden), false, `${name} 含有 ${forbidden}`)
     }
+    // 合同 §16 / backends/README §8：backend 自己不写任何文件
+    assert.doesNotMatch(text, /\b(writeFile|appendFile|mkdir|mkdtemp|createWriteStream|rename|unlink|rm|rmSync)\b/, `${name} 不得写文件系统`)
+    // 读文件系统只允许出现在 runtime.ts：出站媒体的 stat + createReadStream
+    if (name !== 'src/runtime.ts') assert.doesNotMatch(text, /from\s+['"]node:fs/, `${name} 不得读文件系统`)
   }
+  const runtime = sources.get('src/runtime.ts')!
+  assert.match(runtime, /import \{ createReadStream \} from 'node:fs'/)
+  assert.match(runtime, /import \{ stat \} from 'node:fs\/promises'/)
+  const index = sources.get('src/index.ts')!
+  assert.match(index, /createRuntime\(\{ config: parsed, auth, logger, input, stage, openSession \}\)/, "the core's stage reaches the runtime")
+  assert.match(index, /runtime\.send\(bubble\)/, 'imi_backend_send forwards the bubble untouched')
+  assert.doesNotMatch(index, /bubbleToText/, 'the text-only fallback is gone')
 })

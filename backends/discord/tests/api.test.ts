@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
+import type { UploadFile } from '../../shared/src/multipart.js'
 import { createDiscordApi, DiscordApiError } from '../src/api.js'
 import { TOKEN } from './helpers.js'
 
 type FetchInput = Parameters<typeof fetch>[0]
 type Call = { url: URL; init: RequestInit }
+/** The body type fetch accepts; `BodyInit` is not a global under the Node type library. */
+type BodyInit_ = NonNullable<RequestInit['body']>
 
 function jsonResponse(status: number, body?: unknown, headers: Record<string, string> = {}): Response {
   return new Response(body === undefined ? null : JSON.stringify(body), { status, headers })
@@ -127,4 +130,93 @@ test('network failures, timeouts and aborts reject without a status', async () =
 test('getMe rejects a 2xx response that is not a JSON object', async () => {
   const api = createDiscordApi({ token: TOKEN, fetchImpl: createFetch(() => new Response('[]', { status: 200 })).fetchImpl })
   await assert.rejects(api.getMe(), /invalid payload/)
+})
+
+/** An UploadFile over fixed bytes that counts how often it was opened. */
+function uploadFile(name = 'x.png', contentType = 'image/png', bytes = [1, 2, 3, 4, 5]): UploadFile & { opens: () => number } {
+  let opens = 0
+  return {
+    name,
+    contentType,
+    size: bytes.length,
+    open() {
+      opens += 1
+      return (async function* () {
+        yield new Uint8Array(bytes.slice(0, 3))
+        yield new Uint8Array(bytes.slice(3))
+      })()
+    },
+    opens: () => opens,
+  }
+}
+
+test('createMessageWithFile posts multipart/form-data with payload_json and files[0], sized by Content-Length', async () => {
+  const { fetchImpl, calls } = createFetch(() => jsonResponse(200, { id: '9' }))
+  const api = createDiscordApi({ token: TOKEN, fetchImpl })
+  const file = uploadFile()
+
+  await api.createMessageWithFile({ channelId: '123/456', file })
+  const [call] = calls
+  assert.equal(call.url.href, 'https://discord.com/api/v10/channels/123%2F456/messages')
+  assert.equal(call.init.method, 'POST')
+  assert.equal(call.init.duplex, 'half', 'a streaming body needs duplex: half')
+  assert.equal(call.init.redirect, 'error')
+  assert.equal(header(call, 'authorization'), `Bot ${TOKEN}`)
+  assert.match(header(call, 'user-agent') ?? '', /^DiscordBot \(https:\/\/[^,]+, \d+\.\d+\)$/)
+  assert.match(header(call, 'content-type') ?? '', /^multipart\/form-data; boundary=----dshimi[0-9a-f]{24}$/)
+
+  // The body is consumed once for the length and once (through a clone) for the fields.
+  const response = new Response(call.init.body as BodyInit_, { headers: call.init.headers })
+  const byteLength = (await response.clone().arrayBuffer()).byteLength
+  assert.equal(header(call, 'content-length'), String(byteLength), 'Content-Length is the exact body size')
+  const form = await response.formData()
+  assert.deepEqual(JSON.parse(String(form.get('payload_json'))), {
+    allowed_mentions: { parse: [] },
+    attachments: [{ id: 0, filename: 'x.png' }],
+  })
+  assert.equal('content' in JSON.parse(String(form.get('payload_json'))), false, 'no content rides along')
+  const part = form.get('files[0]')
+  assert.ok(part instanceof File)
+  assert.equal(part.name, 'x.png')
+  assert.equal(part.type, 'image/png')
+  assert.equal(part.size, 5)
+  assert.deepEqual([...new Uint8Array(await part.arrayBuffer())], [1, 2, 3, 4, 5], 'every chunk of open() is streamed')
+  assert.equal(file.opens(), 1, 'the file is opened once per request, on the first pull')
+})
+
+test('createMessageWithFile keeps a non-ASCII name and escapes a double quote', async () => {
+  const { fetchImpl, calls } = createFetch(() => jsonResponse(200, { id: '9' }))
+  const api = createDiscordApi({ token: TOKEN, fetchImpl })
+  await api.createMessageWithFile({ channelId: '1', file: uploadFile('报告 "final".pdf', 'application/pdf') })
+  const [call] = calls
+  const response = new Response(call.init.body as BodyInit_, { headers: call.init.headers })
+  // On the wire the quote is escaped; formData() decodes it back.
+  assert.match(await response.clone().text(), /filename="报告 %22final%22\.pdf"\r\nContent-Type: application\/pdf/)
+  const form = await response.formData()
+  const payload = JSON.parse(String(form.get('payload_json')))
+  assert.equal(payload.attachments[0].filename, '报告 "final".pdf')
+  const part = form.get('files[0]')
+  assert.ok(part instanceof File)
+  assert.equal(part.name, '报告 "final".pdf')
+  assert.equal(part.type, 'application/pdf')
+})
+
+test('createMessageWithFile normalises 413 and 429 like the JSON path; the message never carries the token', async () => {
+  const tooLarge = createDiscordApi({ token: TOKEN, fetchImpl: createFetch(() => jsonResponse(413, { code: 50045, message: 'File uploaded exceeds the maximum size' })).fetchImpl })
+  await assert.rejects(tooLarge.createMessageWithFile({ channelId: '1', file: uploadFile() }), (error: unknown) => {
+    assert.ok(error instanceof DiscordApiError)
+    assert.equal(error.status, 413)
+    assert.equal(error.code, 50045)
+    assert.equal(error.message.includes(TOKEN), false)
+    assert.match(error.message, /createMessageWithFile failed \(HTTP 413\)/)
+    return true
+  })
+
+  const rateLimited = createDiscordApi({ token: TOKEN, fetchImpl: createFetch(() => jsonResponse(429, { retry_after: 1.5 }, { 'retry-after': '9' })).fetchImpl })
+  await assert.rejects(rateLimited.createMessageWithFile({ channelId: '1', file: uploadFile() }), (error: unknown) => {
+    assert.ok(error instanceof DiscordApiError)
+    assert.equal(error.status, 429)
+    assert.equal(error.retryAfterMs, 1500)
+    return true
+  })
 })

@@ -370,3 +370,157 @@
 - **BotFather 创建的 bot（§3.1 路线 A）**：官方文档**没有**写明每个 Telegram 账号最多能创建多少个 bot，也**没有**提额途径——**未确认**。查过的页面（访问日期均为 2026-12-18）：https://core.telegram.org/bots（*How Do I Create a Bot?*）、https://core.telegram.org/bots/features（*BotFather* → *Creating a new bot* / *Transfer ownership*，以及 *Managed Bots*）、https://core.telegram.org/bots/faq（*General Questions* / *Broadcasting to Users*）、https://core.telegram.org/bots/tutorial（*Obtain Your Bot Token*）、https://core.telegram.org/bots/api-changelog（*Recent changes*，含 *April 3, 2026* 的 Managed Bots）；以上都没有“每账号 N 个 bot”的数字。
 - **MTProto 应用（`api_id` / `api_hash`，§3.2 路线 B）**：官方明示 “For the moment each number can only have one api_id connected to it”——**每个手机号 1 个 `api_id`**；措辞是“目前”，页面没有提额说明。来源：https://core.telegram.org/api/obtaining_api_id（*Obtaining api_id*，访问日期 2026-12-18）。
 - 相关但不是数量上限的事实：Managed Bots 允许一个“管理 bot”替用户创建并管理其它 bot（链接 `https://t.me/newbot/{manager_bot_username}/{new_username}`，`getManagedBotToken` 取 token），新 bot 归确认创建的用户所有（https://core.telegram.org/bots/features，*Managed Bots*，访问日期 2026-12-18）。
+
+---
+
+## 9. 媒体与引用：Bot API 事实与参考（2026-12-20 补查）
+
+> 目的：为 [设计 §11「媒体与引用设计」](../design/telegram.md#11-媒体与引用设计2026-12-20-追加) 提供“图片 / 文件 + 引用”
+> 的事实依据。本节网页访问日期除注明外均为 **2026-12-20**，读的是官方机器可读页（§1.2 的
+> `/bots/api/methods/<name>.md`、`/bots/api/types/<name>.md`）。新增出处编号从 [S59] 起，清单在 §9.8。
+
+### 9.1 新增来源
+
+| 简称 | 路径 / 版本 |
+|---|---|
+| `telegram-bot-api` | `https://github.com/tdlib/telegram-bot-api` master `5df614c91dab8662cfbb24a501ec89949fdcfebb`（Bot API 服务端的开源实现；官方文档写明 “The Bot API server source code is available at telegram-bot-api”）。用到 `telegram-bot-api/Client.cpp`、`Client.h`、`HttpConnection.cpp` |
+| `td` | 上表仓库的 `td/` 子模块，指向 `tdlib/td @ f10611ee1f03f91ddae8185483a1ccfd3d664668`；HTTP 请求解析在 `tdnet/td/net/HttpReader.{h,cpp}` |
+| 本机实测 | Node `v24.24.0`（全局 `fetch` 即 undici），对本地 `node:http` 服务发请求并记录请求头与字节数 [S71]；只代表 Node 侧行为 |
+
+> `api.telegram.org` 实际部署的版本是否与 `telegram-bot-api` master 一致**无法直接验证**（未确认）。下文凡引用服务端
+> 源码都注明“部署版本未确认”；它是最接近权威的证据，但不是官方文档的承诺。
+
+### 9.2 入站媒体
+
+**`Message` 里的媒体字段** [S29]：`photo`（`PhotoSize[]`，“available sizes of the photo”）、`document`、`animation`
+（**“when this field is set, the *document* field will also be set”**）、`audio`、`voice`、`video`、`video_note`、`sticker`；
+`caption` / `caption_entities` 适用于 animation、audio、document、live photo、paid media、photo、video、voice、widget；
+`media_group_id`：“The unique identifier inside this chat of a media message group this message belongs to”——相册里的每一条
+都各是一个 `Message`（各一次 update）。
+
+- `PhotoSize` [S62]：`file_id`、`file_unique_id`、`width`、`height`、`file_size`（Optional）。**数组是否按尺寸升序排列：官方没有写，未查到**；
+  dsh-im 不依赖顺序，按 `file_size ?? width × height` 取最大（§9.6）。照片的实际编码格式官方也未明示；dsh-im 与 DSH 适配器都按
+  `image/jpeg` 填。
+- `Document` [S63]：`file_id`、`file_unique_id`、`thumbnail`（Optional）、`file_name`（Optional，“Original filename as defined by the
+  sender”）、`mime_type`（Optional，“as defined by the sender”）、`file_size`（Optional，可超 2^31，最多 52 位有效）。
+- 被回复的消息来自另一个聊天 / 话题时只有 `external_reply`（`ExternalReplyInfo`），它同样带 `photo` / `document` / `animation` /
+  `audio` / … 与 `caption` [S66]；其中的 `file_id` 本 bot 能否下载——**未查到**。
+- 相册的 caption 落在哪一条（或是否拆分到多条）：**未查到**。
+
+**`getFile` 与下载** [S41][S60]：bot 只能下载 **20 MB** 以内的文件；成功返回 `File`（`file_id`、`file_unique_id`、`file_size?`、
+`file_path?` [S64]），下载链接 `https://api.telegram.org/file/bot<token>/<file_path>` **至少 1 小时**有效，过期重新 `getFile`；官方提醒
+“may not preserve the original file name and MIME type”，应在收到 `File` 时保存——本设计直接用 `Message` 里的 `file_name` / `mime_type`，
+不依赖 `File`。`file_path` 何时会缺失：**未查到**（dsh-im 对它做了防御性校验，§9.6）。下载端点对无效 / 过期链接返回的状态码与正文：
+**未查到**（实现只看 HTTP 是否 2xx）。
+
+服务端对超限 `getFile` 的处理（`telegram-bot-api`，部署版本未确认）：按 `expected_size_` / `downloaded_size_` 推测超限即拒绝，下载
+过程中发现超限也会取消下载——两处都返回 **HTTP 400，description `Bad Request: file is too big`**
+（`Client.cpp:17810-17821`、`:9917-9922`；常量 `MAX_DOWNLOAD_FILE_SIZE = 20 << 20` 在 `Client.h:73`）[S67]。
+
+**`file_id` 的规则** [S59]：重发 `file_id` **无大小限制**；不能改变类型（video 不能当 photo 发、photo 不能当 document 发）；缩略图不能重发；
+重发 photo 会发出全部尺寸；**`file_id` 对单个 bot 唯一、不能跨 bot 使用**；同一文件对同一 bot 也可能有多个有效 `file_id`。
+>dsh-imi 的出站文件来自本机路径（合同 §16），**用不到 `file_id` 复用**；`/pending list` 重发的图也是宿主路径，同样用不到。
+
+### 9.3 出站媒体
+
+| 项 | 事实 | 出处 |
+|---|---|---|
+| 上传方式 | 文件只能用 `multipart/form-data` 上传（`InputFile`：“Must be posted using multipart/form-data in the usual way that files are uploaded via the browser”）；`application/json` 明确 “except for uploading files” | [S50][S65] |
+| 三种发送方式与上限 | ① `file_id` 重发：无限制；② HTTP URL：图片 5 MB、其它 20 MB（`sendDocument` 的 URL 方式目前只支持 .PDF / .ZIP）；③ multipart 上传：**图片 10 MB、其它 50 MB** | [S59] |
+| `sendPhoto` | `photo` ≤ 10 MB；宽 + 高 ≤ 10000；宽高比 ≤ 20；`caption` 0–1024 “after entities parsing”；`parse_mode` / `caption_entities` 可选；`show_caption_above_media`、`has_spoiler`；`message_thread_id`；**`reply_parameters`** | [S42] |
+| `sendDocument` | “files of any type of up to 50 MB… this limit may be changed in the future”；`caption` 0–1024；`parse_mode` / `caption_entities`；`disable_content_type_detection`（“Disables automatic server-side content type detection for files uploaded using multipart/form-data”）；`thumbnail`；`message_thread_id`；**`reply_parameters`** | [S61] |
+| `ReplyParameters` | `message_id`、`chat_id?`、`allow_sending_without_reply?`（True 时原消息不存在也照常发送）、`quote?`（必须是原消息精确子串，否则发送失败）… | [S32] |
+| 对象字段在 multipart 里的写法 | 对象类型的字段（`reply_parameters`）以 **JSON 字符串**作为普通表单字段的值；服务端把 query / form / JSON 三种来源的字段统一收进 `Query` 的 `args_`、文件进 `files_`，与请求体编码无关（`HttpConnection.cpp:48-50`）；dsh-im 的实际做法 `telegram-api.mjs:471-474` | [S67][S69] |
+| caption 的计数单位 | 官方写 “characters”，未说明 UTF-16 还是码点（**未确认**，与 4096 同一问题，§7.1 的取舍同样适用） | [S42] |
+| 上传超限 / 坏图片的错误 | 服务端把 tdlib 错误映射为 Bot API 错误；具体 `error_code` / `description` **未查到**，实现一律按“上传失败 → 占位”处理 | — |
+| multipart 部件 `Content-Type` 的作用 | 官方未说明部件头对 `sendPhoto` / `sendDocument` 结果的影响（**未查到**）；`disable_content_type_detection` 的存在说明服务端会对上传文件做类型检测 | [S61] |
+| 预算 | 媒体消息同样是“新消息”，受单聊天约 1 条/秒与群 20 条/分钟约束；没有专门的媒体额度说明（**未查到**） | [S43] |
+
+### 9.4 流式上传：Node 侧与服务端的可验证事实
+
+**Node 24 全局 `fetch`（undici）**——本机实测 [S71]：
+
+| 行为 | 结果 |
+|---|---|
+| `body` 是流（Node `Readable` 或 Web `ReadableStream`）而不传 `duplex` | 抛 `TypeError: RequestInit: duplex option is required when sending a body.`；必须 `duplex: 'half'` |
+| 流式 body、不设 `content-length` | 发 `transfer-encoding: chunked`，300 000 字节完整到达 |
+| 流式 body、显式 `headers['content-length']` | 头被原样发送，**不**用 chunked |
+| 实际字节数 ≠ `content-length`（多或少） | 抛 `fetch failed`，`cause.message = 'Request body length does not match content-length header'`——文件在上传中被改写时变成一次上传失败，而不是发出畸形请求 |
+| 文件在读取时报 `ENOENT` | 抛 `fetch failed`，`cause.code = 'ENOENT'`；先 `stat` 可以不发包就发现 |
+| 手工拼的 multipart 流 | `new Response(init.body, { headers: init.headers }).formData()` 能解析出 `chat_id`、文件（`name` / `size` / `type`）——测试断言不需要 multipart 解析依赖 |
+| `FormData` + `Blob` | undici 自动算 `content-length`（300 259 = 字段 + 300 000），`Blob` 必须先整读；filename 以 UTF-8 写入、`"` 转义成 `%22`（与浏览器一致） |
+
+**Bot API 服务端（`td`，部署版本未确认）** [S68]：`tdnet/td/net/HttpReader.cpp` 读完请求头后先按编码选字节流：无 `transfer-encoding`
+用 `content-length`；`transfer-encoding` 等于 `chunked`（小写比较，`:590-592`）用 `HttpChunkedByteFlow` 解块；其它值返回 **501**
+（`:76-92`）。编码分支在 `content-type` 分支**之前**，所以 chunked 对 `multipart/form-data` 同样有效（`:118-150` 才按 `content-type`
+进入 multipart 解析）。`content-length ≥ 2^32` 返回 413（`:114-116`）；boundary ≤ 70 字节；`MAX_FILE_SIZE = 4000 MB` 是 Telegram
+服务器文件上限，不是 Bot API 的 10 / 50 MB（`HttpReader.h:108-112`）。
+
+### 9.5 流式上传三选项
+
+| | (a) `form-data` + `node:https` | (b) `fetch` + `ReadableStream` 手工 multipart | (c) 整读 `Blob` + `FormData` |
+|---|---|---|---|
+| 真流式（合同 §1 / §16） | ✓ | ✓ | ✗（≤ 50 MB 整读） |
+| 新依赖 | +1（`form-data`） | 0 | 0 |
+| HTTP 栈 | 第二套：超时、中止、`redirect: 'error'`、token 脱敏、错误归一化都要重做 | 复用现有 `fetchImpl` seam 与 `call` 的响应处理 | 复用 |
+| `Content-Length` | 库计算 | `stat` 一次，显式头部（实测被尊重）；不设则 chunked（服务端源码接受） | undici 自动 |
+| 代码量（估） | ~30 行 + 重做 `call` 的 ~60 行 | `multipart.ts` ~40 行 + `api.ts` 把 `call` 拆成“发请求 / 读结果” | ~5 行 |
+| 429 重试 | 重建 form | `open()` 重新打开文件流 | 重建 `FormData` |
+| 测试 | 需要替代 `node:https` | `fetchImpl` 直接拿到 body 流，`Response.formData()` 断言 | 同 (b) |
+| 合同 | 符合 | 符合 | 需先改措辞（“平台上限有界时允许整读”） |
+
+**推荐 (b)**：零依赖、单一 HTTP 栈、测试缝不变、符合合同；“Telegram 是否接受 chunked”的疑问因显式 `Content-Length` 而不必依赖，
+且有服务端源码佐证。(c) 是可用的退路，但要先向 lead 申请改合同措辞。
+
+### 9.6 dsh-im 的做法（Bot API，`https://github.com/xmanrui/dsh-im` 的 `src/channels/telegram/` @ `608e46c`）
+
+- **入站来源判定** [S69]：`telegram-runtime.mjs:169-187`——`photo` 按 `file_size ?? width × height` 取最大，`mediaType: 'image/jpeg'`，
+  `name = <file_unique_id>.jpg`；`document` 经 `imageTypeForDocument`（`:150-160`：`mime_type` 在四种图片类型里，**或 `file_name` 以图片
+  扩展名结尾**）判为图，否则 `:194-207` 作文件（`name = file_name ?? file_unique_id`）。两者都是**懒加载**的 `load()`，下载在消费处发生。
+- **被引用消息的附件**：`:211-246` `telegramReplyAttachments` 把 `reply_to_message` 的 photo / document / audio / voice / video /
+  video_note / animation / sticker 全列为附件；`:401-477` `normalizeTelegramUpdate` 的 `replyTo` 取 `message.reply_to_message ??
+  message.external_reply`，正文为 `withoutBotMention(text ?? caption ?? '')`。
+- **下载**：`telegram-api.mjs:301-347`——`getFile` 先校验 `file_id` 形状（`^[A-Za-z0-9_-]{1,512}$`）；`file_path` 拒绝以 `/` 开头、含
+  `\ ? #`、分段 decode 后为 `.` / `..` 的值，再拼 `/file/bot<token>/<file_path>`。流式下载在 `src/channels/shared/file-download.mjs:25-64`
+  （`redirect: 'manual'` 并拒绝 3xx、主机白名单、`response.body` 原样作流）；整读在 `src/channels/shared/image-prompt.mjs:54` 起
+  （`maxBytes`、15 s 超时）。
+- **上传**：`telegram-api.mjs:423-490`——`sendDocument` / `sendPhoto` 用 `FormData` + `new Blob([file.bytes])`，`:452` 要求
+  `Buffer.isBuffer(file.bytes)`（**整读**，与 dsh-imi 合同相反）；`reply_parameters` 以 JSON 字符串字段追加（`:471-474`）；注释写明
+  “A multipart body can be consumed only once, so every attempt rebuilds it”（`:456`）；上传超时 120 s（`:8`）从真正 dispatch 时起算；
+  媒体调用同样进入每聊天预算并在 429 时重试（`#sendMessageCall`，`:505-536`）。
+- 只取思路：dsh-im 的每聊天发送队列、多次重试、`deliveryOutcome` 分类、`deliveryEvidence` 都属可靠性功能，AGENTS.md 下不做。
+
+### 9.7 DSH 官方适配器的做法（MTProto，`https://github.com/deepseek-ai/deepseek-harness` 的 `vendor/im/adapter-telegram/src/` @ `9e7a095`）
+
+- **入站解码** `decode.ts:152-176` [S70]：`photo` → `<img src=fileUrl(file_id) mime=image/jpeg width height>`；`document` →
+  `<file src name size>`；`sticker` → `img`；`video` / `audio` / `voice` → 对应元素；其它 → `<raw>`。元素里的 `src` 是 `satori:telegram/…`
+  内部 URL，**不是字节**。
+- **下载路由** `bot.ts:137-150`、`:311-320`：`/file/:fileId` 按文件所在数据中心下载（`FILE_REFERENCE_*` 过期时重读消息刷新 `file_id`，
+  [S4]），`downloadAsIterable` 以流为 `Response` 的 body。
+- **引用而非载荷** `packages/experimental/im/src/media.ts:19-30`：`ImMediaRef { message, chat, seq, index, kind: 'image' | 'file' | 'audio' |
+  'video', src, name?, mime? }`——平台层只产出“可下载的引用”；`:50-53` 只有 `img` / `file` / `audio` / `video` 四种元素带字节；
+  `:95-102` `mediaRefs` 按内容顺序编号。入库（admission）在宿主层完成。
+- **出站上传** `prepare.ts:41-62`：`ctx.fetch` 取整字节 → `messages.uploadMedia` → 账号级 `file_id`（一次上传所有 chat 复用）。
+- 启示：与本仓库合同同构——backend 产字节 / 暂存路径，核心做 admission；Bot API 路线下 `getFile` + 文件端点即可，不需要 MTProto 的
+  数据中心路由与引用刷新。
+
+### 9.8 新增引用清单
+
+### 网页来源（访问日期 2026-12-20）
+
+- **[S59]** https://core.telegram.org/bots/api#sending-files（小节 *Sending files*、*Sending by file_id*、*Sending by URL*）
+- **[S60]** https://core.telegram.org/bots/api#getfile（小节 *getFile*：20 MB、链接至少 1 小时、不保留文件名 / MIME 的提醒）
+- **[S61]** https://core.telegram.org/bots/api#senddocument（小节 *sendDocument*）
+- **[S62]** https://core.telegram.org/bots/api#photosize（小节 *PhotoSize*）
+- **[S63]** https://core.telegram.org/bots/api#document（小节 *Document*）
+- **[S64]** https://core.telegram.org/bots/api#file（小节 *File*：“The maximum file size to download is 20 MB”）
+- **[S65]** https://core.telegram.org/bots/api#inputfile（小节 *InputFile*）
+- **[S66]** https://core.telegram.org/bots/api#externalreplyinfo（小节 *ExternalReplyInfo*）
+
+### 仓库来源
+
+- **[S67]** `telegram-bot-api @ 5df614c:telegram-bot-api/Client.cpp:17810-17821`（`do_get_file`：推测超限 → 400 `Bad Request: file is too big`）、`:9917-9922`（下载中超限 → 同一错误）、`:11321-11341`（`get_input_file`：multipart 文件或 `file_id` 字符串）；`telegram-bot-api/Client.h:73`（`MAX_DOWNLOAD_FILE_SIZE = 20 << 20`）；`telegram-bot-api/HttpConnection.cpp:48-50`（`args_` 与 `files_` 一并交给 `Query`）
+- **[S68]** `td @ f10611e:tdnet/td/net/HttpReader.cpp:76-92`（`content-length` / `transfer-encoding: chunked` / 其它 501）、`:114-116`（413）、`:118-150`（multipart boundary 解析）、`:564-592`（请求头处理，`transfer-encoding` 转小写）；`tdnet/td/net/HttpReader.h:108-112`（`MAX_CONTENT_SIZE = 2^32-1`、`MAX_BOUNDARY_LENGTH = 70`、`MAX_FILE_SIZE = 4000 MB`）
+- **[S69]** `dsh-im @ 608e46c:src/channels/telegram/telegram-runtime.mjs:150-160`（`imageTypeForDocument`）、`:169-187`（`telegramImageSource`）、`:194-207`（`telegramFileSource`）、`:211-246`（`telegramReplyAttachments` / `telegramReplyReference`）、`:401-477`（`normalizeTelegramUpdate` 的 images / files / replyTo）；`src/channels/telegram/telegram-api.mjs:8`（`DEFAULT_FILE_UPLOAD_TIMEOUT_MS = 120_000`）、`:301-347`（`getFile` 与下载 URL 校验）、`:423-490`（`sendDocument` / `sendPhoto` 的 FormData + Blob）、`:505-536`（`#sendMessageCall` 的预算与 429 重试）；`src/channels/shared/file-download.mjs:25-64`（流式下载）、`src/channels/shared/image-prompt.mjs:54`（整读下载）
+- **[S70]** `dsh @ 9e7a095:vendor/im/adapter-telegram/src/decode.ts:152-176`（媒体元素）、`bot.ts:137-150`、`:311-320`（文件下载路由与流式下载）、`prepare.ts:41-62`（`uploadResource`）；`packages/experimental/im/src/media.ts:19-30`（`ImMediaRef`）、`:50-53`（`MEDIA_KINDS`）、`:95-102`（`mediaRefs`）
+- **[S71]** 本机实测：Node `v24.24.0`，脚本对本地 `node:http` 服务发请求并记录请求头与字节数（2026-12-20；脚本 `/tmp/fetch-stream-probe.mjs`、`/tmp/fetch-stream-probe2.mjs`，不入库）；结论见 §9.4 的表格，只代表该 Node 版本的 undici 行为

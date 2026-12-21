@@ -6,7 +6,7 @@
 
 [![npm](https://img.shields.io/npm/v/@deepseek-harness-imi/dsh-imi.svg)](https://www.npmjs.com/package/@deepseek-harness-imi/dsh-imi)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Node.js](https://img.shields.io/badge/node-%3E%3D22-339933.svg)](package.json)
+[![Node.js](https://img.shields.io/badge/node-%5E24.22.3%20%7C%7C%20%3E%3D26.13.1-339933.svg)](package.json)
 [![Status](https://img.shields.io/badge/status-early%20preview-orange.svg)](#status)
 
 **Core philosophy — interface only, no capabilities of its own:** the `i` in `dsh-imi` means the same thing as the `i` in cli / tui / gui.
@@ -56,7 +56,7 @@ The dsh-imi row carries only one ✗ cell: **provider & model management is deli
 
 ### Prerequisites
 
-- Node.js >= 22 (the Discord and Slack backends use Node's built-in global WebSocket and need 22.4 or later)
+- Node.js `^24.22.3 || >=26.13.1` (the same range DSH 0.3.0-rc.4 requires)
 - DeepSeek Harness installed with `dsh` on your `PATH` (verified against 0.2.2-rc.5 and 0.3.0-rc.3; preset declarations are read from the host install at runtime, so upgrading DSH requires no rebuild; `/pending` relies on `ctx.agents.turnBoundaryOf`, provided since DSH 0.2.1-rc.2, and is always refused when it is missing)
 - An IM backend: credentials for QQ / WeChat / Telegram / Feishu / WeCom / DingTalk / Discord / Slack / WhatsApp, or the local fake-tui
 
@@ -80,9 +80,8 @@ cd dsh-imi
 # Add --include=dev when NODE_ENV=production is set, or TypeScript and the Feishu SDK won't install.
 npm install
 
-# Build dist from source (required: the plugin entry and command catalog live in dist).
-# The same build also compiles each backend's TypeScript in place to src/*.js;
-# backends cannot be loaded until it has run.
+# Build dist from source (required: the plugin entry, command catalog and every backend's
+# compiled output live in dist; neither the entry nor the backends can load until it has run).
 npm run build
 
 # Create the profile and write the full config (fake-tui by default)
@@ -190,19 +189,19 @@ Presets, commands, and preference semantics mirror dsh-tui: copy the preset-patc
 | backend | connection | use case | status |
 |---|---|---|---|
 | `fake-tui` | local fake chat server | development, acceptance | built-in |
-| `qq` | QQ Open Platform bot | groups @ / DMs, text + quotes | implemented; no real-account testing yet |
-| `wechat` | WeChat personal-account iLink | DMs, text | implemented; no real-account testing yet |
-| `telegram` | Telegram Bot API long polling | DMs / groups, text + quotes + forum topics | implemented; no real-account testing yet |
-| `feishu` | Feishu self-built app, long connection | DMs / groups, text + quotes + topics | implemented; SDK installed manually; no real-account testing yet |
-| `wecom` | WeCom smart-bot WebSocket | DMs / groups @, text + quotes | implemented; no real-account testing yet |
-| `dingtalk` | DingTalk Stream Mode long connection | DMs / groups @, text + quotes | implemented; no real-account testing yet |
-| `discord` | Discord Gateway v10 + REST v10 | DMs / server channels @, text + quotes | implemented; no real-account testing yet |
-| `slack` | Slack Socket Mode + Web API | DMs / channels @, text + thread output targets | implemented; no real-account testing yet |
-| `whatsapp` | WhatsApp Web (Baileys QR login) | self-chat / DMs / groups @, text + quotes | implemented; Baileys installed manually; no real-account testing yet |
+| `qq` | QQ Open Platform bot | groups @ / DMs, text + quotes + images/files | implemented; no real-account testing yet |
+| `wechat` | WeChat personal-account iLink | DMs, text + images/files | implemented; no real-account testing yet |
+| `telegram` | Telegram Bot API long polling | DMs / groups, text + quotes + images/files + forum topics | implemented; no real-account testing yet |
+| `feishu` | Feishu self-built app, long connection | DMs / groups, text + quotes + images/files + topics | implemented; SDK installed manually; no real-account testing yet |
+| `wecom` | WeCom smart-bot WebSocket | DMs / groups @, text + quotes + images/files | implemented; no real-account testing yet |
+| `dingtalk` | DingTalk Stream Mode long connection | DMs / groups @, text + quotes + images/files (files in DMs only) | implemented; no real-account testing yet |
+| `discord` | Discord Gateway v10 + REST v10 | DMs / server channels @, text + quotes + images/files | implemented; no real-account testing yet |
+| `slack` | Slack Socket Mode + Web API | DMs / channels @, text + images/files + thread output targets | implemented; no real-account testing yet |
+| `whatsapp` | WhatsApp Web (Baileys QR login) | self-chat / DMs / groups @, text + quotes + images/files | implemented; Baileys installed manually; no real-account testing yet |
 
 `qq`, `wechat`, `telegram`, `feishu`, `wecom`, `dingtalk`, `discord`, and `slack` have been rewritten in TypeScript and are covered by automated tests, but none of them has been tried with a real account yet; see each backend's README for connection and scenario details.
 
-All backends are text-only in their first release; configuration, login, and rate limits are documented per backend (see [Docs](#docs)).
+Supported media types, size limits, and platform restrictions are documented in each backend README (see the images and files section); the overall design is in [docs/design/media.md](docs/design/media.md). `fake-tui` only switched signatures (media goes out as placeholder text). Configuration, login, and rate limits are documented per backend (see [Docs](#docs)).
 
 ### Choosing a backend: side-by-side
 
@@ -344,13 +343,13 @@ dsh-imi is in **early preview**: core behavior, configuration, and docs may all 
 - The plugin loads together with dsh in the same launch (profile mode); no hot-loading into an already-running dsh.
 - Approvals / questionnaires are modal: while waiting, ordinary messages, commands, and steering are paused; only valid answers and `/esc` are accepted (exception: `/set-window-here` is backend-handled and can move the window during a modal).
 - `/new` and `/resume` dispose the old session on switch — no background sessions; `/resume` does not replay history.
-- No images, attachments, voice, rich text, or interactive cards yet — text only.
+- Images and files are supported (inbound images / files reach the model; `![]()` in the model text and files delivered with `present` go back to the IM; see each backend README). No voice, video, rich text, or interactive cards yet.
 - The window is pinned to one chat: the first valid message after startup pins it; only `/set-window-here` can move it afterwards (usable from any chat, subject to `allowedUsers`); input from other chats is silently ignored. Output never leaks to other chats; messages already in flight during a switch still land in the old window. **When `allowedUsers` is empty it means no restriction unless the backend's docs say otherwise (e.g. [WeChat](backends/wechat/README.md)); then any group member can seize the window — fill the allowlist in production.**
 - A session that has started its first turn cannot switch presets in place; only the default for the next new session can be saved.
 - The L3 real chain does not run by default; it must be enabled explicitly.
 - Telegram forum topics and Feishu topics act only as output routing — no separate sessions or thread panels.
 - Platform quotas / rate limits (exact figures in each backend's README): QQ passive replies ~4 per 60 min (C2C) and 5 per 60 min (groups); WeChat ~10 `sendmessage` per `context_token`; Telegram groups ~20/min; Feishu roughly 5/s/chat; Discord per 429/`Retry-After`; Slack ~1/s/channel; DingTalk `sessionWebhook` has a validity window; WeCom proactive messages expire. For tool-heavy turns, reduce bubbles with `/show-tools` or aggregate with `/output-interval`.
-- Backends send and receive text only and provide no approval/questionnaire button cards — those stay with core's text modals. Markdown rendering varies by platform: QQ / Feishu / DingTalk / Slack enable it with the core `markdown` key, WeCom / Discord always render it on the platform side, and on WeChat / Telegram / WhatsApp the key has no rendering effect; see each backend's README.
+- Backends send and receive text plus images / files and provide no approval/questionnaire button cards — those stay with core's text modals. Markdown rendering varies by platform: QQ / Feishu / DingTalk / Slack enable it with the core `markdown` key, WeCom / Discord always render it on the platform side, and on WeChat / Telegram / WhatsApp the key has no rendering effect; see each backend's README.
 - WhatsApp uses Baileys (an unofficial WhatsApp Web protocol) with account-risk/ToS implications. When `allowedUsers` is empty only the account owner is answered; add someone to the list to let them use the bot. Baileys is installed manually at the pinned version 7.2.3 (it and the crypto library it depends on are MIT-licensed; older versions depend on a GPL-licensed one and should not be used).
 
 ## Docs

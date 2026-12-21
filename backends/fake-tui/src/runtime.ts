@@ -2,6 +2,8 @@
 // (/set-window-here), sending with segmentation, and stop. Inbound handling is
 // synchronous, so `input` is called in arrival order.
 
+import type { Bubble } from '../../../src/backends.js'
+import { textBubble } from '../../shared/src/bubble.js'
 import { segmentText } from '../../shared/src/segment.js'
 import type { BackendConfig } from './config.js'
 import { createChatClient, TAG, type ChatClient, type ChatClientOptions, type Logger } from './client.js'
@@ -10,7 +12,7 @@ import {
   isConversation,
   isDirectMessage,
   isGroupMessage,
-  quoteBlock,
+  quotedText,
   stripMention,
 } from './inbound.js'
 import { ChatError, errorReason, LIMITS, type Account, type DirectMessage, type GroupMessage, type ReplyRef } from './protocol/index.js'
@@ -32,7 +34,7 @@ export interface Runtime {
 export interface RuntimeOptions {
   config: BackendConfig
   logger: Logger
-  input: (text: string) => unknown
+  input: (bubble: Bubble, quote?: Bubble) => unknown
   /** Test seam; defaults to the real chat client. */
   createClient?: (options: ChatClientOptions) => ChatClient
   /** Test seam; a logical message (all its segments) must be sent within this budget. */
@@ -63,9 +65,9 @@ export function createRuntime(options: RuntimeOptions): Runtime {
   // The pinned window, written only by the bootstrap and by /set-window-here.
   let pin: Target | null = null
 
-  function callInput(text: string): void {
+  function callInput(bubble: Bubble, quote?: Bubble): void {
     try {
-      const result = input(text)
+      const result = input(bubble, quote)
       if (result instanceof Promise) result.catch((error) => logger.warn(`${TAG} 核心输入处理失败：${errorReason(error)}`))
     } catch (error) {
       logger.warn(`${TAG} 核心输入处理失败：${errorReason(error)}`)
@@ -111,7 +113,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
   }
 
   function dispatch(target: Target, body: string, replyTo: ReplyRef | null): void {
-    // The command is matched on the body after stripping @bot and before the quote block.
+    // The command is matched on the body after stripping @bot; a platform quote never turns it into ordinary input.
     if (body.trim() === SET_WINDOW_HERE) {
       pin = target
       void sendReceipt(target)
@@ -119,7 +121,9 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     }
     if (pin !== null && !sameTarget(pin, target)) return // another window: silently ignored
     pin ??= target // the first valid input pins the window, without a receipt
-    callInput(quoteBlock(replyTo?.text) + body)
+    // 引用是独立的 quote 气泡（合同 §6），核心加 `> `；不加进正文。
+    const quote = quotedText(replyTo?.text)
+    callInput(textBubble(body), quote === '' ? undefined : textBubble(quote))
   }
 
   /** Send one physical message. Resolves null on success, or the error; never logs. */

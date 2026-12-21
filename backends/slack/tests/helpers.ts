@@ -2,7 +2,17 @@
 // virtual clock and event builders. Nothing touches the network or the real
 // timers.
 
-import { SlackApiError, type AuthTestResult, type PostMessageParams, type SlackApi } from '../src/api.js'
+import {
+  SlackApiError,
+  type AuthTestResult,
+  type CompleteUploadParams,
+  type GetUploadUrlParams,
+  type PostMessageParams,
+  type SlackApi,
+  type UploadBytesParams,
+} from '../src/api.js'
+import type { Bubble, StageFn } from '../../../src/backends.js'
+import { bubbleToText } from '../../shared/src/bubble.js'
 import type { BackendConfig } from '../src/config.js'
 import { createRuntime, type Clock, type Runtime, type RuntimeLogger } from '../src/runtime.js'
 import type { WebSocketLike } from '../src/socket.js'
@@ -23,16 +33,43 @@ export const HELLO = { type: 'hello', connection_info: { app_id: 'A123ABC' }, nu
 export type AuthAction = (call: number, signal?: AbortSignal) => Promise<AuthTestResult>
 export type OpenAction = (call: number) => Promise<string>
 export type SendAction = (params: PostMessageParams, call: number) => Promise<void>
+export type UploadUrlAction = (params: GetUploadUrlParams, call: number) => Promise<{ uploadUrl: string; fileId: string }>
+export type UploadBytesAction = (params: UploadBytesParams, call: number) => Promise<void>
+export type CompleteUploadAction = (params: CompleteUploadParams, call: number) => Promise<void>
+export type DownloadAction = (url: string, call: number, signal: AbortSignal) => Promise<Response>
 
 export interface FakeApiState {
   authCalls: number
   openCalls: number
   sends: PostMessageParams[]
+  uploadUrls: GetUploadUrlParams[]
+  uploads: UploadBytesParams[]
+  completes: CompleteUploadParams[]
+  downloads: string[]
 }
 
 export const authOk: AuthAction = () => Promise.resolve({ userId: BOT_USER_ID, teamId: TEAM_ID, scopes: [] })
 export const openOk: OpenAction = () => Promise.resolve(WSS_URL)
 export const sendOk: SendAction = () => Promise.resolve()
+export const UPLOAD_URL = 'https://files.slack.com/upload/v1/F1/ticket-1'
+export const uploadOk: UploadUrlAction = () => Promise.resolve({ uploadUrl: UPLOAD_URL, fileId: 'F1' })
+/** Reads the whole body (as the real endpoint does), so no stream is left dangling. */
+export const uploadBytesOk: UploadBytesAction = async (params) => {
+  await new Response(params.body).arrayBuffer()
+}
+export const completeOk: CompleteUploadAction = () => Promise.resolve()
+export const downloadOk: DownloadAction = () => Promise.resolve(byteResponse(new Uint8Array([1, 2]), new Uint8Array([3])))
+
+/** A response whose body arrives as the given chunks: the runtime must hand the stream through, not buffer it. */
+export function byteResponse(...chunks: Uint8Array[]): Response {
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(chunk)
+      controller.close()
+    },
+  })
+  return new Response(stream, { status: 200 })
+}
 
 export function rateLimited(retryAfterMs = 1_000): Promise<never> {
   return Promise.reject(new SlackApiError('ratelimited', 'slack chat.postMessage rate limited', { status: 429, retryAfterMs }))
@@ -62,8 +99,18 @@ export function hangUntilAborted(signal: AbortSignal | undefined): Promise<never
   })
 }
 
-export function createFakeApi(options: { auth?: AuthAction; open?: OpenAction; send?: SendAction } = {}): { api: SlackApi; state: FakeApiState } {
-  const state: FakeApiState = { authCalls: 0, openCalls: 0, sends: [] }
+export interface FakeApiOptions {
+  auth?: AuthAction
+  open?: OpenAction
+  send?: SendAction
+  uploadUrl?: UploadUrlAction
+  uploadBytes?: UploadBytesAction
+  complete?: CompleteUploadAction
+  download?: DownloadAction
+}
+
+export function createFakeApi(options: FakeApiOptions = {}): { api: SlackApi; state: FakeApiState } {
+  const state: FakeApiState = { authCalls: 0, openCalls: 0, sends: [], uploadUrls: [], uploads: [], completes: [], downloads: [] }
   const api: SlackApi = {
     async authTest(request) {
       state.authCalls += 1
@@ -76,6 +123,22 @@ export function createFakeApi(options: { auth?: AuthAction; open?: OpenAction; s
     async postMessage(params) {
       state.sends.push(params)
       await (options.send ?? sendOk)(params, state.sends.length)
+    },
+    async getUploadUrl(params) {
+      state.uploadUrls.push(params)
+      return (options.uploadUrl ?? uploadOk)(params, state.uploadUrls.length)
+    },
+    async uploadBytes(params) {
+      state.uploads.push(params)
+      await (options.uploadBytes ?? uploadBytesOk)(params, state.uploads.length)
+    },
+    async completeUpload(params) {
+      state.completes.push(params)
+      await (options.complete ?? completeOk)(params, state.completes.length)
+    },
+    async openDownload(url, signal) {
+      state.downloads.push(url)
+      return (options.download ?? downloadOk)(url, state.downloads.length, signal)
     },
   }
   return { api, state }
@@ -148,6 +211,8 @@ export interface FakeClock extends Clock {
   advance(ms: number): Promise<void>
   /** Number of sleeps that have not resolved yet. */
   pending(): number
+  /** Milliseconds until the nearest pending sleep is due (Infinity when none is pending). */
+  nextDelay(): number
 }
 
 interface Sleeper {
@@ -182,6 +247,7 @@ export function createClock(start = 1_000_000): FakeClock {
       await settle()
     },
     pending: () => sleepers.length,
+    nextDelay: () => (sleepers.length === 0 ? Infinity : Math.max(0, Math.min(...sleepers.map((entry) => entry.due)) - now)),
   }
   return clock
 }
@@ -270,8 +336,47 @@ export function mention(options: EventOptions = {}): Record<string, unknown> {
   })
 }
 
+export const PNG_DOWNLOAD_URL = 'https://files.slack.com/files-pri/T1-F1/download/a.png'
+
+/** A file object as Slack sends it in event.files (research §9.2): a hosted PNG unless overridden. */
+export function file(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: 'F1',
+    name: 'a.png',
+    mimetype: 'image/png',
+    size: 3,
+    mode: 'hosted',
+    is_external: false,
+    filetype: 'png',
+    url_private: 'https://files.slack.com/files-pri/T1-F1/a.png',
+    url_private_download: PNG_DOWNLOAD_URL,
+    ...overrides,
+  }
+}
+
+/**
+ * A download that never answers until its signal aborts, like a stuck
+ * transfer. The ref'd timer only keeps the event loop alive while it waits:
+ * the runtime's own timeout signal is unref'd and would let a test process exit early.
+ */
+export function hangUntilAbortedResponse(signal: AbortSignal): Promise<Response> {
+  return new Promise<Response>((_resolve, reject) => {
+    const keepAlive = setTimeout(() => {}, 60_000)
+    signal.addEventListener('abort', () => {
+      clearTimeout(keepAlive)
+      reject(new SlackApiError('aborted', 'slack download request aborted'))
+    }, { once: true })
+  })
+}
+
 // ---------------------------------------------------------------------------
 // Fixture
+
+/** What the fake stage received: the name and the stream's chunks, as given (nothing is buffered by the runtime). */
+export interface StageCall {
+  name: string
+  chunks: Uint8Array[]
+}
 
 export interface Fixture {
   runtime: Runtime
@@ -279,7 +384,13 @@ export interface Fixture {
   sockets: FakeSocket[]
   clock: FakeClock
   logger: ReturnType<typeof silentLogger>
+  /** Every bubble input received, as text (media as placeholders). */
   inputs: string[]
+  /** The same bubbles, raw. */
+  bubbles: Bubble[]
+  stageCalls: StageCall[]
+  /** Resolves once input has been called once more; only await it for a message that will be accepted. */
+  nextInput(): Promise<void>
 }
 
 export function makeFixture(options: {
@@ -288,29 +399,62 @@ export function makeFixture(options: {
   apiOptions?: Parameters<typeof createFakeApi>[0]
   clock?: FakeClock
   logger?: ReturnType<typeof silentLogger>
-  input?: (text: string) => unknown
+  input?: (bubble: Bubble, quote?: Bubble) => unknown
+  /** The core's staging; the default collects `{ name, chunks }` into `stageCalls` and returns `/fake/inbound/<n>-<name>`. */
+  stage?: StageFn
   createWebSocket?: (url: string) => WebSocketLike
   reconnectDelaysMs?: readonly number[]
   helloTimeoutMs?: number
+  downloadTimeoutMs?: number
+  uploadTimeoutMs?: number
+  mediaBudgetMs?: number
 } = {}): Fixture {
   const inputs: string[] = []
+  const bubbles: Bubble[] = []
+  const stageCalls: StageCall[] = []
+  const waiters: Array<() => void> = []
   const fakeApi = options.api ?? createFakeApi(options.apiOptions)
   const clock = options.clock ?? createClock()
   const logger = options.logger ?? silentLogger()
   const sockets = createFakeWebSocket()
+  const stage: StageFn = options.stage ?? (async (name, data) => {
+    const chunks: Uint8Array[] = []
+    for await (const chunk of data) chunks.push(chunk)
+    stageCalls.push({ name, chunks })
+    return `/fake/inbound/${stageCalls.length}-${name}`
+  })
   const runtime = createRuntime({
     config: baseConfig(options.config),
     logger,
-    input: options.input ?? ((text: string) => {
-      inputs.push(text)
-    }),
+    input: (bubble: Bubble, quote?: Bubble) => {
+      inputs.push(bubbleToText(bubble))
+      bubbles.push(bubble)
+      waiters.shift()?.()
+      return options.input?.(bubble, quote)
+    },
+    stage,
     api: fakeApi.api,
     createWebSocket: options.createWebSocket ?? sockets.createWebSocket,
     clock,
     reconnectDelaysMs: options.reconnectDelaysMs ?? [5, 10],
     helloTimeoutMs: options.helloTimeoutMs ?? 1_000,
+    downloadTimeoutMs: options.downloadTimeoutMs,
+    uploadTimeoutMs: options.uploadTimeoutMs,
+    mediaBudgetMs: options.mediaBudgetMs,
   })
-  return { runtime, state: fakeApi.state, sockets: sockets.sockets, clock, logger, inputs }
+  return {
+    runtime,
+    state: fakeApi.state,
+    sockets: sockets.sockets,
+    clock,
+    logger,
+    inputs,
+    bubbles,
+    stageCalls,
+    nextInput: () => new Promise<void>((resolve) => {
+      waiters.push(resolve)
+    }),
+  }
 }
 
 /** The subset of the node:test context the fixtures need. */

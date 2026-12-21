@@ -50,7 +50,7 @@ test('config: 未知键（包括核心的键和旧的凭据目录键）被忽略
 
 test('config: 凭据环境变量的名称是 DSH_IMI_WHATSAPP_CREDENTIALS', () => {
   assert.equal(CREDENTIALS_ENV, 'DSH_IMI_WHATSAPP_CREDENTIALS')
-  assert.equal(LOGIN_COMMAND, 'node backends/whatsapp/login/login.js')
+  assert.equal(LOGIN_COMMAND, 'node dist/backends/whatsapp/login/login.js')
 })
 
 test('config: 环境变量未设置或只有空白时抛错，信息含变量名、原因和登录命令', () => {

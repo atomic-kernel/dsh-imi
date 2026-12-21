@@ -431,3 +431,262 @@ SDK 对应调用：`client.im.v1.message.create({ params: { receive_id_type }, d
 - **企业自建应用（机器人是应用的一种能力）**：官方开发者文档**没有**写明每个企业（租户）或每个用户最多能创建多少个自建应用，也**没有**提额、申请或付费提升的说明——**未确认**。
 - 查过的页面（访问日期均为 2026-12-18；页面按站点提供的纯 Markdown 版本 `URL.md` 读取）：https://open.feishu.cn/document/home/app-types-introduction/overview（*应用概述*）、https://open.feishu.cn/document/home/introduction-to-custom-app-development/self-built-application-development-process（*企业自建应用开发流程* → *创建并配置应用*）、https://open.feishu.cn/document/client-docs/h5/development-guide/step1（*步骤一：创建并配置自建应用*）、https://open.feishu.cn/document/home/intro-to-custom-app-review（*发布与审核自建应用*）、https://open.feishu.cn/document/faq/application-management（*应用管理和发布*）、https://open.feishu.cn/document/client-docs/bot-v3/bot-overview（*机器人概述*）、https://open.feishu.cn/document/isv-guides/publish-your-app/step1-create-a-store-application（*二、创建商店应用*），以及站点索引 https://open.feishu.cn/llms.txt 和它列出的 54 个 `llms-docs` 分类索引；用“数量 / 上限 / 最多 + 应用 / 机器人”检索均无应用数上限的表述。
 - 唯一相关的官方数字不是应用数上限：FAQ *应用管理和发布* 写“每个应用只能创建 3 个测试企业”（https://open.feishu.cn/document/faq/application-management，访问日期 2026-12-18）。
+
+## 9. 媒体与引用：开放平台事实与参考（2026-12-20 补查）
+
+> 目的：为 [设计 §13「媒体与引用设计」](../design/feishu.md#13-媒体与引用设计2026-12-20-追加) 提供「图片 / 文件 + 引用」的事实依据。
+> 官方页面访问日期均为 **2026-12-20**，读的是站点提供的纯 Markdown 版本（`<页面地址>.md`）。SDK 事实来自本仓库安装的
+> `@larksuiteoapi/node-sdk@1.73.0`（`node_modules/@larksuiteoapi/node-sdk/lib/index.js`，CJS 单文件）与其依赖
+> `axios@1.22.0`、`form-data@4.0.7`、`combined-stream@1.x`；本机实测 Node `v24.24.0`。新增出处编号从 [S54] 起，清单在 §9.9。
+>
+> 与 §6.4 的关系：§6.4 当时把上传上限标为「未确认」，本节用官方页面补齐（10 MB / 30 MB 属实），并补充 `file_type` 与消息类型的
+> 匹配规则、资源下载的大小 / Range 规则。
+
+### 9.1 新增来源
+
+| 简称 | 路径 / 版本 |
+|---|---|
+| `SDK` | `node_modules/@larksuiteoapi/node-sdk@1.73.0`：`lib/index.js`（运行时）、`types/index.d.ts`（类型） |
+| `axios` | `node_modules/axios@1.22.0`（SDK 的依赖，`package.json` `dependencies.axios: ^1.16.0`） |
+| `form-data` | `node_modules/form-data@4.0.7`（axios 的依赖）；`combined-stream@1.0.8`、`delayed-stream`（form-data 的依赖） |
+| `IM` | dsh-im 仓库 `https://github.com/xmanrui/dsh-im` @ `608e46c`，`src/channels/feishu/*`、`docs/方案/Issue-208-*.md`、`docs/方案/Issue-211-*.md` |
+| `DH` | DeepSeek Harness 仓库 `https://github.com/deepseek-ai/deepseek-harness` @ `9e7a095`，`vendor/im/adapter-lark/src/decode.ts`、`api/client.ts` |
+| 本机实测 | 脚本 `/tmp/sdk-upload-probe.mjs`、`/tmp/sdk-upload-big.mjs`、`/tmp/sdk-upload-lazy.mjs`、`/tmp/sdk-upload-cancel.mjs`、`/tmp/sdk-upload-repro.mjs`、`/tmp/sdk-upload-formdata.mjs`（不入库）：用本地 `node:http` 服务替代 `open.feishu.cn`——SDK 的 `formatDomain` 对枚举外的值原样返回（`lib/index.js:289-299`），但 `fillApiPath` 把 URL 里的 `:xxx` 当路径参数，域名不能带端口，所以通过 `Client({ httpInstance })` 注入一个改写 URL 的 axios 实例再交给真正的 http adapter，并复刻 SDK 的响应拦截器（`lib/index.js:196-204`） |
+
+### 9.2 入站媒体：`content` JSON 形状
+
+事件 `im.message.receive_v1` 的 `message.message_type` 与 `message.content`（JSON **字符串**）[S66]；各类型的内容结构见官方「接收消息内容结构」[S62]：
+
+| `message_type` | `content` 解析后 | 来源 |
+|---|---|---|
+| `text` | `{ "text": "@_user_1 hello" }`（@ 写成 `@_user_N`，身份在 `message.mentions[].key`） | [S62][S35] |
+| `image` | `{ "image_key": "img_…" }`；没有文字 | [S62] |
+| `file` | `{ "file_key": "…", "file_name": "test.txt" }`；没有文字 | [S62] |
+| `post`（富文本） | `{ "title": "…", "content": [ [节点, …], … ], "content_v2"?: … }`：**事件里 `title` / `content` 在顶层**；`DH` 的注释同样写明「平台推送的消息携带 `{"title","content"}`，**读取类接口**（如 `message.get`）可能按语言包一层 `zh_cn` / `en_us` / `ja_jp` 并附加 `content_v2`」（`decode.ts:459-467` [S68]）；dsh-im 的入站解析也直接读顶层 `title` / `content`（`message-utils.mjs:237-250` [S67]） | [S62][S68] |
+| `interactive`（卡片） | `{ "title": …, "elements": [ [组件…], … ] }` 或 JSON 2.0 的 `{ "schema": "2.0", "header": …, "body": { "elements": […] } }`；与发送时的结构不完全一致 | [S62] |
+| `audio` / `media` / `sticker` / `share_chat` / `share_user` / `merge_forward` / `system` | 各有自己的结构 | [S62] |
+
+`post` 的段落（`content[]` 的每一项是一个节点数组）内节点按 `tag` 区分 [S62]：
+
+| `tag` | 字段 | 说明 |
+|---|---|---|
+| `text` | `text`、`style?: string[]` | 文本；`style` 取值 `bold` / `underline` / `lineThrough` / `italic` |
+| `a` | `text`、`href` | 超链接 |
+| `at` | `user_id`（形如 `@_user_1`）、`user_name` | @，身份同样查 `mentions[].key` |
+| `img` | `image_key` | 图片；**图片、视频元素必须独占一个段落**（发送结构的说明 [S63]） |
+| `media` | `file_key`、`image_key`（封面）、`duration?` | 视频 |
+| `emotion` | `emoji_type` | 表情 |
+| `code_block` | `language`、`text` | 代码块 |
+| `hr` | — | 分割线 |
+| `md` | `text` | 仅出现在 `content_v2`；旧 `content` 里被转换为其它标签 |
+
+**群聊里的媒体消息**：`@` 判定只能靠 `message.mentions`（§6.1）；`image` / `file` 消息没有文字、也就没有 `mentions`，群里**只有 `post`
+能同时带 `@bot` 与图片**（`at` 节点 + `img` 节点）。私聊里三类都无需 @。**群里纯图片 / 纯文件消息永远不会成为输入**，这是平台数据决定的。
+
+### 9.3 入站媒体：下载 `im/v1/messages/{id}/resources/{key}` [S59]
+
+| 项 | 事实 |
+|---|---|
+| 请求 | `GET /open-apis/im/v1/messages/:message_id/resources/:file_key?type=image\|file`；`file_key` 与 `message_id` 必须匹配（否则 `234003`） |
+| `type` | `image`：消息中的图片或富文本中的图片；`file`：消息中的文件、音频、视频（表情包除外） |
+| 大小 | `type=file` 不带 Range 只支持 **< 100 MB**；≥ 100 MB 要用 `Range: bytes=<start>-<end>` 分片（单片 ≤ 32 MB）并在本地合并；`type=image` **不支持 Range**，只支持 < 100 MB。超出返回 `234037` |
+| 不支持 | 表情包；合并转发（含子消息）与卡片消息的资源（`234043`）；保密消息（`234038`） |
+| 响应 | HTTP 200 返回**文件二进制流**；文件类型由响应头 `Content-Type` 给出 |
+| 权限（任一） | `im:message`、`im:message:readonly`、`im:message.history:readonly` |
+| 频控 | 1000 次/分钟、50 次/秒 |
+| 其它错误码 | `230110` 消息已删除、`234004` 应用不在会话内、`234009` 外部群、`234040` 消息对操作者不可见、`234045` / `234046` Range 格式 / 范围 |
+
+SDK（`lib/index.js:67724-67768`；类型 `types/index.d.ts:266479-266491`）：
+
+```ts
+client.im.v1.messageResource.get({ path: { message_id, file_key }, params: { type } })
+  // → Promise<{ writeFile(filePath): Promise<unknown>; getReadableStream(): Readable; headers: any }>
+```
+
+- 内部是 `httpInstance.request({ …, method: 'GET', responseType: 'stream', $return_headers: true })`；响应拦截器把结果整理成
+  `{ data: <IncomingMessage>, headers }`（`lib/index.js:196-204`），SDK 再包成上面三个方法。**`getReadableStream()` 返回 axios 的原始
+  响应流**（Node `Readable`，字节模式，可直接 `for await` 或交给 `stage`）；`writeFile` 会在 backend 进程里写磁盘，**本 backend 不用**。
+- `headers` 是 axios 响应头对象，`headers['content-type']` 可读。
+- **HTTP 4xx 时 axios 抛 `AxiosError`，`error.response.data` 是一个未消费的流**（`responseType: 'stream'`），不是解析好的 JSON：现有
+  `classifyFailure` 读不到 `code`。要拿到 `234037` / `99991672` 之类的错误码必须把这个小流读完（dsh-im 的 `feishuProviderCode` 也是
+  这样做的，`message-utils.mjs:346-360` [S67]）；读完或 `destroy()` 同时释放了连接。
+- SDK 的请求没有 axios `timeout` / `signal`（typed API 只传 url / method / data / params / headers，`lib/index.js:67725-67736`）；超时只能由
+  backend 的 `bounded` 放弃等待，正文流的超时由 backend 自己计时并 `destroy(new Error())`。
+
+### 9.4 出站媒体：上传与发送
+
+**上传图片** `POST /open-apis/im/v1/images` [S60]：multipart，字段 `image_type`（`message` 发消息 / `avatar` 头像）、`image`（文件）。
+≤ **10 MB**、不能为 0；格式 JPG / JPEG / PNG / WEBP / GIF / BMP / ICO / TIFF / HEIC（TIFF、HEIC 上传后转 JPG）；分辨率 GIF ≤ 2000×2000、
+其它 ≤ 12000×12000。权限任一：`im:resource`、`im:resource:upload`。频控 1000 次/分钟、50 次/秒。响应 `{ code, msg, data: { image_key } }`。
+错误码：`234006` 超限、`234010` 空文件、`234011` 不支持的图片格式、`234039` 分辨率超限、`234007` 未启用机器人。
+
+**上传文件** `POST /open-apis/im/v1/files` [S61]：multipart，字段 `file_type`（`opus` / `mp4` / `pdf` / `doc` / `xls` / `ppt` / `stream`，不属于前六类
+用 `stream`）、`file_name`（**带后缀**）、`duration?`（音视频毫秒）、`file`。≤ **30 MB**、不能为 0。权限、频控、错误码同上传图片。
+响应 `{ code, msg, data: { file_key } }`。
+
+**发送**：`msg_type: 'image'` 的 `content` 为 `{"image_key": "…"}`，`msg_type: 'file'` 为 `{"file_key": "…"}` [S63]；两者都**没有文字字段**
+（没有 caption）。`reply` 接口与 `create` 接受同一组 `msg_type`（dsh-im 在 `reply` 上发过 `audio`，`bridge.mjs:5184-5187` [S67]）。
+`230055`：上传时的 `file_type` 必须与发送的消息类型匹配——**按 `mp4` 上传就必须以 `media` 发送、按 `opus` 上传就必须以 `audio` 发送**
+[S65]，所以只发 `msg_type: 'file'` 的 backend 不能把 mp4 / opus 按其类型上传，要用 `stream`。
+
+SDK（`lib/index.js`；类型 `types/index.d.ts`）：
+
+```ts
+client.im.v1.image.create({ data: { image_type: 'message', image: Buffer | fs.ReadStream } })          // :67439-67455；types :266231-266238
+client.im.v1.file.create({ data: { file_type, file_name, duration?, file: Buffer | fs.ReadStream } })  // :67691-67707；types :266453-266462
+// 两者返回的是 HTTP 2xx 响应体的 data 字段，即顶层 { image_key } / { file_key }、没有 code（lib/index.js:67454 / :67706 的 `return res?.data`，
+// 其中 res 已被默认 httpInstance 的响应拦截器换成响应体；类型声明与 2026-12-20 的 fake axios adapter 实测一致——勘误：此前写作「与实测不符」）。
+// 2xx 但 code ≠ 0 时没有 data，SDK 返回 null。dsh-im 两处都读（bridge.mjs:2453），dsh-imi 同样兼容 body.data.key 与 body.key 两种形状。
+```
+
+### 9.5 SDK 上传是否流式：源码路径与本机实测
+
+**结论：给 `image` / `file` 字段传 `fs.createReadStream(path)` 时是真流式；传 `Buffer` 是整读；传 `form-data` 包的实例会坏掉。**
+
+源码路径（上传一个文件时数据经过的链）：
+
+1. SDK `image.create` / `file.create` 先经 `formatPayload`：`data = Object.assign({}, payload.data, options.data)`（`lib/index.js:100775`）——
+   **`data` 被复制成普通对象**；随后以 `Content-Type: multipart/form-data`（无 boundary，`:67447` / `:67699`）调 axios。
+2. axios `transformRequest`：普通对象 + multipart 类型 → `toFormData(data, new env.FormData())`（`lib/defaults/index.js:78-97`）；Node 下
+   `env.FormData` **就是 `form-data` 包**（`lib/platform/node/classes/FormData.js:1-3`）。`toFormData` 对 `Buffer` / `TypedArray` 值原样保留
+   （`lib/helpers/toFormData.js:136-141`），对 `Readable` 不做转换，交给 `formData.append('image', value)`（`:235`）；`form-data` 把流当作
+   文件部件（`filename` 取 `basename(value.path)`）。
+3. axios http adapter 认出它是 `form-data` 实例（`isFunction(data.getHeaders)`，`lib/adapters/http.js:1038-1054`）：用 `getHeaders()` 设置带
+   boundary 的 `Content-Type`，用 `getLength()` 算 `Content-Length`（`form-data` 对 `fs.ReadStream` 走 `fs.stat(value.path)`，
+   `lib/form_data.js:157-166`；算不出则不设长度、改 chunked），然后 **`uploadStream.pipe(req)`**（`http.js:1735`）——文件字节在 socket
+   排空时逐块从磁盘读出。**没有任何地方把流聚合成 Buffer**：`getBuffer` 在 axios 里没有调用点，`formDataToStream` / `formDataToBlob`
+   只用于原生 `FormData` 分支（`http.js:1022-1037`）。
+4. `maxBodyLength` / `maxContentLength`：SDK 的 `defaultHttpInstance = axios.create()`（`lib/index.js:185`）没有设置，axios 默认 `-1`（不限）；
+   客户端没有大小上限，只有服务端的 10 / 30 MB。
+5. 取消：SDK 的 typed API 不透传 axios `timeout` / `signal`，但 axios 在 body 流上挂了 `once('error', err => req.destroy(err))` 与
+   `on('close', …)`（`http.js:1685-1701`）——**`stream.destroy(new Error(…))` 能让请求随之中止**；不带 Error 的 `destroy()` 不行（见下表）。
+
+本机实测（3 MiB 文件，本地服务记录请求头与正文分块；[S58]）：
+
+| 入参形态 | 到达服务端的请求 | 结论 |
+|---|---|---|
+| A. `im.image.create({ data: { image_type, image: Buffer } })`（dsh-im 的做法） | multipart，`name="image"`（无 filename），`Content-Length` 3 146 044，正文一次到齐 | 整读 |
+| **B. `im.image.create({ data: { image_type, image: fs.ReadStream } })`** | multipart，`name="image"; filename="<basename>"`，`Content-Length` 3 146 076（= `stat` 大小 + 开销），64 KiB 分块 | **流式** |
+| C. `im.image.create({ data: <form-data 实例> })` | 字段变成 `_overheadLength`、`_valueLength`、`_valuesToMeasure[]`（文件落在错误的字段名下），`image_type` 丢失，chunked | **不可用**：`Object.assign` 把实例拆成普通对象，丢了原型与 `pipe` / `getHeaders` |
+| D. `client.request({ data: <form-data 实例>, headers: form.getHeaders() })` | 同 C | **不可用** |
+| E. `im.file.create({ data: { file_type, file_name, file: Buffer } })` | 同 A | 整读 |
+| F. `im.file.create({ data: { …, file: fs.ReadStream } })` | 同 B | 流式 |
+| G. 纯 axios + `form-data` 实例 + `getHeaders()`（不经 SDK，对照） | 同 B | 流式 |
+| H. 纯 axios + `data = ReadStream`（非 multipart，对照） | chunked，无 `Content-Length` | 流式 |
+| I. 纯 axios + 原生 `FormData` + `Blob`（对照） | boundary `axios-1.22.0-boundary-…`，有 `Content-Length` | 整读（Blob 必须先有全部字节） |
+
+进一步的验证 [S58]：
+
+- **64 MiB 稀疏文件**（服务端每 4 MiB 停 2 ms 模拟慢链路）：B / A / G / H 四种形态服务端都收到完整正文；B / G / H 是 1026 个 64 KiB 块，
+  A 是 1025 块。进程 RSS 增量 B ≈ 87 MiB、A ≈ 194 MiB、H ≈ 90 MiB——而**只读文件不发网络**的基线就有 +47 MiB（64 MiB 文件），RSS 受
+  分配速率 / GC 影响，**不能当作是否缓冲的证据**，故另做下一项。
+- **慢生产者**（自定义 `Readable`，每 2 ms 产 64 KiB、共 16 MiB，带 `path` 属性让 `form-data` 能 `stat` 出长度）经 `im.file.create`：服务端
+  在整个 564 ms 的生产期间**持续**收到 chunk（每 100 ms 桶 42 / 46 / 47 / 47 / 46 / 31 块），首块 6 ms、末块 563 ms，与生产者的首 / 末产出
+  （13 / 563 ms）同步——字节是边读边发的，不是攒齐后一次发出。
+- **取消**：上传进行到 60 ms 时 `stream.destroy(new Error('deadline'))` → 上传 Promise 在 62 ms 内 reject（`Error: deadline`），服务端收到
+  `aborted`，fd 已关闭。**`stream.destroy()` 不带 Error 时 Promise 永不 settle、请求悬挂**：form-data 的 `CombinedStream` 只转发源的
+  `error`（`combined-stream/lib/combined_stream.js:130-134`），不转发 `close`；无 Error 的 destroy 既无 `error` 也无 `end`。
+- **稳定性**：1 / 3 / 5 / 10 MiB 各 5 次、64 MiB 一次，B / F 形态均无异常。`form-data` 的 `CombinedStream` 有 2 MiB 的 `maxDataSize` 保护
+  （`combined-stream/lib/combined_stream.js:10`，超限抛 `DelayedStream#maxDataSize … exceeded`），首次探测里它只在 C / D（把 `form-data`
+  实例塞进 SDK）的形态下出现过，B / F 形态未复现。
+
+### 9.6 被引用消息：读取与媒体
+
+- 「回复」在飞书里是 **`parent_id` / `root_id`**（仅回复场景返回；话题内两者都指向话题根消息）[S66][S48]，事件**不带**被引用的正文；
+  `upper_message_id` 只在合并转发里出现 [S64]。现有 backend 已按 `parent_id` → `root_id` 取 `quoteId` 并用 `message.get` 回读
+  （`src/inbound.ts:86-92`、`src/runtime.ts:328-344`）。
+- `GET /open-apis/im/v1/messages/{message_id}` 返回 `data.items[]`，每项含 `msg_type`、`body.content`（JSON 字符串）、`deleted`、`updated`、
+  `mentions`（读取接口的 `mentions[].id` 是字符串、另有 `id_type`，§2.3）[S64]。`deleted: true` 时 `content` 不返回。
+- 被引用消息的媒体能读到：`body.content` 按 §9.2 的结构解析出 `image_key` / `file_key`，再用**被引用消息的 `message_id`** 调 §9.3 的资源
+  接口下载（`file_key` 必须与 `message_id` 匹配）。dsh-im 正是这样做的：`feishuReplyReference` 把回读的 item 包装成事件形状再走同一套解析
+  与下载（`message-utils.mjs:540-581` [S67]）；Issue-211 的方案要点也是「只处理直接被引用的一条、不递归展开、复用同一套下载来源」
+  （`docs/方案/Issue-211-*.md:64-72` [S69]）。
+- `post` 在读取接口里可能带语言包装（`zh_cn` 等），事件里不带（§9.2）；解析要两种都认。
+- **权限**：`message.get` 页写明应用身份读取**群聊**消息要在 `im:message` / `im:message:readonly` 之外再开 `im:message.group_msg` [S64]；
+  现有 backend 与 README 只列 `im:message:readonly`。真机上回读群里的被引用消息是否必须 `group_msg`——**未确认**，本设计不改变这一点，
+  只把资源下载所需的权限列进 README。
+
+### 9.7 选项对比
+
+**入站 `post`：一条消息怎么进气泡**
+
+| | (a) 单条交错：text / img 节点按出现顺序成为同一气泡的部件 | (b) 拆成多条 `input`（每个媒体段一次） | (c) 只取文字，图片留占位 |
+|---|---|---|---|
+| 合同 §2「一次用户气泡 = 一次调用」 | ✓ | ✗ | ✓ |
+| 保留用户看到的图文顺序 | ✓ | 每段是独立输入，顺序只靠核心队列的到达序 | ✗ |
+| 代码 | `parseInbound` 多一个段落遍历 + 下载 | 更少 | 最少 |
+| lead 已定 | **选 (a)** | 否 | 否 |
+
+**出站上传：经 SDK 还是自己发 HTTPS**
+
+| | (a) SDK `im.image.create` / `im.file.create` + `fs.ReadStream` | (b) SDK + `form-data` 包实例 | (c) 直接 `https` / `fetch` 自己拼 multipart | (d) SDK + `Buffer`（dsh-im 做法） |
+|---|---|---|---|---|
+| 真流式（合同 §1 / §16） | ✓（§9.5） | ✗（实例被 `Object.assign` 拆散，请求体错误） | ✓ | ✗（≤ 30 MB 整读） |
+| 新依赖 / 新 HTTP 栈 | 0 | +1（`form-data`）且不可用 | 第二套：token 获取（SDK 的 `tokenManager` 是内部对象）、超时、中止、错误归一化都要重做 | 0 |
+| 错误形状 | 与现有 `classifyFailure` 相同（2xx 的 `code` / `AxiosError`） | — | 自己定义 | 同 (a) |
+| 取消 | `stream.destroy(new Error())`（§9.5） | — | 自带 `signal` | 不可取消 |
+| 测试缝 | fake SDK 的 `image.create` / `file.create` 消费传入的流即可断言「分块到达、非整读」 | — | 要替代 `https` | 断言 Buffer |
+| 选择 | **选 (a)** | 否 | 否 | 否 |
+
+**出站图文排布（备选记录）**：飞书 `post` 支持 `img` 节点（`image_key` 引用），理论上能把「文字 + 多张图」放进一条 `post`（图片各占一段，
+受 30 KB 请求体上限约束的是 JSON 而非图片字节）；文件不行（`post` 里只有视频 `media`）。lead 已定为 image / file 各自单发（设计 §13.1
+第 4 条），此处只记录不展开。
+
+### 9.8 dsh-im 与 DSH 适配器的做法（只取思路）
+
+- **下载**：dsh-im `feishuResourceStream`（`message-utils.mjs:389-420` [S67]）调 `messageResource.get`，取 `getReadableStream()`，按响应头
+  `content-length` 预检大小；拿到 `234037`（超 100 MB）时改走 `downloadFeishuResourceRanges`（`resource-download.mjs:43-92`：8 MiB 一片、
+  校验 `Content-Range`）——dsh-imi 不做 Range 分段（lead 已定）。权限缺失时它把错误转成「需要 `im:message:readonly`」的提示
+  （`:380-386`）。语音回复路径用 `writeFile` 写临时目录再读回（`voice.mjs:28-40`）——backend 运行时写磁盘，dsh-imi 不采用。
+- **上传**：dsh-im 一律传 `Buffer`（`feishu-channel.mjs:472-491`、`bridge.mjs:2450-2453`、`:5177-5180`），文件先 materialize 成字节；`file_type`
+  只对 mp4 用 `mp4`（并以 `post` 的 `media` 节点发送）、语音用 `opus`（以 `audio` 发送），其余 `stream`。上传超时 120 s 起。
+- **入站 `post`**：`postContent`（`message-utils.mjs:237-262`）取 `title`、按段落把 `text` / `a` / `link` 的 `text` 拼成行、收集 `img.image_key`；
+  `a` 的 `href` 丢弃。卡片正文用 `interactiveCardText`（`:133-233`，约 100 行的多层遍历）。
+- **引用**：见 §9.6。Issue-208（提问期间图片转交）的核心是「图片直接进入普通队列、由队列去重收尾」，与 dsh-imi 的「串行链 + 一次
+  input」不是同一个问题，不取。
+- **DSH 适配器**：`decode.ts:459-480`（`parsePost` 两种包装都认、优先 `content_v2`）、`:540-632`（`img` / `media` / `image` / `file` 都变成
+  「可下载的引用」，`a` 有 `href` 才变成链接元素）；资源下载 `api/client.ts:521-560` 提供「不缓冲的流」与「整读」两种，Key 归属说明在
+  `:573` 一带 [S68]。
+
+### 9.9 新增引用清单
+
+### SDK 与依赖源码（本仓库 `node_modules`，版本见 §9.1）
+
+- **[S54]** `@larksuiteoapi/node-sdk@1.73.0 lib/index.js:185-204`（`defaultHttpInstance = axios.create()` 与响应拦截器）、`:289-299`
+  （`formatDomain`）、`:67439-67455`（`image.create`）、`:67691-67707`（`file.create`）、`:67724-67768`（`messageResource.get`：
+  `responseType: 'stream'`、`$return_headers`、`writeFile` / `getReadableStream` / `headers`）、`:100681-100735`（`Client` 构造，
+  `httpInstance` 注入点 `:100712`）、`:100736-100779`（`formatPayload`，`data` 的 `Object.assign` 在 `:100775`）、`:100780-100807`
+  （`client.request`，同样经过 `formatPayload`）
+- **[S55]** `@larksuiteoapi/node-sdk@1.73.0 types/index.d.ts:266231-266238`（`image.create` 入参 `image: Buffer | fs.ReadStream`）、
+  `:266453-266462`（`file.create`）、`:266479-266491`（`messageResource.get`）
+- **[S56]** `axios@1.22.0`：`lib/platform/node/classes/FormData.js:1-3`（Node 的 `FormData` 类即 `form-data`）、`lib/defaults/index.js:44-58` 与
+  `:78-97`（`transformRequest`：multipart → `toFormData`）、`lib/helpers/toFormData.js:121-150`（`convertValue`）与 `:194-238`
+  （`defaultVisitor`）、`lib/adapters/http.js:1022-1037`（原生 `FormData` 分支）、`:1038-1054`（`form-data` 分支：`getHeaders` /
+  `getLength`）、`:1685-1701`（body 流的 `error` / `close` 处理）、`:1706-1735`（`maxBodyLength` 计数与 `pipe(req)`）
+- **[S57]** `form-data@4.0.7 lib/form_data.js:141-166`（`_lengthRetriever` 对 `fs.ReadStream` 做 `fs.stat`）、`:412-437`（`getLength`）；
+  `combined-stream@1.0.8 lib/combined_stream.js:10`（`maxDataSize = 2 MiB`）、`:40-57`（`append` 包装 `DelayedStream`、转发 `error`）、
+  `:130-134`（`_handleErrors`）
+- **[S58]** 本机实测，Node `v24.24.0`，脚本见 §9.1「本机实测」；结果见 §9.5 的两张表（2026-12-20）
+
+### 网页来源（访问日期 2026-12-20，读 `.md` 版本）
+
+- **[S59]** https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message-resource/get （获取消息中的资源文件：使用限制、权限要求、查询参数、响应、错误码）
+- **[S60]** https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/image/create （上传图片：使用限制、请求体、响应、错误码）
+- **[S61]** https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/file/create （上传文件：使用限制、请求体 `file_type` 枚举、响应、错误码）
+- **[S62]** https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/im-v1/message/events/message_content （接收消息内容结构：text、post、image、file、interactive 等）
+- **[S63]** https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/im-v1/message/create_json （发送消息内容结构：post 的 `zh_cn` 包装与「图片、视频元素必须独占一个段落」、image、file）
+- **[S64]** https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message/get （获取指定消息的内容：权限要求、响应字段 `msg_type` / `deleted` / `body.content` / `upper_message_id`）
+- **[S65]** https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message/create （发送消息：`msg_type` 枚举、请求体上限、错误码 `230055` / `230025`）
+- **[S66]** https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message/events/receive （接收消息：`content` / `mentions` / `parent_id` / `root_id` 字段）
+
+### 仓库来源
+
+- **[S67]** `dsh-im @ 608e46c:src/channels/feishu/message-utils.mjs:133-233`（`interactiveCardText`）、`:237-262`（`postContent`）、
+  `:346-360`（`feishuProviderCode`：读错误体流取错误码）、`:380-386`（权限缺失提示）、`:389-420`（`feishuResourceStream`）、
+  `:540-581`（`feishuReplyReference` 回读被引用消息并复用同一套解析 / 下载）；`src/channels/feishu/resource-download.mjs:3`
+  （`RESOURCE_CHUNK_BYTES = 8 MiB`）、`:43-92`（Range 分片与 `Content-Range` 校验）；`src/channels/feishu/voice.mjs:28-40`
+  （`readResourceToBuffer`：`writeFile` 到临时目录）；`src/channels/feishu/feishu-channel.mjs:472-491`（上传传 `Buffer`、`file_type`）；
+  `src/channels/feishu/bridge.mjs:2450-2469`（`image.create` + `msg_type: 'image'`）、`:5177-5187`（`file.create` + `reply` 发 `audio`）
+- **[S68]** `dsh @ 9e7a095:vendor/im/adapter-lark/src/decode.ts:459-480`（`parsePost`）、`:540-632`（`postNode` / `mediaNodes`）；
+  `vendor/im/adapter-lark/src/api/client.ts:521-560`（`streamResource` / `getResource`）、`:573`（Key 归属说明）
+- **[S69]** `dsh-im @ 608e46c:docs/方案/Issue-208-飞书提问期间图片转交修复方案.md:15-20`；`docs/方案/Issue-211-钉钉群聊与私聊引用附件修复方案.md:46-72`

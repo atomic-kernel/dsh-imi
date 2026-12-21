@@ -25,6 +25,10 @@ function fakeSdk(captured: Record<string, unknown>[]): { WSClient: new (options:
     sendMessage(): Promise<unknown> {
       return Promise.resolve({})
     }
+
+    uploadMedia(): Promise<{ media_id?: unknown }> {
+      return Promise.resolve({})
+    }
   }
   return { WSClient: FakeWS }
 }

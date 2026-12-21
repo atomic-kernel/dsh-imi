@@ -1,7 +1,10 @@
+import { bubbleToText, textBubble } from '../../shared/src/bubble.js'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import test from 'node:test'
 
@@ -22,8 +25,11 @@ test('lifecycle: a finished send leaves no deadline timer behind: the process ex
   // timer would show up as a slow exit.
   const dir = await tempDirFor(t, 'dsh-imi-wechat-exit-')
   const script = join(dir, 'exit-check.mjs')
-  const runtimeUrl = new URL('../src/runtime.js', import.meta.url).href
-  const apiUrl = new URL('../src/api.js', import.meta.url).href
+  const runtimeUrl = new URL('../src/runtime.ts', import.meta.url).href
+  const apiUrl = new URL('../src/api.ts', import.meta.url).href
+  // The generated script imports .ts sources in a child process, which needs the
+  // tsx loader; resolve it here because the bare specifier would resolve from the child's cwd.
+  const tsxLoader = pathToFileURL(createRequire(import.meta.url).resolve('tsx/esm')).href
   await writeFile(script, `
     import { createRuntime } from ${JSON.stringify(runtimeUrl)}
     import { IlinkError } from ${JSON.stringify(apiUrl)}
@@ -43,16 +49,16 @@ test('lifecycle: a finished send leaves no deadline timer behind: the process ex
     }
     const runtime = createRuntime({
       config: { allowedUsers: [] },
-      credentials, logger: { info() {}, warn() {} }, input() {}, api,
+      credentials, logger: { info() {}, warn() {} }, input() {}, stage: async () => '', api,
     })
     await runtime.start()
     await new Promise((resolve) => setImmediate(resolve))
-    if (!(await runtime.send('done'))) process.exitCode = 3
+    if (!(await runtime.send([{ type: 'text', text: 'done' }]))) process.exitCode = 3
     await runtime.stop()
     process.stdout.write('stopped\\n')
   `)
   const began = Date.now()
-  const { stdout } = await promisify(execFile)(process.execPath, [script], { timeout: 15_000 })
+  const { stdout } = await promisify(execFile)(process.execPath, ['--import', tsxLoader, script], { timeout: 15_000 })
   assert.equal(stdout, 'stopped\n')
   assert.ok(Date.now() - began < 10_000, `the child took ${Date.now() - began}ms to exit`)
 })
@@ -148,7 +154,7 @@ test('lifecycle: ret=-14 from polling stops the loop, closes the gate and logs t
   await settle()
   await h.clock.advance(60_000)
   assert.equal(h.fake.polls.length, 2, 'no further polls after -14')
-  assert.equal(await h.runtime.send('blocked'), false)
+  assert.equal(await h.runtime.send(textBubble('blocked')), false)
   assert.equal(h.fake.sent.length, 0)
   assert.ok(h.warn.some((line) => line.includes('-14') && line.includes('login.js')))
   h.fake.push([userMessage({ text: 'late' })])
@@ -227,7 +233,7 @@ test('lifecycle: an in-flight receipt is abandoned on stop', async (t) => {
   assert.equal(h.fake.sent.length, 1)
   await h.runtime.stop()
   assert.equal(h.fake.sent[0]!.signal.aborted, true)
-  assert.equal(await h.runtime.send('after stop'), false)
+  assert.equal(await h.runtime.send(textBubble('after stop')), false)
 })
 
 test('lifecycle: messages created before startup are dropped with one info per batch; recent and new ones are processed', async (t) => {
@@ -258,12 +264,12 @@ test('lifecycle: a dropped backlog message does not pin the window, warn about a
   assert.deepEqual(h.inputs, [])
   assert.equal(h.fake.sent.length, 0, 'no receipt for a stale command')
   assert.equal(h.warn.some((line) => line.includes('not in allowedUsers')), false)
-  assert.equal(await h.runtime.send('unpinned'), false, 'nothing is pinned yet')
+  assert.equal(await h.runtime.send(textBubble('unpinned')), false, 'nothing is pinned yet')
 
   h.fake.push([at(1_000, { text: 'hello' })])
   await settle()
   assert.deepEqual(h.inputs, ['hello'])
-  assert.equal(await h.runtime.send('reply'), true)
+  assert.equal(await h.runtime.send(textBubble('reply')), true)
   assert.equal(h.fake.sent[0]!.toUserId, OWNER)
 })
 
@@ -290,10 +296,11 @@ test('lifecycle: two instances built from different environment values keep thei
         bot_token: `token-${name}`, ilink_bot_id: `${name}@im.bot`, ilink_user_id: `${name}@im.wechat`, baseurl: `https://${name}.weixin.qq.com/`,
       })),
       logger,
-      input: (text) => {
-        inputs.push(text)
+      input: (bubble) => {
+        inputs.push(bubbleToText(bubble))
       },
       api: fake.api,
+      stage: async () => '',
       clock,
     })
     t.after(() => runtime.stop())
@@ -314,13 +321,13 @@ test('lifecycle: two instances built from different environment values keep thei
   await settle()
   assert.deepEqual(a.fake.polls, ['', 'cursor-1', 'cursor-2'], "A's next poll carries A's second cursor")
 
-  assert.equal(await a.runtime.send('to a'), true)
+  assert.equal(await a.runtime.send(textBubble('to a')), true)
   assert.equal(a.fake.sent.length, 1)
   assert.equal(a.fake.sent[0]!.token, 'token-a')
   assert.equal(a.fake.sent[0]!.baseUrl, 'https://a.weixin.qq.com/')
   assert.equal(a.fake.sent[0]!.toUserId, 'a@im.wechat')
   assert.equal(b.fake.sent.length, 0)
-  assert.equal(await b.runtime.send('to b'), false, 'B has no window yet')
+  assert.equal(await b.runtime.send(textBubble('to b')), false, 'B has no window yet')
 
   // A cursor that the instances shared would already hold A's 'cursor-2'. A poll of
   // B that fails brings no batch, so it cannot overwrite the cursor: B's retry must
@@ -335,7 +342,7 @@ test('lifecycle: two instances built from different environment values keep thei
   await settle()
   assert.deepEqual(b.fake.polls.at(-1), 'cursor-1', "B's next poll carries B's first cursor")
 
-  assert.equal(await b.runtime.send('to b'), true)
+  assert.equal(await b.runtime.send(textBubble('to b')), true)
   assert.equal(b.fake.sent.length, 1)
   assert.equal(b.fake.sent[0]!.token, 'token-b')
   assert.equal(b.fake.sent[0]!.toUserId, 'b@im.wechat')

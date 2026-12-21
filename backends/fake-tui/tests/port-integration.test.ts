@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { TestContext } from 'node:test'
 import type { GroupMessage } from '../src/protocol/index.js'
+import { bubbleToText, textBubble } from '../../shared/src/bubble.js'
+import type { Bubble } from '../../../src/backends.js'
 import { registerPeer, silentLogger, startServer, waitFor } from './helpers.js'
 
 const USER_ENV = 'DSH_IMI_USERNAME'
@@ -42,7 +44,7 @@ test('the real backend, the real server and a protocol client work end to end', 
   const core: string[] = []
   const backend = await import('../src/index.js')
   t.after(() => backend.imi_backend_stop())
-  await backend.imi_backend_start({ server: `127.0.0.1:${server.port}` }, { logger, input: (text: string) => void core.push(text) })
+  await backend.imi_backend_start({ server: `127.0.0.1:${server.port}` }, { logger, input: (bubble: Bubble) => void core.push(bubbleToText(bubble)), stage: async () => '' })
   await waitFor(() => logger.entries.some((entry) => entry.message.includes('已登录：@dshbot')))
   await waitFor(() =>
     alice.events.some((event) => event.event === 'presence.changed' && (event.data as { username?: string }).username === 'dshbot'),
@@ -54,7 +56,7 @@ test('the real backend, the real server and a protocol client work end to end', 
   assert.equal(core[0], 'hello core')
 
   // A reply reaches the chat over the wire the core uses.
-  assert.equal(await backend.imi_backend_send('reply from backend'), true)
+  assert.equal(await backend.imi_backend_send(textBubble('reply from backend')), true)
   const reply = await waitFor(() => botMessagesIn(alice).find((message) => message.text === 'reply from backend'))
   assert.equal(reply.senderUsername, 'dshbot')
   assert.equal(core.length, 1) // sending never calls input
@@ -65,5 +67,5 @@ test('the real backend, the real server and a protocol client work end to end', 
   assert.equal(core.length, 1)
 
   await backend.imi_backend_stop()
-  assert.equal(await backend.imi_backend_send('after stop'), false)
+  assert.equal(await backend.imi_backend_send(textBubble('after stop')), false)
 })

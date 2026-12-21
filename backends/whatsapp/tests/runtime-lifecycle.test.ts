@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { bubbleToText, textBubble } from '../../shared/src/bubble.js'
 import type { BaileysModule } from '../src/session.js'
 import { restoreAuth } from '../src/session.js'
 import { APPEND_SKEW_MS, createRuntime, RECONNECT_MAX_MS } from '../src/runtime.js'
@@ -11,6 +12,7 @@ import {
   createLogger,
   directMessage,
   fakeBufferJSON,
+  fakeStage,
   flush,
   selfMessage,
   START_MS,
@@ -29,16 +31,17 @@ test('生命周期: start 在建立连接后立即返回，不等上线；上线
     config: testConfig(),
     auth: testAuth(),
     logger,
-    input: (text) => {
-      inputs.push(text)
+    input: (bubble) => {
+      inputs.push(bubbleToText(bubble))
     },
+    stage: fakeStage().stage,
     openSession: factory.openSession,
     now: clock.now,
     sleep: clock.sleep,
   })
   await runtime.start()
   assert.equal(factory.calls.length, 1)
-  assert.equal(await runtime.send('x'), false)
+  assert.equal(await runtime.send(textBubble('x')), false)
   factory.sessions[0]!.emitMessage(selfMessage('too early'))
   assert.deepEqual(inputs, [])
   assert.ok(logger.messages('info').some((text) => text.includes('已开始，等待连接')))
@@ -119,7 +122,7 @@ test('生命周期: 平台连续要求立即重连（515）时最多重连 3 次
   await clock.advance(120_000)
   assert.equal(factory.calls.length, 4)
   assert.ok(logger.messages('warn').some((text) => text.includes('已停止重连') && text.includes('515')))
-  assert.equal(await runtime.send('x'), false)
+  assert.equal(await runtime.send(textBubble('x')), false)
 })
 
 test('生命周期: 中间成功连上之后，515 的次数重新计算', async () => {
@@ -150,12 +153,12 @@ test('生命周期: 401、403、411、419、440 之后不再重连，日志给�
     const warning = logger.messages('warn').find((text) => text.includes(hint))
     assert.ok(warning !== undefined, `${code}: ${hint}`)
     assert.ok(warning.includes(String(code)))
-    assert.equal(await runtime.send('x'), false)
+    assert.equal(await runtime.send(textBubble('x')), false)
   }
   const { factory, logger } = await connectedRuntime()
   factory.sessions[0]!.emitClose(401, false)
   await flush()
-  assert.ok(logger.messages('warn').some((text) => text.includes('node backends/whatsapp/login/login.js')))
+  assert.ok(logger.messages('warn').some((text) => text.includes('node dist/backends/whatsapp/login/login.js')))
 })
 
 test('生命周期: 运行中出现二维码时停止，日志里没有二维码的内容', async () => {
@@ -184,7 +187,7 @@ test('stop: 之后不再调用 input，在途的 send 以 false 结束，不再�
   const session = factory.sessions[0]!
   session.emitMessage(selfMessage('go'))
   session.script.push('hang')
-  const pending = runtime.send('in flight')
+  const pending = runtime.send(textBubble('in flight'))
   await flush()
   session.emitClose(408, false)
   await flush()
@@ -208,6 +211,7 @@ test('stop: 发生在重连建连期间时，关掉刚建好的连接', async ()
     auth: testAuth(),
     logger,
     input: () => undefined,
+    stage: fakeStage().stage,
     openSession: async (deps) => {
       connects += 1
       const session = await factory.openSession(deps)
@@ -233,7 +237,7 @@ test('生命周期: 上线但拿不到账号别名时保持未连接', async () 
   assert.ok(logger.messages('warn').some((text) => text.includes('没有返回有效的登录账号')))
   factory.sessions[0]!.emitMessage(selfMessage('ignored'))
   assert.deepEqual(inputs, [])
-  assert.equal(await runtime.send('x'), false)
+  assert.equal(await runtime.send(textBubble('x')), false)
 })
 
 test('补投的消息: 断线期间到达的消息在重连后被处理；断开之前的和没有时间戳的不处理', async () => {
@@ -249,6 +253,7 @@ test('补投的消息: 断线期间到达的消息在重连后被处理；断开
   session.emitMessage(selfMessage('too old', { messageTimestamp: cutoff - 1 }), true)
   session.emitMessage(selfMessage('no timestamp', { messageTimestamp: undefined }), true)
   session.emitMessage(directMessage(CONTACT, 'live again'))
+  await flush()
   assert.deepEqual(inputs, ['before', 'during outage'])
 })
 
@@ -258,11 +263,13 @@ test('补投的消息: dsh 启动之前的消息不处理；同一条消息先 n
   session.emitMessage(selfMessage('before dsh started', { messageTimestamp: START_MS / 1000 - APPEND_SKEW_MS / 1000 - 1 }), true)
   assert.deepEqual(inputs, [])
   session.emitMessage(selfMessage('just before start', { messageTimestamp: START_MS / 1000 - 30 }), true)
+  await flush()
   assert.deepEqual(inputs, ['just before start'])
   const once = selfMessage('only once')
   session.emitMessage(once)
   session.emitMessage(once, true)
   session.emitMessage(once)
+  await flush()
   assert.deepEqual(inputs, ['just before start', 'only once'])
 })
 

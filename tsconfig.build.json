@@ -1,0 +1,8 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false
+  },
+  // 测试（backend / 核心 / L4 / tools）只做类型检查，不编译，也不进发布产物。
+  "exclude": ["node_modules", "dist", "backends/*/tests", "tests", "tools"]
+}

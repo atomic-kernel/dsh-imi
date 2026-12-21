@@ -1,6 +1,6 @@
 // 本 backend 用到的 Baileys 接口的最小声明（设计 whatsapp.md §2.1、whatsapp-env-credentials.md §8.4）。
 //
-// Baileys 不随仓库安装，`tsc -p backends/tsconfig.json` 靠这份声明通过。真实类型以安装的包为准：
+// Baileys 不随仓库安装，`tsc -p tsconfig.json` 靠这份声明通过。真实类型以安装的包为准：
 // 发布前用 `src/tsconfig.verify.json`（它排除了本文件）对着真实类型再编译一遍。
 
 declare module '@whiskeysockets/baileys' {
@@ -56,6 +56,20 @@ declare module '@whiskeysockets/baileys' {
     keys: SignalKeyStore
   }
 
+  /** 一条消息 `{ key, message }`（设计 §14.4）。本 backend 不解读它的结构：正文媒体原样传入，引用媒体由 runtime 拼出 key。 */
+  export type WAMessage = { key?: Record<string, unknown>; message?: unknown }
+  /** 媒体上传的三种形态（Buffer / stream / url）里本 backend 只用流：不把文件读入内存。 */
+  export type WAMediaUpload = { stream: import('node:stream').Readable }
+  /** 本 backend 发送的三种内容（设计 §14.6）。 */
+  export type AnyMessageContent =
+    | { text: string }
+    | { image: WAMediaUpload; mimetype?: string }
+    | { document: WAMediaUpload; mimetype: string; fileName?: string }
+  /** 媒体下载的选项里本 backend 只用中止信号。 */
+  export type MediaDownloadOptions = { options?: { signal?: AbortSignal } }
+  /** 下载时的上下文：媒体过期（404 / 410）时用 reuploadRequest 请求发送方重传；logger 是 pino 形状。 */
+  export type downloadMediaMessageContext = { reuploadRequest: (message: WAMessage) => Promise<WAMessage>; logger: SocketConfig['logger'] }
+
   export interface SocketConfig {
     auth: AuthenticationState
     logger: BaileysLogger
@@ -74,9 +88,21 @@ declare module '@whiskeysockets/baileys' {
     ev: { on(event: string, handler: (payload: unknown) => void): void }
     sendMessage(
       jid: string,
-      content: { text: string },
-      options?: { messageId?: string },
+      content: AnyMessageContent,
+      options?: { messageId?: string; mediaUploadTimeoutMs?: number },
     ): Promise<{ key?: { id?: string } } | undefined>
+    /**
+     * 下载一条媒体消息的正文，`'stream'` 返回解密后的流（MAC 校验在流末尾：读到结束没有错误才算成功）。
+     * socket 绑定的版本自动带上本连接的媒体主机。
+     */
+    downloadMediaMessage(
+      message: WAMessage,
+      type: 'stream',
+      options: MediaDownloadOptions,
+      ctx?: downloadMediaMessageContext,
+    ): Promise<import('node:stream').Readable>
+    /** 请求发送方重新上传一条媒体消息（媒体过期时用）。 */
+    updateMediaMessage(message: WAMessage): Promise<WAMessage>
     groupMetadata(jid: string): Promise<unknown>
     end(error?: Error): Promise<void>
   }

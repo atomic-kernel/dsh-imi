@@ -11,7 +11,6 @@ import {
   bizCodeOf,
   createQqBot,
   verifyCredentials,
-  type QqBot,
 } from '../src/platform.js'
 import type { QQBotOptions } from '@tencent-connect/qqbot-nodejs'
 
@@ -125,7 +124,11 @@ test('verifyCredentials: a token endpoint that never answers is given up after t
   assert.match(logger.entries[0]!.message, /暂时无法连接 QQ 开放平台/)
 })
 
-class FakeSdkBot implements QqBot {
+/** A stand-in for the SDK client with the SDK's own method shapes (not `QqBot`): `createQqBot` is what adapts it. */
+class FakeSdkBot {
+  readonly uploads: Array<Record<string, unknown>> = []
+  readonly media: Array<{ scope: string; targetId: string; fileInfo: string; creds: unknown; opts: { msgId?: string } }> = []
+
   constructor(
     readonly options: QQBotOptions,
     readonly calls: string[],
@@ -151,21 +154,40 @@ class FakeSdkBot implements QqBot {
   sendMarkdown(): Promise<unknown> {
     return Promise.resolve({})
   }
+
+  uploadMedia(opts: Record<string, unknown>): Promise<{ file_info: string; ttl: number }> {
+    this.uploads.push(opts)
+    return Promise.resolve({ file_info: 'file_fake', ttl: 300 })
+  }
+
+  mediaApi = {
+    sendMediaMessage: (scope: string, targetId: string, fileInfo: string, creds: unknown, opts: { msgId?: string }) => {
+      this.media.push({ scope, targetId, fileInfo, creds, opts })
+      return Promise.resolve({ id: 'sent' })
+    },
+  }
+
+  getCredentials(): unknown {
+    return { appId: this.options.appId, clientSecret: this.options.appSecret }
+  }
 }
 
 test('createQqBot: corrects the SDK defaults in the constructor options', async () => {
   const logger = makeLogger()
   const calls: string[] = []
   let options: QQBotOptions | undefined
-  const bot = await createQqBot('app-1', 'the-secret', logger, async () => ({
+  let instance: FakeSdkBot | undefined
+  const loadSdk = async () => ({
     QQBot: class extends FakeSdkBot {
       constructor(opts: QQBotOptions) {
         super(opts, calls)
         options = opts
+        instance = this
       }
     },
-  }))
-  assert.ok(bot instanceof FakeSdkBot)
+  })
+  const bot = await createQqBot('app-1', 'the-secret', logger, loadSdk)
+  assert.ok(instance)
   assert.equal(options?.appId, 'app-1')
   assert.equal(options?.appSecret, 'the-secret')
   assert.equal(options?.intents, 1 << 25)
@@ -174,6 +196,15 @@ test('createQqBot: corrects the SDK defaults in the constructor options', async 
   assert.equal(options?.transport, 'websocket')
   assert.equal(options?.tokenPrefetch, 'sync')
   assert.equal(options?.markdownSupport, false)
+
+  // The adapter exposes the runtime's two media operations on the one SDK instance.
+  const onProgress = (): void => {}
+  assert.deepEqual(await bot.uploadMedia({ scope: 'c2c', targetId: 'u-1', msgId: 'ignored' }, 4, '/tmp/a.pdf', 'a.pdf', onProgress), { fileInfo: 'file_fake', ttl: 300 })
+  assert.deepEqual(instance.uploads, [{ target: { scope: 'c2c', targetId: 'u-1' }, fileType: 4, localPath: '/tmp/a.pdf', fileName: 'a.pdf', srvSendMsg: false, onProgress }])
+  assert.deepEqual(await bot.sendMedia({ scope: 'group', targetId: 'g-1', msgId: 'm-1' }, 'file_fake'), { id: 'sent' })
+  assert.deepEqual(instance.media, [{ scope: 'group', targetId: 'g-1', fileInfo: 'file_fake', creds: { appId: 'app-1', clientSecret: 'the-secret' }, opts: { msgId: 'm-1' } }])
+  assert.deepEqual(await bot.sendMedia({ scope: 'group', targetId: 'g-1' }, 'file_fake'), { id: 'sent' })
+  assert.deepEqual(instance.media[1]!.opts, { msgId: undefined }, 'an active media message carries no msg_id')
 })
 
 test('createQqBot: the SDK logger adapter drops info/debug and forwards warn/error with the prefix', async () => {

@@ -2,10 +2,11 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { directEvent, emitDirect, emitGroup, groupMessage, sentTo, setupRuntime } from './helpers.js'
 
-test('group: only a real @bot is input; the mention is stripped before the quote is added', async () => {
-  const { runtime, fake, core } = await setupRuntime()
+test('group: only a real @bot is input; the mention is stripped and the quote rides as its own bubble', async () => {
+  const { runtime, fake, core, quotes } = await setupRuntime()
   emitGroup(fake, { text: '@dshbot /help', replyTo: { id: 'q1', text: '旧引用' } })
-  assert.deepEqual(core, ['> 旧引用\n/help'])
+  assert.deepEqual(core, ['/help'])
+  assert.deepEqual(quotes, ['旧引用']) // 引用是独立气泡，不加 > 
   assert.equal(await runtime.send('out'), true)
   assert.deepEqual(sentTo(fake), [['g1', 'out']])
   // The backend never quotes on the way out.
@@ -37,15 +38,17 @@ test('group: token boundaries are respected when stripping', async () => {
 })
 
 test('group: a quote keeps @bot inside the quoted content', async () => {
-  const { fake, core } = await setupRuntime()
+  const { fake, core, quotes } = await setupRuntime()
   emitGroup(fake, { text: '@dshbot answer', replyTo: { id: 'q', text: '@dshbot 原来的问题' } })
-  assert.deepEqual(core, ['> @dshbot 原来的问题\nanswer'])
+  assert.deepEqual(core, ['answer'])
+  assert.deepEqual(quotes, ['@dshbot 原来的问题'])
 })
 
-test('quote: a multi-line quoted message becomes a multi-line quote block', async () => {
-  const { fake, core } = await setupRuntime()
+test('quote: a multi-line quoted message is one quote bubble with its line breaks kept', async () => {
+  const { fake, core, quotes } = await setupRuntime()
   emitGroup(fake, { text: '@dshbot 看这里', replyTo: { id: 'q', text: '第一行\n第二行' } })
-  assert.deepEqual(core, ['> 第一行\n> 第二行\n看这里'])
+  assert.deepEqual(core, ['看这里'])
+  assert.deepEqual(quotes, ['第一行\n第二行'])
 })
 
 test('dm: no mention processing and no trimming; blank DMs and the bot itself are ignored', async () => {

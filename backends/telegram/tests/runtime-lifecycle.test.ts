@@ -4,6 +4,7 @@ import test from 'node:test'
 import { createRuntime } from '../src/runtime.js'
 import type { BackendConfig } from '../src/config.js'
 import { BOT, apiError, createClock, createFakeApi, privateUpdate, settle, silentLogger, startFixture } from './helpers.js'
+import { bubbleToText, textBubble } from '../../shared/src/bubble.js'
 
 const CONFIG: BackendConfig = { token: 'x', allowedUsers: [], outboundQuote: 'none' }
 
@@ -18,7 +19,7 @@ function bareRuntime(apiOptions: Parameters<typeof createFakeApi>[0] = {}) {
     api,
     logger,
     clock,
-    runtime: createRuntime({ config: CONFIG, logger, input: () => {}, api: api.api, clock }),
+    runtime: createRuntime({ config: CONFIG, logger, input: () => {}, stage: async () => '', api: api.api, clock }),
   }
 }
 
@@ -110,7 +111,8 @@ test('polling: a 409 adds a hint about another poller or a webhook', async (t) =
 
 test('polling: an update the core cannot take does not stop the loop', async (t) => {
   const received: string[] = []
-  const fx = await startFixture(t, { input: (text) => {
+  const fx = await startFixture(t, { input: (bubble) => {
+    const text = bubbleToText(bubble)
     if (text === 'boom') throw new Error('core exploded')
     received.push(text)
   } })
@@ -133,5 +135,5 @@ test('stop: after stop no update reaches input, the poll is aborted, and stop is
   fx.api.push(privateUpdate({ updateId: 11, text: 'after' }))
   await settle()
   assert.deepEqual(fx.inputs, ['before'])
-  assert.equal(await fx.runtime.send('x'), false)
+  assert.equal(await fx.runtime.send(textBubble('x')), false)
 })

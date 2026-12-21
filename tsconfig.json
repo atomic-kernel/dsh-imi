@@ -1,10 +1,10 @@
 {
   "compilerOptions": {
-    "target": "ES2023",
-    "lib": ["ES2023"],
+    "target": "ES2024",
+    "lib": ["ES2024"],
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
-    "rootDir": "src",
+    "rootDir": ".",
     "outDir": "dist",
     "declaration": true,
     "sourceMap": false,
@@ -12,7 +12,21 @@
     "verbatimModuleSyntax": true,
     "isolatedModules": true,
     "skipLibCheck": true,
-    "types": ["node"]
+    "types": ["node"],
+    // 本配置覆盖全部源码与全部测试（backend / 核心 / L4 / tools），只做类型检查，
+    // 也是编辑器使用的配置；发布产物由 tsconfig.build.json 编译（不含任何测试）。
+    "noEmit": true
   },
-  "include": ["src/**/*.ts"]
+  "include": [
+    "src/**/*.ts",
+    "backends/shared/**/*.ts",
+    "backends/*/src/**/*.ts",
+    "backends/*/login/**/*.ts",
+    "backends/*/tests/**/*.ts",
+    "backends/*/app/**/*.ts",
+    "tests/**/*.ts",
+    "tools/*/src/**/*.ts",
+    "tools/*/tests/**/*.ts"
+  ],
+  "exclude": ["node_modules", "dist"]
 }

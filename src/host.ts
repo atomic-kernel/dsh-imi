@@ -1,4 +1,4 @@
-// 宿主面本地类型（零 DSH import 纪律）：不引入 DSH/Cordis 类型包。
+// 宿主面本地类型：宿主面不引入 DSH/Cordis 类型包；import 其它 DSH 依赖是允许的，但须在 package.json 声明。
 // 成员以「实际使用面」为准逐个声明——只声明 core 调用过的合同，不完整复刻
 // 宿主类型（那是 DSH 的职责）。宿主事件 payload 与返回值在消费模块内以局部
 // view interface 收窄；防御性读取（safe/?.）是既有行为，类型化不删运行时校验。
@@ -220,9 +220,35 @@ export interface LoaderService {
   entries(): Iterable<LoaderEntry>
 }
 
+// ---- ctx.attachments 使用面（media.md §3.2）：只为入站 admission 与 /pending list 出图。
+
+/** 入库后的图片引用（内容寻址；字节与归一化都由 DSH 持有）。 */
+export interface ImageAttachmentRef {
+  attachmentId: string
+  mediaType: string
+  bytes: number
+  width: number
+  height: number
+  name?: string
+}
+
+/** 入库后的文件引用。 */
+export interface FileAttachmentRef {
+  attachmentId: string
+  name: string
+  bytes: number
+}
+
+/** ctx.attachments 使用面：逐张存图、流式存文件、取归一化图的宿主路径（基类默认 undefined）。 */
+export interface AttachmentService {
+  saveImage(input: { data: Uint8Array; mediaType: string; name?: string }): Promise<ImageAttachmentRef>
+  saveFileStream(input: { data: AsyncIterable<Uint8Array>; name?: string }): Promise<FileAttachmentRef>
+  imageHostPath(ref: ImageAttachmentRef): string | undefined
+}
+
 /**
  * Cordis 宿主 ctx（使用面子集）。on/extend/effect 是 Cordis 插件机制的合同；
- * 其余是 inject 声明的 12 个服务。类型只覆盖本仓库实际调用过的成员。
+ * 其余是 inject 声明的 13 个服务。类型只覆盖本仓库实际调用过的成员。
  */
 export interface HostContext {
   logger: Logger
@@ -242,4 +268,6 @@ export interface HostContext {
   agentDefaultModel?: AgentDefaultModelService
   agentPresets?: AgentPresetsRegistry
   loader: LoaderService
+  /** 附件服务（dsh-base 已含 attachment-local；缺失即加载失败）。 */
+  attachments: AttachmentService
 }

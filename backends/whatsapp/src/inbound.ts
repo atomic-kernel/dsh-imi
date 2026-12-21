@@ -1,5 +1,5 @@
-// 入站消息的纯函数（设计 §3.2–§3.5）：JID 归一、账号别名、拆包装、取正文、
-// 判定 @、剔除 @、拼引用块、识别命令，以及把它们串起来的入站过滤。
+// 入站消息的纯函数（设计 §3.2–§3.5、§14.3、§14.5）：JID 归一、账号别名、拆包装、取正文、
+// 识别媒体、判定 @、剔除 @、取引用、识别命令，以及把它们串起来的入站过滤。
 //
 // Baileys 的消息在这里一律按 unknown 处理，逐层读取；不依赖 Baileys 的类型。
 // 有状态的部分（去重集合、窗口、日志）在 runtime.ts。
@@ -13,8 +13,19 @@ const WRAPPER_KEYS = [
   'viewOnceMessageV2Extension',
   'documentWithCaptionMessage',
 ] as const
-const CONTEXT_KEYS = ['extendedTextMessage', 'imageMessage', 'videoMessage', 'documentMessage'] as const
+const CONTEXT_KEYS = ['extendedTextMessage', 'imageMessage', 'videoMessage', 'documentMessage', 'audioMessage', 'stickerMessage', 'ptvMessage'] as const
 const PHONE_DIGITS = /^\d{5,32}$/
+/** 不下载、只留一行占位的消息类型（设计 §14.3）。 */
+const NOTICE_TEXT: Readonly<Record<string, string>> = {
+  videoMessage: '[视频]',
+  ptvMessage: '[视频]',
+  audioMessage: '[语音]',
+  stickerMessage: '[贴纸]',
+  locationMessage: '[位置]',
+  liveLocationMessage: '[位置]',
+  contactMessage: '[联系人]',
+  contactsArrayMessage: '[联系人]',
+}
 
 import { isRecord } from './util.js'
 
@@ -37,9 +48,31 @@ export type InboundResult =
     readonly kind: 'self' | 'direct' | 'group'
     /** 剔除 @ 并去掉首尾空白后的正文。 */
     readonly body: string
-    /** 以换行结尾的引用块；没有引用时为空字符串。 */
-    readonly quote: string
+    /** 正文的媒体，按它们在消息里的位置；WhatsApp 一条消息最多一个媒体。 */
+    readonly media: readonly MediaRef[]
+    /** 被引用的消息；没有可取的内容时为 null（合同 §6：引用缺失时省略）。 */
+    readonly quote: Quote | null
   }
+
+/**
+ * 一条消息里的一个媒体（设计 §14.2）。下载由 runtime 做：image 整读成字节，file 以流交给 stage，
+ * notice 不下载、在气泡里留一行文字。
+ */
+export type MediaRef =
+  | { readonly kind: 'image'; readonly mediaType: string; readonly name?: string } // imageMessage，或 documentMessage 且 mimetype 以 image/ 开头
+  | { readonly kind: 'file'; readonly mediaType: string | undefined; readonly name: string } // 其它 documentMessage
+  | { readonly kind: 'notice'; readonly text: string } // 视频 / 语音 / 贴纸 / 位置 / 联系人：不下载
+
+/** 被引用的消息（设计 §14.5）：文字已按 §3.5 归一 / 截断（可为空串），media 是它的媒体，两者皆空时 quoteOf 返回 null。 */
+export interface Quote {
+  readonly text: string
+  readonly media: readonly MediaRef[]
+  /** 被引用消息的 id 与作者（`contextInfo.stanzaId` / `participant`）：runtime 用它们拼下载用的 key。 */
+  readonly stanzaId: string | undefined
+  readonly participant: string | undefined
+  /** 被引用消息的内容快照（`contextInfo.quotedMessage` 原样，含包装）：下载时作为 message。 */
+  readonly content: unknown
+}
 
 export interface InboundOptions {
   account: Account
@@ -133,6 +166,35 @@ export function extractText(content: unknown): string {
   return ''
 }
 
+/** MIME 类型：小写、去掉 `;` 后的参数；缺失时为 undefined。 */
+function normalizeMime(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const mime = value.split(';')[0]!.trim().toLowerCase()
+  return mime === '' ? undefined : mime
+}
+
+/**
+ * 拆包装后的内容里的媒体（设计 §14.3）：一条消息最多一个媒体。图片（含 mimetype 以 image/ 开头的文档）
+ * 是 image，其它文档是 file，视频 / 语音 / 贴纸 / 位置 / 联系人是 notice；投票、模板、按钮、相册预告等
+ * 没有媒体，返回空数组。
+ */
+export function mediaKind(content: unknown): MediaRef[] {
+  if (!isRecord(content)) return []
+  const image = subRecord(content, 'imageMessage')
+  if (image !== null) return [{ kind: 'image', mediaType: normalizeMime(image.mimetype) ?? 'image/jpeg' }]
+  const document = subRecord(content, 'documentMessage')
+  if (document !== null) {
+    const mediaType = normalizeMime(document.mimetype)
+    const name = typeof document.fileName === 'string' && document.fileName !== '' ? document.fileName : undefined
+    if (mediaType?.startsWith('image/')) return [{ kind: 'image', mediaType, name }]
+    return [{ kind: 'file', mediaType, name: name ?? 'file' }]
+  }
+  for (const [key, text] of Object.entries(NOTICE_TEXT)) {
+    if (isRecord(content[key])) return [{ kind: 'notice', text }]
+  }
+  return []
+}
+
 /** 平台的 @ 名单里是否有登录账号。只看 `contextInfo.mentionedJid`，不看正文。 */
 export function mentionsAccount(contextInfo: Record<string, unknown> | null, account: Account): boolean {
   const mentioned = contextInfo?.mentionedJid
@@ -169,17 +231,40 @@ function truncate(text: string, max: number): string {
 }
 
 /**
- * 被引用消息的文字拼成引用块：每行以 `> ` 开头，以一个换行结尾。
- * 被引用的是纯图片或文件、取不到文字时返回空字符串（省略引用块）。
+ * 被引用消息的文字：换行归一、去掉尾部空行、限长；原样返回（不加 `> `，核心给 quote 气泡加前缀，合同 §6）。
+ * 被引用的是纯图片或文件、取不到文字时返回空字符串（省略引用）。
  */
-export function quoteBlock(contextInfo: Record<string, unknown> | null, maxChars: number = QUOTE_MAX): string {
+export function quotedText(contextInfo: Record<string, unknown> | null, maxChars: number = QUOTE_MAX): string {
   const quoted = subRecord(contextInfo, 'quotedMessage')
   if (quoted === null) return ''
   const raw = extractText(unwrapContent(quoted)).replace(/\r\n?/g, '\n')
   if (raw === '') return ''
   const lines = truncate(raw, maxChars).split('\n')
   while (lines.length > 0 && lines.at(-1)!.trim() === '') lines.pop()
-  return lines.length === 0 ? '' : `${lines.map((line) => `> ${line}`).join('\n')}\n`
+  return lines.join('\n')
+}
+
+/**
+ * 被引用的消息（设计 §14.5）：文字（§3.5）加媒体。没有 quotedMessage，或既没有文字也没有媒体时返回 null
+ * （合同 §6：引用内容缺失时省略）。
+ */
+export function quoteOf(contextInfo: Record<string, unknown> | null): Quote | null {
+  const quoted = subRecord(contextInfo, 'quotedMessage')
+  if (quoted === null) return null
+  const text = quotedText(contextInfo)
+  const media = mediaKind(unwrapContent(quoted))
+  if (text === '' && media.length === 0) return null
+  return {
+    text,
+    media,
+    stanzaId: nonEmptyString(contextInfo?.stanzaId),
+    participant: nonEmptyString(contextInfo?.participant),
+    content: quoted,
+  }
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value !== '' ? value : undefined
 }
 
 /** 去掉首尾空白后恰好是 `/set-window-here`。带参数、多行、大小写不同都不算。 */
@@ -214,7 +299,9 @@ export function normalizeInbound(raw: unknown, { account, allowedUsers, recentId
 
   const content = unwrapContent(raw.message)
   const rawBody = extractText(content)
-  if (rawBody === '') return IGNORE
+  const media = mediaKind(content)
+  // 既没有正文也没有媒体：协议消息、表情回应、投票、模板按钮等，不是输入。
+  if (rawBody === '' && media.length === 0) return IGNORE
   const contextInfo = contextInfoOf(content)
 
   const group = chat.endsWith('@g.us')
@@ -241,7 +328,8 @@ export function normalizeInbound(raw: unknown, { account, allowedUsers, recentId
   }
 
   body = body.trim()
-  if (body === '') return IGNORE
+  // 剔除 @ 后正文为空且没有媒体（只 @ 了一条）：不是输入。
+  if (body === '' && media.length === 0) return IGNORE
 
   if (!selfChat) {
     const isOwner = senderJids.some((jid) => account.jids.has(jid))
@@ -256,6 +344,7 @@ export function normalizeInbound(raw: unknown, { account, allowedUsers, recentId
     id,
     kind: selfChat ? 'self' : group ? 'group' : 'direct',
     body,
-    quote: quoteBlock(contextInfo),
+    media,
+    quote: quoteOf(contextInfo),
   }
 }

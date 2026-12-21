@@ -32,11 +32,11 @@
     "whatsapp",
     "bot"
   ],
-  "main": "./dist/index.js",
+  "main": "./dist/src/index.js",
   "exports": {
-    ".": "./dist/index.js",
-    "./preset-patch": "./dist/preset-patch.js",
-    "./command-catalog": "./dist/input/command-catalog.js",
+    ".": "./dist/src/index.js",
+    "./preset-patch": "./dist/src/preset-patch.js",
+    "./command-catalog": "./dist/src/input/command-catalog.js",
     "./package.json": "./package.json"
   },
   "dsh": {
@@ -45,12 +45,12 @@
     }
   },
   "engines": {
-    "node": ">=22"
+    "node": "^24.22.3 || >=26.13.1"
   },
   "files": [
     "dist",
-    "backends/*/src",
-    "backends/*/login",
+    "!dist/backends/fake-tui/app",
+    "!dist/backends/**/*.d.ts",
     "backends/*/README.md",
     "backends/README.md",
     "cordis.patch.yml",
@@ -59,9 +59,12 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json && tsc -p backends/tsconfig.json",
-    "test": "npm run build && node --test tests/*.test.mjs tests/acceptance/*.test.mjs backends/*/tests/*.test.js tools/*/tests/*.test.mjs",
-    "test:l4": "npm run build && node --test tests/l4/*.test.mjs tests/l4/lib/*.test.mjs tests/l4/model/*.test.mjs",
+    "build": "node scripts/clean-dist.mjs && tsc -p tsconfig.build.json",
+    "typecheck:test": "tsc -p tsconfig.json",
+    "test:core": "node --import tsx/esm --test tests/*.test.ts tests/acceptance/*.test.ts tools/*/tests/*.test.ts",
+    "test:backends": "node --import tsx/esm --test backends/*/tests/*.test.ts",
+    "test": "npm run build && npm run typecheck:test && npm run test:core && npm run test:backends",
+    "test:l4": "npm run build && node --import tsx/esm --test tests/l4/*.test.ts tests/l4/lib/*.test.ts tests/l4/model/*.test.ts",
     "prepublishOnly": "npm test",
     "setup-profile": "node scripts/setup-profile.mjs"
   },
@@ -74,7 +77,8 @@
   },
   "devDependencies": {
     "@larksuiteoapi/node-sdk": "1.73.0",
-    "@types/node": "~22.0.0",
+    "@types/node": "~24.19.5",
+    "tsx": "^4.23.16",
     "typescript": "~5.9.0"
   }
 }

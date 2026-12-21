@@ -100,7 +100,7 @@
   仍是 tool/call，不受影响。off 只隐藏结论，不隐藏唤醒；非用户唤醒每个 run 立即发 `[状态变更] 模型自动唤醒`，不受本开关影响。
 - `/show-compact-summary <行数>` 默认 3 行（-1 不限制）；压缩块 K_start、K_end、K_abort 都是实时输出，不进入 FIFO、不带 footer，K_start、K_end 带当前 ctx，K_end 另带最多 N 行摘要。压缩期间（`compaction/start` 到 `compaction/summary` 或 `compaction/end` 先到者）生效 interval 临时为 0，结束后恢复。
 - 思考：思考头 `[思考（共N行）] · 12s`（行数超限时为 `[思考（共N行，仅显示前M行）] · 12s`）+ 文本，末尾不追加 `...`；整数秒、>=1s 显示；默认 on、3 行、每行 80 字符；按 dsh-tui 活跃区间口径用 data.stream 重建，接受少量偏差。
-- bash：剥离末尾状态行（exit 0 不显示），按 `[stderr]` 行拆 stdout/stderr；默认 3 行预算，两路各 `ceil(N/2)` 并互相借额度。
+- bash/pwsh：剥离末尾状态行（exit 0 不显示），按 `[stderr]` 行拆 stdout/stderr；默认 3 行预算，两路各 `ceil(N/2)` 并互相借额度。
 - read/write/edit：路径 + 结果文本；write/edit 用 `meta.diffs` 显示 `-`/`+` 行（write 新建无 diff）。
 - glob/grep：调用头显示 pattern（+ path / include）；结果优先用结构化 meta 渲染路径或 `line: text` 行，截断时追加 `... (N total)`。
 - present：调用头显示文件数；结果优先用 `Presented` 绝对路径，按位置配对参数里的 description。
@@ -158,6 +158,7 @@
 - 不额外实现 plan UI/命令；`/plan` 不是核心命令，按普通消息。官方 preset 自带的 plan mode 工具/提示按 preset 组成可用。
 - 不做 preset picker；只支持 `/preset <id>` 列表/切换。内置官方四个 preset，不包含 dsh-tui 的 liangshen。
 - 不做交互超时。
+- 不做附件预览卡片、转码 / 压缩、入站大小上限、暂存文件 TTL / 恢复；不转发工具结果里的 image 块（见 [媒体](media.md) §3）。
 
 ## 3. 仍未定
 

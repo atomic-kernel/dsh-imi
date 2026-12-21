@@ -5,6 +5,11 @@
 // Markdown mode always uses a thematic break with blank lines. A missing
 // separator (fake test prefs) falls back to a blank line so old harnesses keep
 // the historical `\n\n` join; the real window snapshot always carries a string.
+//
+// 气泡部件（BubblePart）的拼接助手（media.md §5.3）：render 把各节拼成部件、flush 把各块
+// 与 footer 拼成一个逻辑气泡都走这里；纯文本时结果与旧字符串拼接逐字相同。
+
+import type { BubblePart } from '../backends.js'
 
 export const DEFAULT_ARGS_LINE_WIDTH = 150
 export const DEFAULT_TOOL_RESULTS_LINE_WIDTH = 500
@@ -66,17 +71,58 @@ export function footerSeparator(prefs: FormatPrefs = {}): string {
   return isMarkdown(prefs) ? '\n\n' : '\n';
 }
 
+/** 一个 text 部件。 */
+export function textPart(text: string): BubblePart {
+  return { type: 'text', text };
+}
+
+/** 气泡空判定（media.md §5.3）：去掉空白 text 部件后还有部件（非空文字或媒体）才算有内容。 */
+export function hasVisibleParts(parts: readonly BubblePart[]): boolean {
+  return parts.some(part => part.type !== 'text' || part.text.trim() !== '');
+}
+
 /**
- * Join non-empty sections in order. Empty/whitespace sections contribute no
- * separator and no leading/trailing separator.
+ * 合并相邻 text 部件（以 joiner 拼接）；空字符串的 text 部件不留。
+ * 出站各节的分隔符自带换行，joiner 为空串；入站 quote / 占位与正文合并用 `'\n'`。
+ * 只看部件的 type / text，对 image / file 的载荷不敏感（入站 content 的媒体块带 attachment）。
  */
-export function joinSections(sections: readonly string[], prefs: FormatPrefs = {}): string {
-  const visible: string[] = [];
-  for (const section of Array.isArray(sections) ? sections : []) {
-    if (typeof section !== 'string' || section.trim() === '') continue;
-    visible.push(section);
+export function mergeTextParts<T extends { type: string; text?: unknown }>(parts: readonly T[], joiner = ''): T[] {
+  const out: T[] = [];
+  for (const part of parts) {
+    if (part.type === 'text') {
+      const text = String(part.text ?? '');
+      if (text === '') continue;
+      const last = out[out.length - 1];
+      if (last !== undefined && last.type === 'text') {
+        out[out.length - 1] = { type: 'text', text: `${String(last.text ?? '')}${joiner}${text}` } as T;
+        continue;
+      }
+    }
+    out.push(part);
   }
-  return visible.join(sectionSeparator(prefs));
+  return out;
+}
+
+/**
+ * 各节（BubblePart[]）按序拼接：空节（无可见部件）不出分隔符、不占位；节间插一个
+ * sep 文本部件；最后合并相邻 text。无媒体时与旧字符串版 joinSections 逐字等价。
+ */
+export function joinPartSections(sections: readonly (readonly BubblePart[])[], sep: string): BubblePart[] {
+  const out: BubblePart[] = [];
+  for (const section of sections) {
+    if (!hasVisibleParts(section)) continue;
+    if (out.length > 0 && sep !== '') out.push(textPart(sep));
+    out.push(...section);
+  }
+  return mergeTextParts(out);
+}
+
+/** 每行加 `> ` 前缀（空行 → `>`）：thinking 引用块与入站 quote 共用。 */
+export function blockquote(text: string): string {
+  return text
+    .split('\n')
+    .map((line) => (line === '' ? '>' : `> ${line}`))
+    .join('\n');
 }
 
 export function argsLineWidth(prefs: FormatPrefs = {}): number {

@@ -53,7 +53,7 @@ test('config: an unset or blank variable names the variable and the login comman
     assert.throws(() => parseCredentials(input), (error: unknown) => {
       assert.ok(error instanceof Error)
       assert.match(error.message, /环境变量 DSH_IMI_WECHAT_CREDENTIALS 未设置/)
-      assert.ok(error.message.includes('node backends/wechat/login/login.js'))
+      assert.ok(error.message.includes('node dist/backends/wechat/login/login.js'))
       return true
     })
   }

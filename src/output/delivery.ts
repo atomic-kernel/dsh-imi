@@ -1,10 +1,18 @@
 // 投递台账：pending/claimed/visible/removed 的纯状态转移。
 // 不 emit、不读 machine；返回布尔/记录，由 machine 按规则发文案。
 
-/** /pending 排队标记（不可变）：稳定编号（machine 分配）与正文。 */
-export interface PendingMark {
-  readonly no: number
+/** 排队消息的摘要（input 层 admission 后给出；media.md §4.5）：正文 + 图片宿主路径 + 文件名。 */
+export interface QueuedMeta {
   readonly text: string
+  /** 入库图片的宿主路径（imageHostPath 解析出的 { type:'image', path }，列表气泡直接出图）。 */
+  readonly images: ReadonlyArray<{ type: 'image'; path: string }>
+  /** 只列文件名（不上传）。 */
+  readonly files: readonly string[]
+}
+
+/** /pending 排队标记（不可变）：稳定编号（machine 分配）+ 消息摘要。 */
+export interface PendingMark extends QueuedMeta {
+  readonly no: number
 }
 
 export interface LedgerEntry {
@@ -85,7 +93,7 @@ export function firstPendingId(ledger: Ledger): string | null {
 export function pendingList(ledger: Ledger): PendingMark[] {
   const items: PendingMark[] = []
   for (const entry of ledger.entries.values()) {
-    if (entry.pending !== undefined && !entry.claimed) items.push({ no: entry.pending.no, text: entry.pending.text })
+    if (entry.pending !== undefined && !entry.claimed) items.push({ ...entry.pending })
   }
   return items
 }

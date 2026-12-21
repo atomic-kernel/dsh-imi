@@ -6,7 +6,7 @@
 
 [![npm](https://img.shields.io/npm/v/@deepseek-harness-imi/dsh-imi.svg)](https://www.npmjs.com/package/@deepseek-harness-imi/dsh-imi)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Node.js](https://img.shields.io/badge/node-%3E%3D22-339933.svg)](package.json)
+[![Node.js](https://img.shields.io/badge/node-%5E24.22.3%20%7C%7C%20%3E%3D26.13.1-339933.svg)](package.json)
 [![Status](https://img.shields.io/badge/status-early%20preview-orange.svg)](#项目状态)
 
 **核心理念——只做界面，不做能力：**`dsh-imi` 的 `i`，与 cli/tui/gui 的 `i` 是一个含义。
@@ -56,7 +56,7 @@ dsh-imi 行里的 ✗ 只有一格：**供应商与模型管理刻意不做**（
 
 ### 环境
 
-- Node.js >= 22（Discord 和 Slack backend 使用 Node 自带的全局 WebSocket，需要 22.4 或更高版本）
+- Node.js `^24.22.3 || >=26.13.1`（与 DSH 0.3.0-rc.4 的要求相同）
 - 已安装 DeepSeek Harness，`dsh` 在 `PATH` 中（当前按 0.2.2-rc.5 与 0.3.0-rc.3 验证；preset 声明从宿主安装运行时读取，升级 DSH 无需重新构建；`/pending` 依赖 `ctx.agents.turnBoundaryOf`，DSH 0.2.1-rc.2 起提供，缺失时恒拒绝）
 - 一个可用的 IM backend：QQ / 微信 / Telegram / 飞书 / 企业微信 / 钉钉 / Discord / Slack / WhatsApp 凭据，或本地 fake-tui
 
@@ -81,8 +81,8 @@ cd dsh-imi
 # 环境设置了 NODE_ENV=production 时需加 --include=dev，否则 TypeScript 和飞书 SDK 不会安装
 npm install
 
-# 从源码构建 dist（TypeScript 源码必须先构建；插件入口与命令目录都在 dist）
-# 同一次构建也会把各 backend 的 TypeScript 源码就地编译成 src/*.js，未构建时 backend 无法加载
+# 从源码构建 dist（TypeScript 源码必须先构建；插件入口、命令目录和各 backend 的编译产物都在 dist）
+# 未构建时插件入口与 backend 都无法加载
 npm run build
 
 # 创建 profile，并写入完整配置（默认 fake-tui）
@@ -207,19 +207,19 @@ preset、命令、偏好语义与 dsh-tui 同形：把 dsh-tui profile 里的 pr
 | backend | 连接方式 | 场景 | 状态 |
 |---|---|---|---|
 | `fake-tui` | 本地 fake chat server | 开发、验收 | 内置 |
-| `qq` | QQ 开放平台 Bot | 群聊 @ / 私聊，文本 + 引用 | 已实现；未做真实账号联调 |
-| `wechat` | 微信个人号 iLink | 私聊，文本 | 已实现；未做真实账号联调 |
-| `telegram` | Telegram Bot API 长轮询 | 私聊 / 群聊，文本 + 引用 + forum topic | 已实现；未做真实账号联调 |
-| `feishu` | 飞书企业自建应用长连接 | 私聊 / 群聊，文本 + 引用 + 话题 | 已实现；SDK 需手动安装；未做真实账号联调 |
-| `wecom` | 企业微信智能机器人官方 WebSocket | 私聊 / 群聊 @，文本 + 引用 | 已实现；未做真实账号联调 |
-| `dingtalk` | 钉钉 Stream Mode 长连接 | 私聊 / 群聊 @，文本 + 引用 | 已实现；未做真实账号联调 |
-| `discord` | Discord Gateway v10 + REST v10 | 私聊 / 服务器频道 @，文本 + 引用 | 已实现；未做真实账号联调 |
-| `slack` | Slack Socket Mode + Web API | 私聊 / 频道 @，文本 + thread 输出点 | 已实现；未做真实账号联调 |
-| `whatsapp` | WhatsApp Web（Baileys 扫码） | 自聊 / 私聊 / 群 @，文本 + 引用 | 已实现；需手动装 Baileys；未做真实账号联调 |
+| `qq` | QQ 开放平台 Bot | 群聊 @ / 私聊，文本 + 引用 + 图片/文件 | 已实现；未做真实账号联调 |
+| `wechat` | 微信个人号 iLink | 私聊，文本 + 图片/文件 | 已实现；未做真实账号联调 |
+| `telegram` | Telegram Bot API 长轮询 | 私聊 / 群聊，文本 + 引用 + 图片/文件 + forum topic | 已实现；未做真实账号联调 |
+| `feishu` | 飞书企业自建应用长连接 | 私聊 / 群聊，文本 + 引用 + 图片/文件 + 话题 | 已实现；SDK 需手动安装；未做真实账号联调 |
+| `wecom` | 企业微信智能机器人官方 WebSocket | 私聊 / 群聊 @，文本 + 引用 + 图片/文件 | 已实现；未做真实账号联调 |
+| `dingtalk` | 钉钉 Stream Mode 长连接 | 私聊 / 群聊 @，文本 + 引用 + 图片/文件（文件仅私聊） | 已实现；未做真实账号联调 |
+| `discord` | Discord Gateway v10 + REST v10 | 私聊 / 服务器频道 @，文本 + 引用 + 图片/文件 | 已实现；未做真实账号联调 |
+| `slack` | Slack Socket Mode + Web API | 私聊 / 频道 @，文本 + 图片/文件 + thread 输出点 | 已实现；未做真实账号联调 |
+| `whatsapp` | WhatsApp Web（Baileys 扫码） | 自聊 / 私聊 / 群 @，文本 + 引用 + 图片/文件 | 已实现；需手动装 Baileys；未做真实账号联调 |
 
 `qq`、`wechat`、`telegram`、`feishu`、`wecom`、`dingtalk`、`discord`、`slack` 已完成 TypeScript 重写并配有自动化测试，但都没有用真实账号联调过；连接方式与场景的细节以各 backend 的 README 为准。
 
-全部 backend 首版只处理文本；配置、登录与额度限制见[各 backend 文档](#文档)。
+图片 / 文件支持的类型、上限与平台限制见各 backend README 的「图片与文件」一节，整体设计见 [docs/design/media.md](docs/design/media.md)；`fake-tui` 只做签名切换（媒体以占位文本发出）。配置、登录与额度限制见[各 backend 文档](#文档)。
 
 ### 选哪个 backend：横向对比
 
@@ -362,13 +362,13 @@ dsh-imi 处于 **early preview**：核心行为、配置和文档都可能调整
 - 插件随 dsh 同一次启动加载（profile 方式）；不支持向已经运行的 dsh 热加载。
 - 审批 / 问卷是模态：等待时普通消息、命令和插话暂停，只接受合法答案和 `/esc`（例外：`/set-window-here` 由 backend 处理，模态期间可切换窗口）。
 - `/new`、`/resume` 切换会 dispose 旧会话，不保留后台会话；`/resume` 不重放历史。
-- 暂不支持图片、附件、语音、富文本和交互卡片；只处理文本。
+- 支持图片 / 文件收发（入站图片 / 文件进入模型，模型正文 `![]()` 与 `present` 交付的文件发回 IM；见各 backend README）；暂不支持语音、视频、富文本和交互卡片。
 - 窗口固定在聊天上：启动后首条有效消息自动固定；之后只有 `/set-window-here` 能切换（任何聊天都可用，受 `allowedUsers` 约束），其它聊天的输入被静默忽略。固定后输出不再串到别的聊天框；切换瞬间已在途的消息仍送达旧窗口。**`allowedUsers` 为空表示不限制（除非该 backend 的文档另有说明，例如[微信](backends/wechat/README.md)），此时任何群成员都可抢窗口，生产环境必须填白名单。**
 - 已经开始第一个 turn 的会话不能原地切换 preset，只能保存为下一次新会话默认。
 - L3 真实链路默认不跑，需要显式开启。
 - Telegram forum topic 与飞书话题只作为**输出点路由**，不拆会话、不提供线程面板。
 - 平台额度或频率限制（详细数字见各 backend 的 README）：QQ 被动回复约 C2C 4 条/60 分钟、群 5 条/60 分钟；微信约 10 条 `sendmessage`/每个 `context_token`；Telegram 群约 20 条/分钟；飞书参考约 5 条/秒/chat；Discord 按 429/`Retry-After`；Slack 约 1 条/秒/频道；钉钉 `sessionWebhook` 有时效；企业微信有主动消息时效。多工具回合建议用 `/show-tools` 降低气泡数，或用 `/output-interval` 聚合输出。
-- backend 只收发文本，也不提供审批/问卷按钮卡片，审批/问卷仍用 core 的文本模态。Markdown 是否渲染因平台而异：QQ / 飞书 / 钉钉 / Slack 由核心配置键 `markdown` 开启，企业微信 / Discord 由平台始终渲染，微信 / Telegram / WhatsApp 上该键没有渲染效果；详见各 backend 的 README。
+- backend 收发文字与图片 / 文件，不提供审批/问卷按钮卡片，审批/问卷仍用 core 的文本模态。Markdown 是否渲染因平台而异：QQ / 飞书 / 钉钉 / Slack 由核心配置键 `markdown` 开启，企业微信 / Discord 由平台始终渲染，微信 / Telegram / WhatsApp 上该键没有渲染效果；详见各 backend 的 README。
 - WhatsApp 使用 Baileys（非官方 WhatsApp Web 协议），有账号风控/ToS 风险。`allowedUsers` 为空时只响应账号所有者本人，要让别人使用需把对方加入名单。Baileys 需手动安装固定版本 7.2.3（它和它依赖的加密库都是 MIT 许可；旧版本的加密库是 GPL 许可，不要使用）。
 
 ## 文档

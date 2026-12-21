@@ -5,7 +5,7 @@
 // 并给出平台返回的状态码与错误信息。
 //
 // 用法：
-//   node backends/dingtalk/login/check.js [--client-id <id>] [--client-secret <secret>] [--json]
+//   node dist/backends/dingtalk/login/check.js [--client-id <id>] [--client-secret <secret>] [--json]
 //
 // 凭据默认读环境变量 DSH_IMI_DINGTALK_ID / DSH_IMI_DINGTALK_SECRET（与 backend 相同）。
 
@@ -18,7 +18,7 @@ const GATEWAY_URL = 'https://api.dingtalk.com/v1.0/gateway/connections/open'
 const DEFAULT_TIMEOUT_MS = 15_000
 
 const USAGE = `用法：
-  node backends/dingtalk/login/check.js [选项]
+  node dist/backends/dingtalk/login/check.js [选项]
 
 凭据默认从环境变量读取：
   ${DEFAULT_CLIENT_ID_ENV}

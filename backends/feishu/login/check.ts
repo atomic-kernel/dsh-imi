@@ -4,7 +4,7 @@
 // 失败时退出码为 1，并给出平台返回的 code / msg。
 //
 // 用法：
-//   node backends/feishu/login/check.js [--app-id <id>] [--app-secret <secret>] [--domain feishu|lark] [--json]
+//   node dist/backends/feishu/login/check.js [--app-id <id>] [--app-secret <secret>] [--domain feishu|lark] [--json]
 //
 // 凭据默认读环境变量 DSH_IMI_FEISHU_APP_ID / DSH_IMI_FEISHU_APP_SECRET（与 backend 相同）。
 
@@ -18,7 +18,7 @@ type DomainName = keyof typeof DOMAINS
 const DEFAULT_TIMEOUT_MS = 15_000
 
 const USAGE = `用法：
-  node backends/feishu/login/check.js [选项]
+  node dist/backends/feishu/login/check.js [选项]
 
 凭据默认从环境变量读取：
   ${DEFAULT_APP_ID_ENV}

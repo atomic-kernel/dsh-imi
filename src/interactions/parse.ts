@@ -15,15 +15,11 @@ export interface AskUserQuestionItem {
 }
 
 /**
- * 去掉开头连续的 `> ` 引用行，归一 CRLF，然后 trim。
- * 只剥开头连续行；`>`（无空格）或正文中的 `> ` 不处理。
+ * 答案正文：归一 CRLF，然后 trim。引用已是独立的 quote 气泡（命令 / 答案无视 quote），
+ * 不再剥 `> ` 行——正文以 `>` 开头就是正文本身。
  */
-export function stripQuoteLines(text: unknown): string {
-  const source = String(text ?? '').replace(/\r\n?/g, '\n')
-  const lines = source.split('\n')
-  let index = 0
-  while (index < lines.length && lines[index]!.startsWith('> ')) index += 1
-  return lines.slice(index).join('\n').trim()
+export function answerBody(text: unknown): string {
+  return String(text ?? '').replace(/\r\n?/g, '\n').trim()
 }
 
 /**

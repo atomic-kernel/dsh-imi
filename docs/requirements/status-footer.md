@@ -25,7 +25,7 @@ ctx 13k/64k (20%) · running · 12 tps · ttft 0.8s
   - tps：整数（四舍五入）；
   - ttft：秒，保留 1 位小数。
 - footer 属于**真正发出的气泡**，不是单个输出块的固有字段；作用域（0 模式单块/边界合并、>0 聚合）见 [完整块与输出顺序](output-flow.md) §1。
-- 本文的“气泡”指一次 `imi_backend_send()` 的逻辑消息。backend 可以按平台限制拆成多条物理气泡；footer 只在逻辑消息末尾生成一次，backend 分段不得拆开 footer，最后一条物理气泡承载 footer。
+- 本文的“气泡”指一次 `imi_backend_send()` 的逻辑消息。backend 可以按平台限制拆成多条物理消息；footer 只在逻辑消息末尾生成一次，始终是气泡的最后一部分——气泡以图片 / 文件结尾时，核心在其后补一条只含 footer 的短文字（见 [媒体](media.md) §2.3）。
 - 一个气泡只有一个 footer；助手气泡里吸收的工具段不单独出 footer。
 - D（`[状态变更] idle`）、自动唤醒标记（`[状态变更] 模型自动唤醒`）与成功气泡都没有 footer；如果 idle 提示是带 `idle` footer 的聚合气泡，则 footer 正常存在。
 - N 是普通完整块，footer 随 flush 生成，不是 status-only footer；N 作为聚合最后一块时用 N 创建时的指标快照。`running → idle` 的 idle flush 聚合气泡（最后一块可以是 N/其它普通块）就是 idle 标记。

@@ -5,7 +5,7 @@
 ## 1. 原始数据
 
 - 调用参数：`files`（本次声明的文件列表，每项含路径和可选的说明 `description`）。
-- 结果（成功）：结果文本里可解析的 `Presented <path>` 行（按调用顺序一一对应）。渲染不读文件系统。
+- 结果（成功）：结果文本里可解析的 `Presented <path>` 行（按调用顺序一一对应）。渲染器不读文件系统；路径是否可读由核心注入的判定（只 `stat` 不读字节）给出，可读的绝对路径作为文件部件随本块发送（见 [媒体](../media.md) §2.2）。
 - 结果（失败）：`tool/result` 带 `isError` 或 `error`（错误对象含 `name` / `code` / `reason`，可缺失）。
 
 ## 2. 字段映射
@@ -178,5 +178,5 @@ ToolError: EACCES — denied
 ## 5. 已知限制
 
 - C 块没有调用参数，present 只显示路径，不显示调用参数里的 description。
-- present 不读文件系统，因此不显示 dsh-tui 文件卡里的大小/修改时间；依赖结果文本的 `Presented <path>` 行。
+- present 的渲染不读文件系统，因此不显示 dsh-tui 文件卡里的大小/修改时间；依赖结果文本的 `Presented <path>` 行。可读的 `Presented` 路径另作为文件发送，不受 `/show-tools-result` 控制。
 - 宽度截断按 UTF-16 长度计算，可能把 emoji 等代理对字符从中间切开。

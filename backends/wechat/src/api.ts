@@ -7,7 +7,8 @@
 // context_token.
 
 import { randomBytes, randomUUID } from 'node:crypto'
-import { idString, isRecord } from './text.js'
+import { aesEcbPaddedSize } from './crypto.js'
+import { CDN_BASE_URL, idString, isRecord, trustedCdnUrl } from './text.js'
 
 export const DEFAULT_BASE_URL = 'https://ilinkai.weixin.qq.com/'
 /** `base_info.channel_version`: the openclaw-weixin stable version, then the host. */
@@ -107,6 +108,19 @@ export interface LoginStatus {
   readonly redirectHost?: string
 }
 
+/** The CDN reference an outbound media item carries (research §9.3). */
+export interface SentMediaRef {
+  encrypt_query_param: string
+  /** `base64(hex(key))`: the encoding both reference implementations send. */
+  aes_key: string
+  encrypt_type: 1
+}
+
+/** One outbound media item: a media `sendmessage` carries exactly one of these (design §13.6). */
+export type MediaItem =
+  | { type: 2; image_item: { media: SentMediaRef; mid_size: number } }
+  | { type: 4; file_item: { media: SentMediaRef; file_name: string; len: string } }
+
 export interface IlinkApi {
   /** `get_bot_qrcode`: the QR code to scan. */
   getBotQrcode(options?: { signal?: AbortSignal }): Promise<{ qrcode: string; qrcodeImgContent: string }>
@@ -135,6 +149,34 @@ export interface IlinkApi {
     signal: AbortSignal
     timeoutMs: number
   }): Promise<{ messageId?: string }>
+  /** `getuploadurl`: step 1 of an upload, the CDN address to POST the ciphertext to (design §13.6). */
+  getUploadUrl(options: {
+    baseUrl: string
+    token: string
+    toUserId: string
+    mediaType: 1 | 3
+    /** Plaintext size in bytes. */
+    rawSize: number
+    /** Hex MD5 of the plaintext. */
+    rawFileMd5: string
+    /** The 128-bit key the ciphertext is encrypted with. */
+    aesKey: Uint8Array
+    fileKey: string
+    signal: AbortSignal
+    timeoutMs: number
+  }): Promise<{ uploadUrl: URL }>
+  /** Step 2: POST the ciphertext to the CDN. The response header `x-encrypted-param` is the item's `encrypt_query_param`. */
+  uploadCdn(options: { url: URL; bytes: Uint8Array; signal: AbortSignal; timeoutMs: number }): Promise<{ downloadParam: string }>
+  /** Step 3: `sendmessage` with exactly one media item. */
+  sendMedia(options: {
+    baseUrl: string
+    token: string
+    toUserId: string
+    item: MediaItem
+    contextToken?: string
+    signal: AbortSignal
+    timeoutMs: number
+  }): Promise<{ messageId?: string }>
 }
 
 type Auth = 'bot' | 'qr' | 'app'
@@ -152,6 +194,66 @@ interface RequestOptions {
 
 function abortedError(cause?: unknown): IlinkError {
   return new IlinkError('aborted', 'request aborted', { cause })
+}
+
+interface FetchOptions {
+  method: 'GET' | 'POST'
+  headers: Record<string, string>
+  body?: string | Uint8Array
+  timeoutMs: number
+  signal?: AbortSignal
+}
+
+/**
+ * One request with a single deadline that covers the headers and the body:
+ * the timer and the caller's `signal` both abort it. Only `https` on a weixin
+ * host is ever called (the CDN is one); a redirect is an error. Failures are
+ * normalized to IlinkError; `read` consumes the body and may throw its own.
+ */
+async function fetchBounded<T>(
+  fetchImpl: typeof fetch,
+  url: URL,
+  options: FetchOptions,
+  read: (response: Response) => Promise<T>,
+): Promise<T> {
+  if (url.protocol !== 'https:' || !isTrustedWeixinHost(url.hostname)) {
+    throw new IlinkError('invalid', 'refusing to call an untrusted endpoint')
+  }
+  if (options.signal?.aborted) throw abortedError()
+
+  const controller = new AbortController()
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, options.timeoutMs)
+  const onAbort = (): void => controller.abort()
+  options.signal?.addEventListener('abort', onAbort, { once: true })
+
+  try {
+    const response = await fetchImpl(url, {
+      method: options.method,
+      headers: options.headers,
+      body: options.body,
+      redirect: 'error',
+      signal: controller.signal,
+    })
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {})
+      throw new IlinkError('http', `HTTP ${response.status}`, { status: response.status })
+    }
+    return await read(response)
+  } catch (cause) {
+    if (cause instanceof IlinkError && cause.code === 'http') throw cause
+    // An abort or a timeout also breaks a body read in progress: report it as such, not as the parse error it caused.
+    if (options.signal?.aborted) throw abortedError(cause)
+    if (timedOut) throw new IlinkError('timeout', 'request timed out', { cause })
+    if (cause instanceof IlinkError) throw cause
+    throw new IlinkError('network', 'network request failed', { cause })
+  } finally {
+    clearTimeout(timer)
+    options.signal?.removeEventListener('abort', onAbort)
+  }
 }
 
 /** The first non-zero business code in `ret` / `errcode`, as a string. */
@@ -180,46 +282,24 @@ function baseHeaders(auth: Auth, hasBody: boolean, token: string | undefined): R
   return headers
 }
 
+/**
+ * A JSON request to the iLink API: the body must be a JSON object whose
+ * `ret` / `errcode` is zero (or absent).
+ */
 async function requestJson(fetchImpl: typeof fetch, options: RequestOptions): Promise<Record<string, unknown>> {
   const url = new URL(options.endpoint, normalizeBaseUrl(options.baseUrl))
-  if (url.protocol !== 'https:' || !isTrustedWeixinHost(url.hostname)) {
-    throw new IlinkError('invalid', 'refusing to call an untrusted endpoint')
-  }
   const headers = baseHeaders(options.auth, options.body !== undefined, options.token)
-  if (options.signal?.aborted) throw abortedError()
-
-  const controller = new AbortController()
-  let timedOut = false
-  const timer = setTimeout(() => {
-    timedOut = true
-    controller.abort()
-  }, options.timeoutMs)
-  const onAbort = (): void => controller.abort()
-  options.signal?.addEventListener('abort', onAbort, { once: true })
-
-  try {
-    let response: Response
-    try {
-      response = await fetchImpl(url, {
-        method: options.method,
-        headers,
-        body: options.body === undefined ? undefined : JSON.stringify(options.body),
-        redirect: 'error',
-        signal: controller.signal,
-      })
-    } catch (cause) {
-      if (options.signal?.aborted) throw abortedError(cause)
-      if (timedOut) throw new IlinkError('timeout', 'request timed out', { cause })
-      throw new IlinkError('network', 'network request failed', { cause })
-    }
-    if (!response.ok) throw new IlinkError('http', `HTTP ${response.status}`, { status: response.status })
-
+  return fetchBounded(fetchImpl, url, {
+    method: options.method,
+    headers,
+    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    timeoutMs: options.timeoutMs,
+    signal: options.signal,
+  }, async (response) => {
     let data: unknown
     try {
       data = await response.json()
     } catch (cause) {
-      if (options.signal?.aborted) throw abortedError(cause)
-      if (timedOut) throw new IlinkError('timeout', 'request timed out', { cause })
       throw new IlinkError('invalid', 'response is not JSON', { status: response.status, cause })
     }
     if (!isRecord(data)) {
@@ -233,10 +313,73 @@ async function requestJson(fetchImpl: typeof fetch, options: RequestOptions): Pr
       })
     }
     return data
-  } finally {
-    clearTimeout(timer)
-    options.signal?.removeEventListener('abort', onAbort)
+  })
+}
+
+/**
+ * Step 2 of an upload: the ciphertext as a bare POST to the CDN address, with
+ * no bot credentials (the authorization is in the URL). Success is a 2xx with a
+ * non-empty `x-encrypted-param` header; everything else is an IlinkError without
+ * the URL or its query (research §9.3).
+ */
+async function postOctets(fetchImpl: typeof fetch, url: URL, options: { bytes: Uint8Array; signal: AbortSignal; timeoutMs: number }): Promise<string> {
+  return fetchBounded(fetchImpl, url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/octet-stream', 'content-length': String(options.bytes.length) },
+    body: options.bytes,
+    timeoutMs: options.timeoutMs,
+    signal: options.signal,
+  }, async (response) => {
+    const param = response.headers.get('x-encrypted-param') ?? ''
+    await response.body?.cancel().catch(() => {})
+    if (param === '') throw new IlinkError('invalid', 'upload response has no x-encrypted-param', { status: response.status })
+    return param
+  })
+}
+
+/** One `sendmessage` with these items; the platform message id when the response has one. */
+async function sendItems(fetchImpl: typeof fetch, options: {
+  baseUrl: string
+  token: string
+  toUserId: string
+  items: readonly unknown[]
+  contextToken?: string
+  signal: AbortSignal
+  timeoutMs: number
+}): Promise<string | null> {
+  const msg: Record<string, unknown> = {
+    from_user_id: '',
+    to_user_id: options.toUserId,
+    client_id: `dsh-imi-${randomUUID()}`,
+    message_type: 2,
+    message_state: 2,
+    item_list: options.items,
   }
+  if (options.contextToken) msg.context_token = options.contextToken
+  const data = await requestJson(fetchImpl, {
+    method: 'POST', baseUrl: options.baseUrl, endpoint: 'ilink/bot/sendmessage',
+    body: { msg, base_info: BASE_INFO }, token: options.token, auth: 'bot', timeoutMs: options.timeoutMs, signal: options.signal,
+  })
+  return idString(data.message_id)
+}
+
+/**
+ * The upload address: the platform's `upload_full_url` when it gave a trusted one, else the CDN
+ * address built from `upload_param` (research §9.3). Anything else is `invalid`.
+ */
+function uploadAddressOf(data: Record<string, unknown>, fileKey: string): URL {
+  const untrusted = (): IlinkError => new IlinkError('invalid', 'untrusted upload url')
+  const full = idString(data.upload_full_url)
+  if (full !== null) {
+    const url = trustedCdnUrl(full, 'upload')
+    if (url === null) throw untrusted()
+    return url
+  }
+  const param = idString(data.upload_param)
+  if (param === null) throw new IlinkError('invalid', 'no upload url in the response')
+  const built = trustedCdnUrl(`${CDN_BASE_URL}/upload?encrypted_query_param=${encodeURIComponent(param)}&filekey=${encodeURIComponent(fileKey)}`, 'upload')
+  if (built === null) throw untrusted()
+  return built
 }
 
 /**
@@ -316,20 +459,36 @@ export function createIlinkApi({ fetchImpl = fetch }: { fetchImpl?: typeof fetch
     },
 
     async sendText({ baseUrl, token, toUserId, text, contextToken, signal, timeoutMs }) {
-      const msg: Record<string, unknown> = {
-        from_user_id: '',
-        to_user_id: toUserId,
-        client_id: `dsh-imi-${randomUUID()}`,
-        message_type: 2,
-        message_state: 2,
-        item_list: [{ type: 1, text_item: { text } }],
-      }
-      if (contextToken) msg.context_token = contextToken
+      const messageId = await sendItems(fetchImpl, { baseUrl, token, toUserId, items: [{ type: 1, text_item: { text } }], contextToken, signal, timeoutMs })
+      return messageId === null ? {} : { messageId }
+    },
+
+    async getUploadUrl({ baseUrl, token, toUserId, mediaType, rawSize, rawFileMd5, aesKey, fileKey, signal, timeoutMs }) {
       const data = await requestJson(fetchImpl, {
-        method: 'POST', baseUrl, endpoint: 'ilink/bot/sendmessage',
-        body: { msg, base_info: BASE_INFO }, token, auth: 'bot', timeoutMs, signal,
+        method: 'POST', baseUrl, endpoint: 'ilink/bot/getuploadurl',
+        body: {
+          filekey: fileKey,
+          media_type: mediaType,
+          to_user_id: toUserId,
+          rawsize: rawSize,
+          rawfilemd5: rawFileMd5,
+          filesize: aesEcbPaddedSize(rawSize),
+          no_need_thumb: true,
+          aeskey: Buffer.from(aesKey).toString('hex'),
+          base_info: BASE_INFO,
+        },
+        token, auth: 'bot', timeoutMs, signal,
       })
-      const messageId = idString(data.message_id)
+      return { uploadUrl: uploadAddressOf(data, fileKey) }
+    },
+
+    async uploadCdn({ url, bytes, signal, timeoutMs }) {
+      if (trustedCdnUrl(url.toString(), 'upload') === null) throw new IlinkError('invalid', 'untrusted upload url')
+      return { downloadParam: await postOctets(fetchImpl, url, { bytes, signal, timeoutMs }) }
+    },
+
+    async sendMedia({ baseUrl, token, toUserId, item, contextToken, signal, timeoutMs }) {
+      const messageId = await sendItems(fetchImpl, { baseUrl, token, toUserId, items: [item], contextToken, signal, timeoutMs })
       return messageId === null ? {} : { messageId }
     },
   }

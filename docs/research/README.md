@@ -43,7 +43,8 @@
 
 - `DSH` = `/usr/local/lib/node_modules/@deepseek-ai/dsh`
 - `TUI` = `~/.dsh/profiles/dsh-tui/node_modules/@deepseek-harness-tui/dsh-tui`
-- `TSRC` = dsh-tui 源码 checkout（v0.21.2，git tag；本机当前无此 checkout，需要时重新 clone）。源码路径行号与
+- `TSRC` = dsh-tui 源码 checkout（v0.21.2，git tag；2026-12-19 起本机 `../dsh-TUI` 为 `main@62060fb6`，2026-12-18，
+  比 v0.21.3 tag 多 348 个提交、version 字段仍写 0.21.3，`acpBackendsStore.ts` 等为 tag 后新增）。源码路径行号与
   `TUI/lib/bundle/` 打包产物**无对应关系**；按源码写成的文档（如
   [会话树、分叉与时间回溯](dsh-tui-tree-fork-rewind.md)）直接引 `TSRC/src/...`。
 
@@ -53,6 +54,7 @@
 - [异步消息](dsh-async-events.md)：`job/settled` 与 `tool-jobs` 通知、subagent/inbox splice、异步事件的顺序边界。
 - [压缩、inbox 通知与错误事件](dsh-compaction-events.md)：`compaction/*` 顺序与 payload、idle 手动压缩、`agent/inbox/claimed/discarded`、`agent/error`。
 - [窗口与偏好](dsh-tui-window-prefs.md)：进程/偏好/会话三层、启动与 resume、空会话、默认 cwd、多窗口。
+- [profile 插件的模块解析与兼容门](dsh-profile-resolution.md)：宿主依赖闭包 + Node 解析器拦截、`peerDependencies` 只作兼容门、豁免文件（按 DSH 0.3.0-rc.4 写成）。
 - [输入、插话、Esc 与会话切换](dsh-tui-input-sessions.md)：Enter/steer/followup、插话确认点、Esc 分层、`/new`/`/resume`、运行中命令 gate。
 - [assistant 输出通道](dsh-output-channels.md)：durable `assistant/message` / `assistant/attempt`、live `agent/assistant-stream`、信息差、per-step 语义。
 - [思考显示与计时](dsh-tui-thinking.md)：思考边界、多 reasoning block 合并、复活计时、回放。
@@ -60,6 +62,7 @@
 - [指标与状态](dsh-metrics-status.md)：tps、ttft、ctx、status 事件顺序。
 - [Agent preset](dsh-tui-presets.md)：官方名册来源与注册、preset-patch 行、`/preset` 与 `switchPreset`、`agentPresets` 服务面（按 0.21.3 写成，无 0.20.2 行号）。
 - [会话树、分叉与时间回溯](dsh-tui-tree-fork-rewind.md)：`/tree` / `/fork` / `/rewind` 的行为与实现：统一 create-with-seed 机制、切口算法（turnBoundary / rewindTarget / forkTarget）、三动作等价性、seed 构造与合成闭合、会话家族事实（按 0.21.2 源码写成）。
+- [图片 / 文件附件](dsh-attachments.md)：DSH `ctx.attachments` 子系统——输入图片 / 输入文件 / 输出图片三条链路、会话日志里的 block 形状、官方 `experimental/im` 的入站出站做法、暂存与落盘细节，以及 dsh-imi 实现前的现状（按 0.3.0-rc.4 源码写成）。
 - [证据索引](evidence-index.md)：所有关键路径和行号。
 
 ## 外部 IM 协议调研

@@ -4,9 +4,10 @@
 
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
+import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import test from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { ChatConnection } from '../src/protocol/connection.js'
 import { createChatServer } from '../app/chat-server/src/server.js'
@@ -14,8 +15,12 @@ import { freePort, quiet, registerPeer, startServer, tempDir, waitFor } from './
 
 const run = promisify(execFile)
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
-const CLIENT = join(ROOT, 'app/chat-tui/src/main.js')
-const SERVER = join(ROOT, 'app/chat-server/src/main.js')
+const CLIENT = join(ROOT, 'app/chat-tui/src/main.ts')
+const SERVER = join(ROOT, 'app/chat-server/src/main.ts')
+// The programs run as child processes are .ts sources. A child does not inherit
+// the test process's tsx loader, and the bare specifier `tsx/esm` resolves from
+// the child's working directory, so pass the resolved absolute path instead.
+const NODE_ARGS = ['--import', pathToFileURL(createRequire(import.meta.url).resolve('tsx/esm')).href]
 // Long enough for a real start, short enough that a process that never exits is caught.
 const EXIT_TIMEOUT_MS = 10_000
 
@@ -32,13 +37,13 @@ test('the chat client exits after the server rejects its login or registration',
   const address = ['--server', `127.0.0.1:${server.port}`]
 
   // Wrong password: the server answers CREDENTIALS and the client must not keep the socket open.
-  await assert.rejects(run(process.execPath, [CLIENT, ...address, '--user', 'alice', '--pass', 'wrong'], { timeout: EXIT_TIMEOUT_MS }), (error: unknown) => {
+  await assert.rejects(run(process.execPath, [...NODE_ARGS, CLIENT, ...address, '--user', 'alice', '--pass', 'wrong'], { timeout: EXIT_TIMEOUT_MS }), (error: unknown) => {
     const failure = error as ExecError
     return failure.code === 1 && failure.killed !== true && /登录失败：CREDENTIALS/.test(failure.stderr)
   })
   // A username that is already taken: same requirement.
   await assert.rejects(
-    run(process.execPath, [CLIENT, ...address, '--register', '--user', 'alice', '--display', 'x', '--pass', 'pass1234'], { timeout: EXIT_TIMEOUT_MS }),
+    run(process.execPath, [...NODE_ARGS, CLIENT, ...address, '--register', '--user', 'alice', '--display', 'x', '--pass', 'pass1234'], { timeout: EXIT_TIMEOUT_MS }),
     (error: unknown) => {
       const failure = error as ExecError
       return failure.code === 1 && failure.killed !== true && /登录失败：USERNAME_TAKEN/.test(failure.stderr)
@@ -55,7 +60,7 @@ test('the chat server skips --seed with a hint when accounts exist, and still ex
   await first.stop()
 
   const port = await freePort()
-  const child = spawn(process.execPath, [SERVER, '--port', String(port), '--data', dataDir, '--seed'], { stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(process.execPath, [...NODE_ARGS, SERVER, '--port', String(port), '--data', dataDir, '--seed'], { stdio: ['ignore', 'pipe', 'pipe'] })
   let output = ''
   child.stdout.setEncoding('utf8')
   child.stderr.setEncoding('utf8')

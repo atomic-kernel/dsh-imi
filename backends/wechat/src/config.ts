@@ -7,7 +7,7 @@ import { isRecord } from './text.js'
 /** The environment variable that carries the credentials printed by the login script. */
 export const CREDENTIALS_ENV = 'DSH_IMI_WECHAT_CREDENTIALS'
 /** The command that (re)creates the credentials; quoted in error messages. */
-export const LOGIN_COMMAND = 'node backends/wechat/login/login.js'
+export const LOGIN_COMMAND = 'node dist/backends/wechat/login/login.js'
 
 export interface BackendConfig {
   /** The configured allow-list, as written. Empty means "the owner only" (resolved in createRuntime). */

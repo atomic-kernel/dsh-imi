@@ -25,7 +25,7 @@ import {
   APPROVAL_ESC, APPROVAL_INVALID, QUESTION_CANCEL,
   formatApproval, formatQuestionPage, guidanceFor, questionBack,
 } from './texts.js'
-import { approvalAnswer, isEsc, parseQuestionAnswer, stripQuoteLines, type AskUserQuestionItem } from './parse.js'
+import { answerBody, approvalAnswer, isEsc, parseQuestionAnswer, type AskUserQuestionItem } from './parse.js'
 import type { HostContext, Logger, Agent } from '../host.js'
 import type { InteractionToken, Core } from '../output/machine.js'
 import type { CoreEvent } from '../events/queue.js'
@@ -406,11 +406,12 @@ export function createInteractions(
 
   // ------------------------------------------------------------ 输入
 
+  /** 答案正文（已是气泡里唯一的 text 部件；无效形状由 input 路由归一为 ''）。 */
   async function handleInput(text: string): Promise<boolean> {
     const entry = state.current
     if (entry === null || entry.settled) return false
     try {
-      const body = stripQuoteLines(text)
+      const body = answerBody(text)
       if (entry.kind === 'approval') return onApprovalInput(entry, body)
       return onQuestionInput(entry, body)
     } catch (error) {

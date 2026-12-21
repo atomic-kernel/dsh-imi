@@ -5,12 +5,14 @@ import {
   contextInfoOf,
   extractText,
   isWindowCommand,
+  mediaKind,
   mentionsAccount,
   normalizeChatJid,
   normalizeInbound,
   normalizeJid,
   QUOTE_MAX,
-  quoteBlock,
+  quoteOf,
+  quotedText,
   stripAccountMentions,
   unwrapContent,
 } from '../src/inbound.js'
@@ -18,6 +20,12 @@ import { OWNER, OWNER_LID, OWNER_JID, GROUP, STRANGER, CONTACT, groupMessage, se
 
 function inbound(raw: unknown, allowedUsers: string[] = [], recentIds: ReadonlySet<string> = new Set()) {
   return normalizeInbound(raw, { account: OWNER, allowedUsers, recentIds })
+}
+
+/** 被接受的结果里关心的几个字段。 */
+function pick(result: ReturnType<typeof normalizeInbound>, keys: readonly string[]) {
+  assert.equal(result.action, 'accept')
+  return Object.fromEntries(keys.map((key) => [key, (result as Record<string, unknown>)[key]]))
 }
 
 test('inbound: normalizeJid 去掉设备后缀、转小写，c.us 当作 s.whatsapp.net', () => {
@@ -81,6 +89,46 @@ test('inbound: contextInfoOf 在四种消息上找 contextInfo', () => {
   assert.equal(contextInfoOf({ extendedTextMessage: { text: 'x' } }), null)
 })
 
+test('inbound: mediaKind 把图片、文档、不下载的类型分别认成 image / file / notice', () => {
+  assert.deepEqual(mediaKind({ imageMessage: {} }), [{ kind: 'image', mediaType: 'image/jpeg' }])
+  assert.deepEqual(mediaKind({ imageMessage: { mimetype: 'IMAGE/WEBP; charset=utf-8' } }), [{ kind: 'image', mediaType: 'image/webp' }])
+  // 以文档形式发送的图片当图片
+  assert.deepEqual(mediaKind({ documentMessage: { mimetype: 'image/png', fileName: 'shot.png' } }), [{ kind: 'image', mediaType: 'image/png', name: 'shot.png' }])
+  assert.deepEqual(mediaKind({ documentMessage: { mimetype: 'application/pdf', fileName: 'x.pdf' } }), [{ kind: 'file', mediaType: 'application/pdf', name: 'x.pdf' }])
+  // fileName 缺省 'file'，mimetype 缺失为 undefined；没有 mimetype 的图片文档按文件处理
+  assert.deepEqual(mediaKind({ documentMessage: { mimetype: 'application/zip' } }), [{ kind: 'file', mediaType: 'application/zip', name: 'file' }])
+  assert.deepEqual(mediaKind({ documentMessage: { fileName: 'x.bin' } }), [{ kind: 'file', mediaType: undefined, name: 'x.bin' }])
+  assert.deepEqual(mediaKind({ documentMessage: { mimetype: ';', fileName: '' } }), [{ kind: 'file', mediaType: undefined, name: 'file' }])
+  for (const [key, text] of [
+    ['videoMessage', '[视频]'],
+    ['ptvMessage', '[视频]'],
+    ['audioMessage', '[语音]'],
+    ['stickerMessage', '[贴纸]'],
+    ['locationMessage', '[位置]'],
+    ['liveLocationMessage', '[位置]'],
+    ['contactMessage', '[联系人]'],
+    ['contactsArrayMessage', '[联系人]'],
+  ]) {
+    assert.deepEqual(mediaKind({ [key]: {} }), [{ kind: 'notice', text }], key)
+  }
+  // 没有媒体：文字、协议消息、表情回应、投票、模板、按钮、相册预告
+  for (const content of [
+    { conversation: 'hi' },
+    { extendedTextMessage: { text: 'hi' } },
+    { protocolMessage: { type: 1 } },
+    { reactionMessage: { text: '👍' } },
+    { pollCreationMessage: { name: '?' } },
+    { templateMessage: { hydratedTemplate: {} } },
+    { buttonsMessage: { contentText: 'hi' } },
+    { interactiveMessage: {} },
+    { albumMessage: {} },
+    null,
+    undefined,
+  ]) {
+    assert.deepEqual(mediaKind(content), [], JSON.stringify(content))
+  }
+})
+
 test('inbound: mentionsAccount 只看平台 @ 名单，接受账号的任何别名', () => {
   assert.equal(mentionsAccount({ mentionedJid: [CONTACT, OWNER_JID] }, OWNER), true)
   assert.equal(mentionsAccount({ mentionedJid: [`${OWNER_LID}`] }, OWNER), true)
@@ -98,22 +146,21 @@ test('inbound: stripAccountMentions 删除所有 @登录账号，保留其他人
   assert.equal(stripAccountMentions('@@8613800138000', OWNER), '@@8613800138000')
 })
 
-test('inbound: quoteBlock 每行以 > 开头并以换行结束', () => {
-  assert.equal(quoteBlock({ quotedMessage: { conversation: 'first\nsecond' } }), '> first\n> second\n')
-  assert.equal(quoteBlock({ quotedMessage: { conversation: 'a\r\nb\rc\n\n\n' } }), '> a\n> b\n> c\n')
-  assert.equal(quoteBlock({ quotedMessage: { extendedTextMessage: { text: 'quoted' } } }), '> quoted\n')
-  assert.equal(quoteBlock({ quotedMessage: { ephemeralMessage: { message: { conversation: 'wrapped' } } } }), '> wrapped\n')
+test('inbound: quotedText 是被引用的原文字（不加 >，核心来加），换行归一、尾部空行去掉', () => {
+  assert.equal(quotedText({ quotedMessage: { conversation: 'first\nsecond' } }), 'first\nsecond')
+  assert.equal(quotedText({ quotedMessage: { conversation: 'a\r\nb\rc\n\n\n' } }), 'a\nb\nc')
+  assert.equal(quotedText({ quotedMessage: { extendedTextMessage: { text: 'quoted' } } }), 'quoted')
+  assert.equal(quotedText({ quotedMessage: { ephemeralMessage: { message: { conversation: 'wrapped' } } } }), 'wrapped')
   // 中间的空行也要有 > 前缀
-  assert.equal(quoteBlock({ quotedMessage: { conversation: 'a\n\nb' } }), '> a\n> \n> b\n')
+  assert.equal(quotedText({ quotedMessage: { conversation: 'a\n\nb' } }), 'a\n\nb') // 中间空行保留
 })
 
-test('inbound: quoteBlock 取不到文字时省略；超长时截断且不切开代理对', () => {
-  assert.equal(quoteBlock({ quotedMessage: { imageMessage: {} } }), '')
-  assert.equal(quoteBlock({}), '')
-  assert.equal(quoteBlock(null), '')
+test('inbound: quotedText 取不到文字时省略；超长时截断且不切开代理对', () => {
+  assert.equal(quotedText({ quotedMessage: { imageMessage: {} } }), '')
+  assert.equal(quotedText({}), '')
+  assert.equal(quotedText(null), '')
   const long = 'ab'.repeat(QUOTE_MAX) + '😀' + 'tail'
-  const block = quoteBlock({ quotedMessage: { conversation: long } })
-  const quoted = block.slice(2, -1)
+  const quoted = quotedText({ quotedMessage: { conversation: long } })
   assert.equal(quoted.endsWith('…'), true)
   assert.equal(quoted.includes('tail'), false)
   assert.ok(quoted.length <= QUOTE_MAX)
@@ -129,16 +176,41 @@ test('inbound: isWindowCommand 只认去掉首尾空白后恰好相等的正文'
   }
 })
 
+test('inbound: quoteOf 给出被引用消息的文字、媒体和拼 key 用的材料；没有内容时为 null', () => {
+  const quoted = quoteOf({ stanzaId: 'Q1', participant: CONTACT, quotedMessage: { conversation: 'see this', imageMessage: { mimetype: 'image/jpeg' } } })
+  assert.deepEqual(quoted, {
+    text: 'see this',
+    media: [{ kind: 'image', mediaType: 'image/jpeg' }],
+    stanzaId: 'Q1',
+    participant: CONTACT,
+    content: { conversation: 'see this', imageMessage: { mimetype: 'image/jpeg' } },
+  })
+  // 只有一张图：文字为空串；只有文字：media 为空
+  assert.equal(quoteOf({ quotedMessage: { imageMessage: {} } })?.text, '')
+  assert.deepEqual(quoteOf({ quotedMessage: { conversation: 'text only' } })?.media, [])
+  // 引用里的视频是 notice；包装会拆开
+  assert.deepEqual(quoteOf({ quotedMessage: { ephemeralMessage: { message: { videoMessage: {} } } } })?.media, [{ kind: 'notice', text: '[视频]' }])
+  // stanzaId / participant 缺失时为 undefined
+  const bare = quoteOf({ stanzaId: '', quotedMessage: { conversation: 'x' } })!
+  assert.equal(bare.stanzaId, undefined)
+  assert.equal(bare.participant, undefined)
+  // 没有可取的内容：省略引用
+  for (const contextInfo of [null, {}, { quotedMessage: { reactionMessage: { text: '👍' } } }, { quotedMessage: { protocolMessage: { type: 1 } } }]) {
+    assert.equal(quoteOf(contextInfo), null, JSON.stringify(contextInfo))
+  }
+})
+
 test('inbound: 自聊的消息被接受，kind 为 self', () => {
   const result = inbound(selfMessage('hello'))
-  assert.deepEqual(result, { action: 'accept', chat: OWNER_JID, id: (result as { id: string }).id, kind: 'self', body: 'hello', quote: '' })
+  assert.deepEqual(result, { action: 'accept', chat: OWNER_JID, id: (result as { id: string }).id, kind: 'self', body: 'hello', media: [], quote: null })
   assert.equal(inbound(message({ remoteJid: OWNER_LID, fromMe: true }, { conversation: 'lid' })).action, 'accept')
   assert.equal(inbound(message({ remoteJid: '999999999@s.whatsapp.net', remoteJidAlt: OWNER_LID, fromMe: true }, { conversation: 'alt' })).action, 'accept')
 })
 
 test('inbound: 没有正文、系统事件、非法聊天、已登记的 id 都被忽略', () => {
   assert.equal(inbound(selfMessage('   ')).action, 'ignore')
-  assert.equal(inbound(message({ remoteJid: OWNER_JID, fromMe: true }, { imageMessage: {} })).action, 'ignore')
+  assert.equal(inbound(message({ remoteJid: OWNER_JID, fromMe: true }, { reactionMessage: { text: '👍' } })).action, 'ignore')
+  assert.equal(inbound(message({ remoteJid: OWNER_JID, fromMe: true }, { pollCreationMessage: { name: '?' } })).action, 'ignore')
   assert.equal(inbound(selfMessage('x', { messageStubType: 32 })).action, 'ignore')
   assert.equal(inbound(selfMessage('x', { messageStubType: 0 })).action, 'accept')
   assert.equal(inbound(message({ remoteJid: 'status@broadcast', fromMe: false }, { conversation: 'x' })).action, 'ignore')
@@ -147,6 +219,37 @@ test('inbound: 没有正文、系统事件、非法聊天、已登记的 id 都�
   assert.equal(inbound(message({ remoteJid: OWNER_JID, fromMe: true, id: 'MSG-SEEN' }, { conversation: 'x' }), [], recent).action, 'ignore')
   assert.equal(inbound(null).action, 'ignore')
   assert.equal(inbound({ message: { conversation: 'no key' } }).action, 'ignore')
+})
+
+test('inbound: 纯图片、纯文件、纯占位都是有效输入；caption 作正文', () => {
+  const image = inbound(message({ remoteJid: OWNER_JID, fromMe: true }, { imageMessage: { mimetype: 'image/jpeg' } }))
+  assert.equal(image.action, 'accept')
+  assert.deepEqual(pick(image, ['body', 'media']), { body: '', media: [{ kind: 'image', mediaType: 'image/jpeg' }] })
+
+  const captioned = inbound(message({ remoteJid: OWNER_JID, fromMe: true }, { imageMessage: { caption: ' look at this ' } }))
+  assert.deepEqual(pick(captioned, ['body', 'media']), { body: 'look at this', media: [{ kind: 'image', mediaType: 'image/jpeg' }] })
+
+  const file = inbound(message({ remoteJid: OWNER_JID, fromMe: true }, { documentWithCaptionMessage: { message: { documentMessage: { mimetype: 'application/pdf', fileName: 'x.pdf' } } } }))
+  assert.deepEqual(pick(file, ['body', 'media']), { body: '', media: [{ kind: 'file', mediaType: 'application/pdf', name: 'x.pdf' }] })
+
+  const voice = inbound(message({ remoteJid: OWNER_JID, fromMe: true }, { audioMessage: {} }))
+  assert.deepEqual(pick(voice, ['body', 'media']), { body: '', media: [{ kind: 'notice', text: '[语音]' }] })
+})
+
+test('inbound: 群里 @ 登录账号 + 图片：caption 剔除 @ 后可为空，媒体照常带上', () => {
+  const result = inbound(
+    message({ remoteJid: GROUP, fromMe: false, participant: CONTACT }, { imageMessage: { caption: '@8613800138000 what is this', mimetype: 'image/png', contextInfo: { mentionedJid: [OWNER_JID] } } }),
+    [CONTACT],
+  )
+  assert.equal(result.action, 'accept')
+  assert.deepEqual(pick(result, ['body', 'media']), { body: 'what is this', media: [{ kind: 'image', mediaType: 'image/png' }] })
+  // 只 @ 了一条图：正文为空但媒体存在，仍是输入
+  const bare = inbound(message({ remoteJid: GROUP, fromMe: false, participant: CONTACT }, { imageMessage: { caption: '@8613800138000', contextInfo: { mentionedJid: [OWNER_JID] } } }), [CONTACT])
+  assert.equal(bare.action, 'accept')
+  assert.deepEqual(pick(bare, ['body', 'media']), { body: '', media: [{ kind: 'image', mediaType: 'image/jpeg' }] })
+  // 正文恰为命令时 body 就是命令（截获在 runtime 做）
+  const command = inbound(message({ remoteJid: GROUP, fromMe: false, participant: CONTACT }, { imageMessage: { caption: '@8613800138000 /set-window-here', contextInfo: { mentionedJid: [OWNER_JID] } } }), [CONTACT])
+  assert.equal((command as { body: string }).body, '/set-window-here')
 })
 
 test('inbound: 所有者在手机上发给别人、以及本 backend 发到别的对话的消息被忽略', () => {
@@ -183,12 +286,15 @@ test('inbound: 群消息必须 @ 登录账号，正文里的 @ 被剔除', () =>
   assert.equal(inbound(message({ remoteJid: GROUP, fromMe: false }, { extendedTextMessage: { text: 'x', contextInfo: { mentionedJid: [OWNER_JID] } } })).action, 'ignore')
 })
 
-test('inbound: 引用块拼在正文前；引用里的 @ 不剔除', () => {
+test('inbound: 引用作为独立的 quote 字段；引用里的 @ 不剔除', () => {
   const result = inbound(groupMessage(CONTACT, '@8613800138000 and yours?', { quoted: '@8613800138000 earlier' }), [CONTACT])
-  assert.equal((result as { quote: string }).quote + (result as { body: string }).body, '> @8613800138000 earlier\nand yours?')
+  assert.equal((result as { body: string }).body, 'and yours?')
+  assert.equal((result as { quote: { text: string } }).quote.text, '@8613800138000 earlier')
+  // 没有引用时为 null
+  assert.equal((inbound(groupMessage(CONTACT, '@8613800138000 plain', { quoted: undefined }), [CONTACT]) as { quote: unknown }).quote, null)
   const quoted = message(
     { remoteJid: OWNER_JID, fromMe: true },
     { extendedTextMessage: { text: 'see this', contextInfo: { quotedMessage: { conversation: 'earlier note' } } } },
   )
-  assert.equal((inbound(quoted) as { quote: string }).quote, '> earlier note\n')
+  assert.equal((inbound(quoted) as { quote: { text: string } }).quote.text, 'earlier note')
 })

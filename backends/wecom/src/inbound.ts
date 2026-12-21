@@ -1,6 +1,7 @@
 // WeCom inbound normalization as pure functions: one frame becomes "ignore",
-// "command" or "input"; the bot mention is stripped from group text and the
-// quote block is assembled (design §3.3–§3.5). No I/O, no state.
+// "command" or "input"; the bot mention is stripped from group text, the quote
+// is split into its text and its media, and the download's file name is parsed
+// from `Content-Disposition` (design §3.3–§3.5, §11.3, §11.4). No I/O, no state.
 
 export type ChatType = 'single' | 'group'
 
@@ -12,14 +13,29 @@ export interface Target {
 
 export type IgnoreReason = 'unsupported' | 'bot' | 'missing-fields' | 'not-allowed'
 
+/** An image or file the platform offers for download; `url` / `aesKey` are null when unusable (the runtime leaves a placeholder). */
+export interface MediaRef {
+  kind: 'image' | 'file'
+  /** The download URL; null unless it is an `https:` URL. */
+  url: string | null
+  /** The callback's `aeskey` (Base64) as given; decoded in crypto.ts. */
+  aesKey: string | null
+}
+
+/** The quoted message: its text normalised and clipped (§3.5), plus its images and files. */
+export interface Quote {
+  text: string
+  media: MediaRef[]
+}
+
 export type Parsed =
   | { kind: 'ignore'; reason: IgnoreReason; senderId?: string }
   | { kind: 'command'; target: Target }
-  | { kind: 'input'; target: Target; senderId: string; text: string }
+  | { kind: 'input'; target: Target; senderId: string; text: string; media: MediaRef[]; quote: Quote | null }
 
 /** The only command this backend owns (backends/README.md §4). */
 const SET_WINDOW_HERE = '/set-window-here'
-/** Longest quote block, in UTF-16 code units. */
+/** Longest quote text, in UTF-16 code units. */
 const MAX_QUOTE_UNITS = 2000
 
 const CALLBACK_CMD = 'aibot_msg_callback'
@@ -41,17 +57,21 @@ function stringField(value: unknown, key: string): string | null {
   return typeof field === 'string' ? field : null
 }
 
-/** Text of a message or quote body: the `text` content, or the text items of `mixed` joined with newlines. */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+/** Text of a message or quote body: the `text` content, the text items of `mixed` joined with newlines, or the `voice` transcript. */
 export function extractText(source: unknown): string | null {
-  if (typeof source !== 'object' || source === null) return null
-  const body = source as Record<string, unknown>
-  if (body.msgtype === 'text') return stringField(body.text, 'content')
-  if (body.msgtype === 'mixed') {
-    const items = (body.mixed as { msg_item?: unknown } | undefined)?.msg_item
+  if (!isRecord(source)) return null
+  if (source.msgtype === 'text') return stringField(source.text, 'content')
+  if (source.msgtype === 'voice') return stringField(source.voice, 'content')
+  if (source.msgtype === 'mixed') {
+    const items = (source.mixed as { msg_item?: unknown } | undefined)?.msg_item
     if (!Array.isArray(items)) return null
     const parts: string[] = []
     for (const item of items) {
-      if (typeof item === 'object' && item !== null && (item as { msgtype?: unknown }).msgtype === 'text') {
+      if (isRecord(item) && item.msgtype === 'text') {
         const text = stringField(item.text, 'content')
         if (text !== null) parts.push(text)
       }
@@ -59,6 +79,33 @@ export function extractText(source: unknown): string | null {
     return parts.length > 0 ? parts.join('\n') : null
   }
   return null
+}
+
+/** `value` when it is an `https:` URL, else null. The platform's presigned COS links are the only source (research §9.1). */
+function httpsOf(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  try {
+    return new URL(value).protocol === 'https:' ? value : null
+  } catch {
+    return null
+  }
+}
+
+function mediaRefOf(kind: MediaRef['kind'], content: unknown): MediaRef {
+  return { kind, url: httpsOf(isRecord(content) ? content.url : undefined), aesKey: stringField(content, 'aeskey') }
+}
+
+/** The images and files of a message or quote body, in order: an `image` message, the image items of `mixed`, a `file` message. */
+export function mediaRefs(source: unknown): MediaRef[] {
+  if (!isRecord(source)) return []
+  if (source.msgtype === 'image') return [mediaRefOf('image', source.image)]
+  if (source.msgtype === 'file') return [mediaRefOf('file', source.file)]
+  if (source.msgtype === 'mixed') {
+    const items = (source.mixed as { msg_item?: unknown } | undefined)?.msg_item
+    if (!Array.isArray(items)) return []
+    return items.filter((item) => isRecord(item) && item.msgtype === 'image').map((item) => mediaRefOf('image', (item as { image?: unknown }).image))
+  }
+  return []
 }
 
 function escapeRegExp(text: string): string {
@@ -88,17 +135,41 @@ function truncate(text: string, max: number): string {
   return text.slice(0, end)
 }
 
-/** `> ` quote block ending with a newline, or '' when the quote has no usable text. */
-export function buildQuote(quote: unknown): string {
+/** Text of the quoted message (newlines normalised, trailing blank lines dropped, clipped), or '' when the quote has no usable text.
+ *  Returned raw: the core quotes it with `> ` as its own bubble (contract §6). */
+export function quotedText(quote: unknown): string {
   const raw = extractText(quote)
   if (raw === null) return ''
   const lines = raw.replace(/\r\n?/g, '\n').split('\n')
   while (lines.length > 0 && lines.at(-1)?.trim() === '') lines.pop()
   if (lines.length === 0) return ''
   const text = lines.join('\n')
-  const clipped = text.length > MAX_QUOTE_UNITS ? `${truncate(text, MAX_QUOTE_UNITS)}…` : text
-  // Blank lines become "> " too, so every line of the block starts with "> ".
-  return `${clipped.split('\n').map((line) => `> ${line}`).join('\n')}\n`
+  return text.length > MAX_QUOTE_UNITS ? `${truncate(text, MAX_QUOTE_UNITS)}…` : text
+}
+
+/** The quoted message as the core gets it (contract §6); null when it has neither text nor media. */
+export function quoteOf(quote: unknown): Quote | null {
+  if (!isRecord(quote)) return null
+  const text = quotedText(quote)
+  const media = mediaRefs(quote)
+  return text === '' && media.length === 0 ? null : { text, media }
+}
+
+function decodeName(value: string): string {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value // a literal "%" in a name is not an escape
+  }
+}
+
+/** The file name of a download response's `Content-Disposition`: `filename*=UTF-8''…` first, then `filename="…"`; undefined without one. */
+export function contentDispositionName(header: string | null): string | undefined {
+  if (header === null) return undefined
+  const extended = /filename\*\s*=\s*UTF-8''([^;]*)/i.exec(header)
+  if (extended !== null) return decodeName(extended[1].trim()) || undefined
+  const plain = /filename\s*=\s*"?([^";]*)"?/i.exec(header)
+  return plain === null ? undefined : decodeName(plain[1].trim()) || undefined
 }
 
 export function sameTarget(a: Target, b: Target): boolean {
@@ -106,8 +177,10 @@ export function sameTarget(a: Target, b: Target): boolean {
 }
 
 /**
- * Classify one `aibot_msg_callback` frame (design §3.3). `frame` is `unknown`
- * on purpose: the shape is checked here, so this file depends on nothing else.
+ * Classify one `aibot_msg_callback` frame (design §3.3, §11.3). `frame` is
+ * `unknown` on purpose: the shape is checked here, so this file depends on
+ * nothing else. A message without text and without media (video, stream,
+ * unknown types) is ignored; with either it is input.
  */
 export function parseInbound(frame: unknown, allowedUsers: readonly string[], botName: string | null): Parsed {
   const body = bodyOf(frame)
@@ -133,11 +206,10 @@ export function parseInbound(frame: unknown, allowedUsers: readonly string[], bo
   if (allowedUsers.length > 0 && !allowedUsers.includes(senderId)) return ignore('not-allowed', senderId)
 
   const raw = extractText(body)
-  if (raw === null) return ignore('unsupported', senderId)
-
+  const media = mediaRefs(body)
   // Group text carries the bot mention; DM text is not treated as a mention.
-  const text = (chatType === 'group' ? stripBotMention(raw, botName) : raw).trim()
-  if (text === '') return ignore('unsupported', senderId)
-  if (text === SET_WINDOW_HERE) return { kind: 'command', target }
-  return { kind: 'input', target, senderId, text: `${buildQuote(body.quote)}${text}` }
+  const text = (chatType === 'group' ? stripBotMention(raw ?? '', botName) : raw ?? '').trim()
+  if (text === '' && media.length === 0) return ignore('unsupported', senderId)
+  if (text === SET_WINDOW_HERE) return { kind: 'command', target } // its media is never downloaded
+  return { kind: 'input', target, senderId, text, media, quote: quoteOf(body.quote) }
 }

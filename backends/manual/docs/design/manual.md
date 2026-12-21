@@ -1,7 +1,9 @@
 # manual backend 设计
 
+> **媒体切换（2026-12）**：本 backend 已按 [backend 合同 §16](../../../../docs/design/backend-contract.md) 切为 Bubble——`input(bubble, quote?)`，入站引用作为独立 quote 气泡交给核心（不加 `> `）；`imi_backend_send(bubble)` 经 `backends/shared/src/bubble.ts` 的 `bubbleToText` 降级发送（媒体暂以占位文本代替，不记日志）。文中 `quoteBlock` / `buildQuote` / `input(quote + body)` / `send(text)` / “非字符串入参”的描述为切换前写法；真实媒体收发在本 backend 的媒体阶段实现时更新。
+
 > 状态：已通过设计审核（审核意见已并入本文），并已按本文实现 `backends/manual/src/index.ts`
-> （就地编译成 `src/index.js`）。本文只做设计，不含实现代码。
+> （编译成 `dist/backends/manual/src/index.js`）。本文只做设计，不含实现代码。
 
 manual 不是 IM 平台的 backend：**测试进程本身就是 backend**。它没有平台连接、账号和
 消息协议，存在的唯一目的是让核心的 L4 测试（`npm run test:l4`）能在一个进程里驱动
@@ -29,10 +31,10 @@ manual 不是 IM 平台的 backend：**测试进程本身就是 backend**。它�
 ### 0.2 L4 怎样使用 manual
 
 - `tests/l4/harness.mjs` 第 21 行：`import { bindSink, getInput, isStarted } from
-  '../../backends/manual/src/index.js'`。这是工作区里未提交的修改（原来是 `index.mjs`）；
+  '../../dist/backends/manual/src/index.js'`。这是工作区里未提交的修改（原来是 `index.mjs`）；
   在 manual 重写并编译出 `index.js` 之前，L4 无法加载。
 - 启动：`bootProfile` 在同一进程内启动真实 DSH profile（`backend: manual`）。核心经
-  `src/backends.ts` 的加载表按 `backends/manual/src/index.js` 加载 manual，调用
+  `src/backends.ts` 的加载表按 `dist/backends/manual/src/index.js` 加载 manual，调用
   `imi_backend_start(config, { logger, input })`。随后 harness 检查 `isStarted() === true`
   （否则报 "manual backend did not start"），再绑定 sink。L4 profile 不传任何 manual 配置键。
 - sink 处理函数（harness 第 98–110 行）：调用时**同步**把文本记入 `h.bubbles` 并交给状态
@@ -47,8 +49,8 @@ manual 不是 IM 平台的 backend：**测试进程本身就是 backend**。它�
   导入的是同一个模块实例。这依赖以下条件，破坏任何一条都会让 L4 报 "manual backend did
   not start"：
   - dsh 从仓库路径加载插件（`scripts/setup-profile.mjs`：
-    `dsh plugin --profile <p> add <repoRoot>`），核心的 `dist/backends.js` 由此解析出
-    `backends/manual/src/index.js`；
+    `dsh plugin --profile <p> add <repoRoot>`），核心的 `dist/src/backends.js` 由此解析出
+    `dist/backends/manual/src/index.js`；
   - Node 使用默认的真实路径解析：不启用保留符号链接的选项（`--preserve-symlinks`），也不使用
     给 import 地址加缓存后缀的加载器；
   - 两侧的文件名同步为 `index.js`（核心加载表与 harness 的 import）；
@@ -168,8 +170,7 @@ L4 用例不涉及"回执与在途 send 的先后"（`window-session.test.mjs` �
 不拆成多个文件的理由：六段共用同一对模块变量，内部函数都很小，唯一的共用点是 `deliver`
 （`send` 与回执两个调用方）；拆开后要么需要一个专门的状态模块，要么需要层层传参，换不来
 任何独立复用。合同类型（`BackendLogger`、`BackendContext`）在文件内按结构声明，不从核心
-`src/backends.ts` import：backend 不得依赖核心模块，而且 `backends/tsconfig.json` 的
-`rootDir` 不包含核心源码。
+`src/backends.ts` import：backend 不得依赖核心模块。
 
 运行态的形状（示意，非实现）：
 
@@ -322,7 +323,7 @@ manual 只读两个键，都是可选的测试用参数，没有凭据：
 
 ## 9. 测试计划
 
-测试放在 `backends/manual/tests/backend.test.ts`（编译成 `.test.js`，由 `npm test` 运行）。
+测试放在 `backends/manual/tests/backend.test.ts`（不编译，由 `npm test` 经 tsx 直接运行源码）。
 manual 的方向与其它 backend 相反：不是往 backend 里注入一个假平台，而是 harness 本身就是
 平台。所以替身是三样注入物：
 
@@ -424,6 +425,6 @@ manual 中的落点：
 
 - 新增 `src/index.ts`，删除 `src/index.mjs`（否则它会作为死代码被打包）。
 - 新增 `tests/backend.test.ts`（28 个用例），删除 `tests/backend-window.test.mjs`（它 import 的
-  `index.mjs` 已不存在；`.mjs` 也不在 `npm test` 的 `backends/*/tests/*.test.js` 通配范围内）。
+  `index.mjs` 已不存在；`.mjs` 也不在 `npm test` 的 `backends/*/tests/*.test.ts` 通配范围内）。
 - 按上文更新 `README.md`。没有新增 `login/`，没有改动核心的 `src/`、`docs/`、`package.json`、
   `tests/` 和其它 backend 的目录。

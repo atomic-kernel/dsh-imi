@@ -429,3 +429,183 @@ Meta 的 Get Started 给出的步骤 [S37]：
 - **Cloud API · 能否提升**：2→20 是自动提升，无需申请；超过 20 个号码、超过 20 个 account hierarchy 的提额途径，以及一个 portfolio 能建多少个 Messaging account，上述两页都没有写——**未确认**。
 - **Baileys · 一个账号能关联几台设备**：最多 **4 台**，原文 "You can stay connected by linking up to four devices at a time to your account"；关联设备 30 天不活跃会被自动断开；同页警告 "Your account may be temporarily or permanently banned if you link to an unofficial WhatsApp app or website"。来源：https://faq.whatsapp.com/378279804439436（2026-12-18，小节 About linked devices 正文；Keep your account safer；Unofficial apps）。该页是客户端渲染，直接抓取只得标题，正文经 r.jina.ai 渲染同一 URL 取得；Baileys FAQ 的 "Is Baileys affiliated with WhatsApp?" 条目也指向这一页（https://baileys.wiki/faq.md，2026-12-18）。
 - **Baileys · 一份设备身份能否多个进程共用**：不能。同一份凭据的两个 socket 会以 `440`（`connectionReplaced`）互相顶掉，并发写入还会损坏会话；多 worker 部署要按号码加锁，滚动发布先停旧进程再连新进程；"two copies of one session can invalidate it"。来源：https://baileys.wiki/production.md（2026-12-18，小节 Self-hosting checklist › Keep one active socket per number；Move between them › Session import）。结论：一个 WhatsApp 账号最多跑 4 个各自配对的 Baileys 实例，每个实例只能单进程。
+
+## 9. 媒体与引用：Baileys 事实与参考（2026-12-20 补查）
+
+> 目的：为「图片 / 文件 + 引用」的设计（[设计 §14](../design/whatsapp.md#14-媒体与引用设计2026-12-20-追加)）核实协议库事实。
+> **本机未安装 Baileys**（`node_modules/@whiskeysockets/baileys` 不存在，README 要求用户手动安装），本节的 SDK 事实全部来自 Baileys 仓库
+> **`v7.2.3` 标签**的源码（`https://raw.githubusercontent.com/WhiskeySockets/Baileys/v7.2.3/packages/baileys/src/…`，2026-12-20 抓取，
+> 下文路径省略前缀 `packages/baileys/src/`）、`packages/proto/WAProto.proto`（同一标签）与文档站 `baileys.wiki`（访问日期 2026-12-20）。
+> 行号以这些抓取件为准；与安装后的 `lib/` 编译产物行号不同，实现时以真实类型为准（设计 §2.1 的 `tsconfig.verify.json` 校验）。
+> dsh-im 事实来自仓库 `https://github.com/xmanrui/dsh-im`（commit `608e46cf`，与 §1.1 相同）。本节新增来源编号从 [S57] 起、[D8] 起。
+
+### 9.1 新增来源
+
+| 编号 | 来源 |
+| --- | --- |
+| S57 | Baileys `v7.2.3`：`Types/Message.ts:72-74`（`WAMediaUpload`）、`:116`（`DownloadableMessage`）、`:220-222` / `:252-255`（`image` / `document` 内容形状）、`:414`（`messageId`）、`:447`（`mediaUploadTimeoutMs`）、`:490`（`quoted`） |
+| S58 | Baileys `v7.2.3`：`Utils/messages-media.ts:49`（临时目录 = `tmpdir()`）、`:391-411`（`getStream`）、`:697-716`（`encryptedStream` 落盘）、`:895-919`（`downloadContentFromMessage`）、`:936-1074`（`downloadEncryptedContent`、MAC 校验）、`:1125-1202`（Node 上传、空闲超时）、`:1281-1358`（逐主机上传） |
+| S59 | Baileys `v7.2.3`：`Utils/messages.ts:84-90`（`MIMETYPE_MAP`）、`:140-177`（`prepareWAMessageMedia` 的 `fileName` / `mimetype` 缺省）、`:195`（缩略图条件）、`:338-368`（落盘与清理）、`:748`（媒体走 `prepareWAMessageMedia`）、`:764`（`mentions`）、`:886-887`（出站 `contextInfo.stanzaId` / `quotedMessage`）、`:939`（`id: options?.messageId`）、`:963-968`（`getContentType`）、`:977-1003`（`normalizeMessageContent`）、`:1016-1057`（`extractMessageContent`）、`:1231-1300`（`downloadMediaMessage`）、`:1303-1313`（`assertMediaContent`） |
+| S60 | Baileys `v7.2.3`：`Socket/messages-send.ts:2421-2438`（socket 绑定的 `downloadMediaMessage` / `downloadContentFromMessage`，注释「extracted from a quoted message」）、`:2465-2479`（导出与 `updateMediaMessage`）、`:2526-2772`（`sendMessage`：`messageId` 生成、`generateWAMessage`、`relayMessage`） |
+| S61 | Baileys `v7.2.3`：`Defaults/index.ts:100-103`（`MEDIA_PATH_MAP`：image → `/mms/image`，document → `/mms/document`） |
+| S62 | Baileys `v7.2.3`：`packages/proto/WAProto.proto:1565-`（`ContextInfo`：`stanzaId = 1`、`participant = 2`、`quotedMessage = 3`、`remoteJid = 4`、`mentionedJid = 15`）、`:2722-`（`Message`）、`:2766`（`documentWithCaptionMessage = 53`，类型 `FutureProofMessage`）、`:3161-`（`DocumentMessage`：`url = 1`、`mimetype = 2`、`fileLength = 5`、`mediaKey = 7`、`fileName = 8`、`directPath = 10`、`jpegThumbnail = 16`、`contextInfo = 17`、`caption = 20`）、`:3444-`（`ImageMessage`：`url = 1`、`mimetype = 2`、`caption = 3`、`fileSha256 = 4`、`fileLength = 5`、`height = 6`、`width = 7`、`mediaKey = 8`、`directPath = 11`、`mediaKeyTimestamp = 12`、`jpegThumbnail = 16`、`contextInfo = 17`、`viewOnce = 25`） |
+| S63 | `dsh-im @ 608e46cf:src/channels/whatsapp/whatsapp-runtime.mjs:29-32`（常量）、`:92-107`（`messageContext` / `messageText`）、`:110-161`（`whatsappReplyAttachments` / `whatsappReplyReference`）、`:164-248`（`downloadWhatsappImage`）、`:251-283`（`whatsappImageSource` / `whatsappFileSource`）、`:285-299`（`createWhatsappMediaDownloader`）、`:339-377`（`normalizeWhatsappMessage`：图片 / 文件来源、引用）、`:602-615`（`sendFile` / `sendImage`）、`:620-691`（`#sendArtifact`） |
+| S64 | https://baileys.wiki/messaging/media-messages.md （2026-12-20，`WAMediaUpload` 三种形态、Sending media、Upload timeout、Thumbnail generation、Downloading received media、Re-uploading old media） |
+| S65 | https://developers.facebook.com/documentation/business-messaging/whatsapp/business-phone-numbers/media （2026-12-20，Supported media types：图片 5 MB、文档 100 MB、视频 16 MB、音频 16 MB；Media message download constraints） |
+
+### 9.2 入站媒体消息的字段
+
+WhatsApp Web 协议用 protobuf 定义消息，字段以 [S62] 为准：
+
+| 字段 | `imageMessage` | `documentMessage` | 用途 |
+| --- | --- | --- | --- |
+| `url` | `string`（字段 1） | `string`（字段 1） | 媒体下载地址；可能是 `a.whatsapp.net` 的占位地址（不解析），此时靠 `directPath`（`messages-media.ts` 注释「Some media messages … carry a `url` on `a.whatsapp.net`, which doesn't resolve」）[S58] |
+| `directPath` | `string`（11） | `string`（10） | 下载路径，Baileys 拼到 `media_conn` 给出的主机或默认 `mmg.whatsapp.net` 上（`getUrlFromDirectPath`）[S58] |
+| `mediaKey` | `bytes`（8） | `bytes`（7） | HKDF 派生 AES-256-CBC 密钥与 HMAC 密钥（`getMediaKeys`）；**没有它无法解密**（`Cannot derive from empty media key`）[S58] |
+| `mimetype` | `string`（2） | `string`（2） | 平台声明的 MIME；文档消息可能缺失（dsh-im 做了缺失兜底）[S63] |
+| `caption` | `string`（3） | `string`（20） | 说明文字；本 backend 已把它当正文（`src/inbound.ts` `extractText`，`:124-134`） |
+| `fileName` | — | `string`（8） | 文件显示名；缺失时 Baileys 发送侧缺省为 `'file'`（`messages.ts:172-173`）[S59] |
+| `fileLength` | `uint64`（5） | `uint64`（5） | 字节数；protobuf 里是 `number` / `Long` / `string` 三种之一，dsh-im 用 `mediaSize()` 做了三种形态的归一（`whatsapp-runtime.mjs:165-174`）[S63] |
+| `fileSha256` / `mediaKeyTimestamp` / `jpegThumbnail` / `width` / `height` / `viewOnce` / `contextInfo` | 有 | 部分 | 本设计不读（`contextInfo` 已用于 @ 与引用） |
+
+- **`url` 与 `directPath` 至少有一个**，否则 `downloadContentFromMessage` 抛 `No valid media URL or directPath present in message`（`messages-media.ts:916`）[S58]。
+  Baileys **不信任消息里的 `url` 的主机**：`parseTrustedMediaUrl` 只接受 `https:`、无端口、无凭据、`*.whatsapp.net`（排除占位的 `a.whatsapp.net`），
+  否则忽略 `url`、只用 `directPath`；重定向也只允许同主机或 WhatsApp 媒体主机（`isAllowedRedirect`，`:980`）[S58]。
+- **一条消息只有一个媒体**：`Message` 的 `imageMessage` / `documentMessage` / `videoMessage` / `audioMessage` / `stickerMessage` 互斥（protobuf 的 `oneof`）[S62]。
+  多图（相册）在 WhatsApp 里是多条消息（`albumMessage` 预告 + 每张图各一条，见 [S64]「Media album」）。
+- **包装**：图片 / 文件可能被 `ephemeralMessage`、`viewOnceMessage*`、`documentWithCaptionMessage`（`FutureProofMessage`，字段 53）包住；
+  本 backend 的 `unwrapContent`（`src/inbound.ts:103-112`）已经拆这五种，与 Baileys 的 `normalizeMessageContent`（`messages.ts:977-1003`，多拆 `editedMessage`、`associatedChildMessage` 等）[S59] 一致。
+  **带说明文字的文件**在 WhatsApp Web 协议里以 `documentWithCaptionMessage { message: { documentMessage: { caption, … } } }` 出现（本仓库测试 `tests/runtime-inbound.test.ts:120` 已覆盖这种形态）。
+- **`fileLength` 不能当作硬上限**：它由发送方声明；本设计不用它预判大小（设计 §14.9）。
+
+### 9.3 `downloadMediaMessage`：签名、返回值与中止
+
+签名（`messages.ts:1241-1245`）[S59]：
+
+```ts
+downloadMediaMessage<Type extends 'buffer' | 'stream'>(
+  message: WAMessage,                       // 需要完整的 { key, message }
+  type: Type,
+  options: MediaDownloadOptions,            // { startByte?, endByte?, options?: RequestInit, agent?, host? }
+  ctx?: { reuploadRequest: (msg: WAMessage) => Promise<WAMessage>; logger: ILogger }
+): Promise<Type extends 'buffer' ? Buffer : Transform>
+```
+
+- **`'stream'` 返回 `Transform`**（Node `Readable` 子类），解密后的字节**边下载边吐出**（`downloadEncryptedContent`，`messages-media.ts:936-1074`）[S58]；
+  **`'buffer'` 返回 `Buffer`**（内部 `for await` 聚合，`messages.ts:1289-1296`）[S59]。
+- **MAC 校验在流末尾**：完整下载时扣留最后 10 字节做 HMAC-SHA256 比对，不匹配抛 `Media MAC mismatch`（statusCode 400）；截断抛 `Media file is truncated or malformed`；
+  `aes.final()` 失败同样以流错误抛出。合同 §16 要求 `stage` reject 时不留半写文件，所以**消费者必须把流错误当作失败**（`pipeline` 转发源错误，`:1074`）[S58]。
+- **中止**：`options.options.signal`（`RequestInit.signal`）传给 `getHttpStream` → `fetch`，`downloadMsg()` 在拿到流之前可被中止；拿到流之后需自行 `stream.destroy()`
+  （dsh-im 的做法：`downloadSignal.addEventListener('abort', abortStream)`，`whatsapp-runtime.mjs:181-230`）[S63]。Baileys **不内置超时**。
+- **媒体过期与重传**：WhatsApp 服务器上的媒体会在一段时间后删除；下载得到 404 / 410 时，若传了 `ctx.reuploadRequest`，Baileys 自动请求发送方的手机重新上传再重试一次
+  （`REUPLOAD_REQUIRED_STATUS = [410, 404]`，`messages.ts:1236-1259`）[S59]；文档建议传 `reuploadRequest: sock.updateMediaMessage`（[S64]「Re-uploading old media」）。
+  `updateMediaMessage` 内部用 `authState.creds.me.id` 构造重传请求，并以 `message.key.id` 等待 `messages.media-update`（`messages-send.ts:2479-`）[S60]。
+  **它需要 `message.key` 完整**（`id`、`remoteJid`、`fromMe`、`participant`，见 `encryptMediaRetryRequest`）[S58]。
+- **socket 绑定版本**：`sock.downloadMediaMessage(message, type, options, ctx)` 自动注入本连接的 `media_conn` 主机（`getMediaHost()`）与 `fetchAgent`，
+  签名与独立工具相同（`messages-send.ts:2421-2436`）[S60]。文档站示例用的就是 `sock` 上的方法（[S64]）。
+  **本设计用 `sock.downloadMediaMessage`**（有正确的主机，避免打到错误的分片）。
+- **不是媒体消息**：`extractMessageContent(message.message)` 为空抛 `No message present`；内容上没有 `url` / `thumbnailDirectPath` 抛 `"<type>" message is not a media message`
+  （`messages.ts:1265-1275`）[S59]。
+- **缩略图消息**：`'thumbnailDirectPath' in media && !('url' in media)` 时下载的是缩略图（`mediaType = 'thumbnail-link'`）——本设计不碰。
+
+### 9.4 引用消息的下载要求
+
+引用快照在 `contextInfo.quotedMessage`（`Message` 类型，字段 3），附带 `stanzaId`（字段 1，被引用消息的 id）与 `participant`（字段 2，被引用消息的作者 JID）[S62]。
+出站时 Baileys 自己也这样写（`messages.ts:886-887`）[S59]，所以两端一致。
+
+**`downloadMediaMessage` 要的是 `WAMessage`（`{ key, message }`），而 `quotedMessage` 只是内容**。两条路：
+
+1. **直接下载（不重传）**：把 `downloadMediaMessage` 拆开用——`extractMessageContent(quotedMessage)` → `getContentType` → `downloadContentFromMessage(media, mediaType, options)`
+   （这正是 `downloadMsg()` 的内部步骤，`messages.ts:1264-1298`）[S59]。Baileys 在 socket 上导出了带主机注入的 `sock.downloadContentFromMessage`，注释明说用于
+   「a `DownloadableMessage` (e.g. extracted from a quoted message)」（`messages-send.ts:2438-2470`）[S60]。**不需要 `key`**。
+2. **拼一个 `WAMessage` 再调 `sock.downloadMediaMessage`**：`{ key: { remoteJid: <当前聊天>, id: stanzaId, participant, fromMe: participant 是本账号 }, message: quotedMessage }`，
+   这样 404 / 410 时可以走 `reuploadRequest`。`encryptMediaRetryRequest` 用 `key.id`、`key.remoteJid`、`key.fromMe`、`key.participant` 构造 `<rmr>` 节点发给**自己的手机**
+   （`to: jidNormalizedUser(meId)`），手机按 `remoteJid + id + participant + fromMe` 找到原消息重新上传（`messages-media.ts` `encryptMediaRetryRequest`）[S58]。
+   `remoteJid` 取当前聊天的 JID 即可（引用跨聊天的情形见 `contextInfo.remoteJid`，字段 4，Baileys 只在跨聊天引用时写入，`messages.ts:890-897`）[S59][S62]。
+
+本设计取 **路 2**（设计 §14.5）：多一个 `reuploadRequest` 的机会，且与正文媒体同一条代码路径；`stanzaId` 缺失时该媒体占位（原稿的「退化为路 1 直下」已砍掉，设计 §14.11）。
+**重传是否成功取决于发送方手机是否在线**，无法离线核实——真机验证项（设计 §14.8 末）。
+
+**dsh-im 的做法**：`whatsappReplyReference`（`whatsapp-runtime.mjs:148-161`）只取 `quotedMessage` 的文字与附件**描述**（`whatsappReplyAttachments`，`:120-146`，不下载），
+真正下载发生在消费者需要时，用 `{ key: { remoteJid: messageId 中的聊天, id: stanzaId, participant }, message: quotedMessage }` 的形态调同一个 `download`（`:285-299` 的 downloader）[S63]。
+它还把 `documentMessage` 的 `mimetype` 以 `image/` 开头的文档当图片、其它当文件（`:123-130`、`:251-256`、`:271-273`）[S63]——本设计沿用（设计 §14.3）。
+
+### 9.5 出站：`sendMessage` 的媒体内容形状
+
+`AnyMediaMessageContent`（`Types/Message.ts:218-262`）[S57]：
+
+```ts
+| { image: WAMediaUpload; caption?: string; jpegThumbnail?: string } & Mentionable & Contextable & WithDimensions
+| { video: WAMediaUpload; caption?: string; gifPlayback?: boolean; jpegThumbnail?: string; seconds?: number; ptv?: boolean } & …
+| { audio: WAMediaUpload; ptt?: boolean; seconds?: number }
+| { sticker: WAMediaUpload; isAnimated?: boolean; sound?: WAMediaUpload } & WithDimensions
+| { document: WAMediaUpload; mimetype: string; fileName?: string; caption?: string } & Contextable
+) & { mimetype?: string } & Editable & AssociableMessage
+```
+
+- **`WAMediaUpload = Buffer | { stream: Readable } | { url: URL | string }`**（`Types/Message.ts:72-74`）[S57]；文档站同样写明三种形态对 image / video / audio / document / sticker 一视同仁，
+  并建议优先 `{ url }` / `{ stream }` 以降低内存（[S64]）。**结论：7.2.3 接受 `{ stream: Readable }`。**
+- `getStream`（`messages-media.ts:391-411`）[S58]：`Buffer` → 包成 Readable；`{ stream }` → 原样用；`{ url }` 以 `http(s)://` 开头 → HTTP 流；`data:` → 整块；**其它（本地路径）→ `createReadStream(url)`**。
+- `mimetype` 缺省：image → `image/jpeg`、document → `application/pdf`（`MIMETYPE_MAP`，`messages.ts:84-90`、`:176-177`）[S59]——**所以文件必须显式传 `mimetype`**，否则所有文档都被标成 PDF。
+- `fileName` 缺省：document 为 `'file'`（`messages.ts:172-173`）[S59]。
+- `caption`：image / video / document 都有（类型层面），但 **`documentWithCaptionMessage` 包装只在 WhatsApp Web 客户端实际发出时才出现**；本设计**不用 caption**（lead 第 3 条：文字单独发）。
+- `messageId` 选项（`MiscMessageGenerationOptions.messageId`，`Types/Message.ts:414`）：`generateWAMessageFromContent` 用它作 `key.id`（`messages.ts:939`）[S57][S59]；
+  `sendMessage` 默认 `generateMessageIDV2(sock.user?.id)`（`messages-send.ts:2688`）并把它传给 `relayMessage`（`:2772`）[S60]。本 backend 的回声抑制依赖它（设计 §3.6）。
+- **缩略图**：`image` 且未给 `jpegThumbnail` 时 Baileys 自动生成，需要可选的 `jimp` 或 `sharp`；**都没装时抛 `No image processing library available`，但被 `addMediaMetadata` 的 try/catch 吞掉只记 warn，消息照常发出**
+  （`messages.ts:195-196`、`:222-235`；`messages-media.ts` `extractImageThumb`）[S59][S58][S64]。本 backend 不装 `sharp` / `jimp`（设计 §2.2），接受无缩略图。
+
+### 9.6 上传在 Baileys 内部怎样发生（是否真的流式）
+
+`prepareWAMessageMedia`（`messages.ts:140-`）[S59] 对非频道消息的流程：
+
+1. `encryptedStream(media, mediaType, { saveOriginalFileIfRequired })`（`messages-media.ts:697-`）[S58]：`getStream` 取到源流 → 逐 chunk 做 AES-256-CBC 加密 + HMAC + SHA-256，
+   **密文写到 `join(tmpdir(), '<type><id>-enc')`**（`:709-710`）；若需要缩略图 / 时长等元数据，**原文另写一份到 `<type><id>-original`**（`:716`）。背压用 `once(stream, 'drain')`。
+2. `addMediaMetadata(originalFilePath)`：从原文文件读缩略图 / 尺寸（image 两者都要）。
+3. `options.upload(encFilePath, …)` = `waUploadToServer`（`messages-send.ts` `getWAUploadToServer`，`messages-media.ts:1281-`）[S58]：先 `refreshMediaConn` 拿上传主机列表，**逐主机尝试**（上传路径按类型固定：image → `/mms/image`、document → `/mms/document`，`Defaults/index.ts:100-103`）[S61]；
+   Node 上用 `https.request` + `createReadStream(encFilePath).pipe(req)`、显式 `Content-Length`、`timeout: 60 s`（**空闲超时**：60 秒无网络活动才切下一个主机，仍在传输的大文件不被切断）
+   （`uploadWithNodeHttp`，`:1125-1202`）[S58][S64]。全部主机失败抛 `Media upload failed on all hosts`（statusCode 500，`:1358`）。
+4. 上传完成后 `unlink` 密文与原文临时文件（`messages.ts:362-370`）[S59]。
+
+**对「backend 不写磁盘」的含义**（`backends/README.md` §8）：本 backend 自己不写任何文件，但 **Baileys 内部会把每个出站媒体（原文 + 密文，各一份）落到 `os.tmpdir()`，上传后删除**；
+这属于 README §8 的「第三方库内部的行为不在此列」，但要在设计文档与 README 里注明（设计 §14.6、§14.9）。无法通过配置关闭（没有「纯内存」开关；`Buffer` 形态同样经 `encryptedStream` 落盘）。
+
+**内存**：`{ stream }` 形态下源文件逐 chunk 读取、逐 chunk 写临时文件，Node 堆内存有界；`{ url: <本地路径> }` 等价（`getStream` 内部 `createReadStream`）；
+`Buffer` 形态要求调用方先整读。**结论：出站用 `{ stream: createReadStream(path) }`，不触发合同 §1 的整读例外**（设计 §14.6）。
+
+### 9.7 大小上限
+
+- **Cloud API（官方唯一数字）**[S65]：图片（JPEG / PNG / 静态 WebP）**5 MB**，且边长 ≤ 4096 px；文档 **100 MB**；视频 **16 MB**；音频 **16 MB**；贴纸 100 KB / 500 KB。
+  客户发来超过 100 MB 的文件时 webhook 报错 131052（「Media message download constraints」）。
+- **WhatsApp 客户端 / 关联设备路线（Baileys）的上限：未查到**。Baileys 文档站与 FAQ 没有给数字 [S64]；dsh-im 只对**入站图片**自设 5 MB（`DEFAULT_MAX_IMAGE_BYTES`，`whatsapp-runtime.mjs:30`）[S63]，
+  对出站没有本地限制。社区常见的说法（文档 100 MB、图片 16 MB 等）没有本次可核实的来源，**不作为事实**。
+- **本设计的取舍**（设计 §14.2、§14.10 拍板点 2）：入站不设本地上限（图片受 DSH 单图 50 MiB 兜底，文件流式 + 60 s 超时）；出站按 `stat.size` 预检，
+  图片 > 16 MiB、文件 > 100 MiB 直接占位不发（拍板取社区常见值，见设计 §14.10；超限的平台拒绝形态是真机验证项）。
+
+### 9.8 dsh-im 的 whatsapp 媒体与引用做法要点
+
+- **入站来源判定**（`normalizeWhatsappMessage`，`whatsapp-runtime.mjs:339-377`）[S63]：
+  - 图片：`imageMessage`（`viewOnce !== true`；一次查看的消息单独处理）或 **`documentMessage` 且 `mimetype ∈ {jpeg, png, webp, gif}`**（`:251-266`）；
+    **大小 ≤ 5 MB、15 s 超时**（`:29-31`、`:174-248`）；
+  - 文件：`documentMessage` 且 mimetype 不在图片集合（`:269-283`），`'stream'` 下载后把流交给上层（不整读）；
+  - 引用：`whatsappReplyReference`（`:148-161`）取 `quotedMessage` 的文字与附件**描述**（图片 / 文件 / 音频 / 视频 / 贴纸的 `kind`），`stanzaId` → `messageId`、`participant` → `authorId`。
+  - 跳过「HD 双上传」的预览子消息（`contextInfo.pairedMediaType === SD_IMAGE_PARENT`，`:341-343`）——本设计不做（§14.9）。
+- **下载器**（`createWhatsappMediaDownloader`，`:285-299`）[S63]：包一层 `downloadMediaMessage`，注入 `reuploadRequest: socket.updateMediaMessage`；下载用 `AbortSignal.any([signal, AbortSignal.timeout(15 s)])`。
+- **出站**（`sendFile` / `sendImage` → `#sendArtifact`，`:602-691`）[S63]：内容形态 `{ document: file.bytes, mimetype, fileName }` / `{ image: file.bytes, mimetype }`——**整块 `Buffer`**（dsh-im 的 `file.bytes` 已在内存里）；
+  `mediaUploadTimeoutMs: 120_000`；`messageId` 由 `deliveryKey` 派生（sha256 前 20 位）并**在 `sendMessage` 之前登记**，用于自聊回声抑制；`AbortSignal.timeout(120 s)` 包住等待（只是提前返回，SDK 调用继续）。
+- **文字**：`sendText` 按每段 4000 UTF-16 单元分段，只有第一段带 `quoted`（`:508-516`）——本 backend 的出站引用不支持（设计 §1.3），不分首段。
+
+### 9.9 上传形态结论
+
+| 方向 | 形态 | 结论 |
+| --- | --- | --- |
+| 入站图片 | `sock.downloadMediaMessage(msg, 'stream', { options: { signal } }, ctx)` → 整读到 `Uint8Array` | 图片整读可接受（media.md §4.1；合同 §16 入站 image 只有 `data` 形态） |
+| 入站文件 | 同上 `'stream'` → `Readable` 原样交 `context.stage(name, stream)` | **流式**，不整读；`stage` reject / 流错误 → 占位 |
+| 入站引用带图 | `{ key: { remoteJid, id: stanzaId, participant }, message: quotedMessage }` 走同一个 `downloadMediaMessage` | 可重传（404 / 410 时）；`stanzaId` 缺失 → 该媒体占位 |
+| 出站 image / file | `sock.sendMessage(jid, { image: { stream: createReadStream(path) }, mimetype }, { messageId, mediaUploadTimeoutMs })` / `{ document: { stream }, mimetype, fileName }` | **流式**（`WAMediaUpload` 接受 `{ stream }`），不触发整读例外；Baileys 内部落盘到 `tmpdir()` 后上传（§9.6） |
+
+### 9.10 未查到 / 未确认
+
+- WhatsApp 客户端路线（关联设备）的**官方媒体大小上限**：未查到（只有 Cloud API 的数字 [S65]）。
+- Baileys 对单次上传是否有**自己的**大小上限（除主机的 `maxContentLengthBytes` 外）：未查到；`MediaConnInfo.hosts[].maxContentLengthBytes` 存在（`Types/Message.ts` `MediaConnInfo`）[S57]，但只在 `encryptedStream` 的 `remote` 源上检查（`type === 'remote'`，`messages-media.ts` `encryptedStream`）[S58]，本地流 / Buffer 不检查。
+- 重传（`reuploadRequest`）在发送方手机离线时的行为与耗时上限：未查到（Baileys 用 `defaultQueryTimeoutMs` 等待 `messages.media-update`）。
+- 超限 / 坏文件时 WhatsApp 服务器的拒绝形态（HTTP 状态码或 Boom 消息）：未查到——真机验证项。

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { CHUNK_MAX, MARKDOWN_TITLE, classifyResponse, describeResult, messageBody, normalizeWebhook } from '../src/outbound.js'
+import { CHUNK_MAX, MARKDOWN_TITLE, classifyResponse, classifyRobotSend, describeResult, messageBody, normalizeWebhook, imageContentType, fileTypeOf, robotMessageBody, API_TIMEOUT_MS, DOWNLOAD_TIMEOUT_MS, MEDIA_BUDGET_MS, IMAGE_MAX_BYTES, FILE_MAX_BYTES } from '../src/outbound.js'
 
 test('messageBody: text and markdown request bodies', () => {
   assert.deepEqual(messageBody('hi', false), { msgtype: 'text', text: { content: 'hi' } })
@@ -58,4 +58,46 @@ test('describeResult explains every result form', () => {
   assert.equal(describeResult('http:503', 1000), '平台返回 HTTP 503')
   assert.equal(describeResult('network:TypeError', 1000), '网络错误（TypeError）')
   assert.equal(describeResult('stopped', 1000), 'stopped')
+})
+
+test('media constants: 15 s API timeout, 60 s download timeout, 120 s per media part, 20 MiB upload limits', () => {
+  assert.equal(API_TIMEOUT_MS, 15_000)
+  assert.equal(DOWNLOAD_TIMEOUT_MS, 60_000)
+  assert.equal(MEDIA_BUDGET_MS, 120_000)
+  assert.equal(IMAGE_MAX_BYTES, 20 * 1024 * 1024)
+  assert.equal(FILE_MAX_BYTES, 20 * 1024 * 1024)
+})
+
+test('imageContentType: the four formats DingTalk accepts, anything else as a byte stream', () => {
+  assert.equal(imageContentType('a.JPG'), 'image/jpeg')
+  assert.equal(imageContentType('photo.jpeg'), 'image/jpeg')
+  assert.equal(imageContentType('photo.png'), 'image/png')
+  assert.equal(imageContentType('photo.gif'), 'image/gif')
+  assert.equal(imageContentType('photo.bmp'), 'image/bmp')
+  assert.equal(imageContentType('photo.webp'), 'application/octet-stream')
+  assert.equal(imageContentType('noext'), 'application/octet-stream')
+})
+
+test('fileTypeOf: the lower-cased extension, or file without one', () => {
+  assert.equal(fileTypeOf('Report.PDF'), 'pdf')
+  assert.equal(fileTypeOf('a.tar.gz'), 'gz')
+  assert.equal(fileTypeOf('notes'), 'file')
+  assert.equal(fileTypeOf('.bashrc'), 'file', 'a dotfile has no extension as far as path.extname is concerned')
+})
+
+test('robotMessageBody: group targets carry openConversationId, single-chat targets carry userIds; msgParam is a JSON string', () => {
+  assert.deepEqual(robotMessageBody({ robotCode: 'dingx', group: true, openConversationId: 'cid_1' }, 'sampleImageMsg', { photoURL: 'm1' }),
+    { robotCode: 'dingx', msgKey: 'sampleImageMsg', msgParam: '{"photoURL":"m1"}', openConversationId: 'cid_1' })
+  assert.deepEqual(robotMessageBody({ robotCode: 'dingx', group: false, userId: 'staff_1' }, 'sampleFile', { mediaId: 'm2', fileName: 'x.pdf', fileType: 'pdf' }),
+    { robotCode: 'dingx', msgKey: 'sampleFile', msgParam: '{"mediaId":"m2","fileName":"x.pdf","fileType":"pdf"}', userIds: ['staff_1'] })
+})
+
+test('classifyRobotSend: like classifyResponse, plus non-empty invalid / flow-controlled staff lists count as rejections', () => {
+  assert.equal(classifyRobotSend(200, { processQueryKey: 'p' }), 'ok')
+  assert.equal(classifyRobotSend(200, { processQueryKey: 'p', invalidStaffIdList: [], flowControlledStaffIdList: [] }), 'ok')
+  assert.equal(classifyRobotSend(200, { processQueryKey: 'p', invalidStaffIdList: ['staff_1'] }), 'rejected:invalidStaffIdList')
+  assert.equal(classifyRobotSend(200, { processQueryKey: 'p', flowControlledStaffIdList: ['staff_1'] }), 'rejected:flowControlledStaffIdList')
+  assert.equal(classifyRobotSend(200, { code: 'Forbidden.AccessDenied' }), 'rejected:Forbidden.AccessDenied')
+  assert.equal(classifyRobotSend(403, { code: 'Forbidden' }), 'http:403')
+  assert.equal(classifyRobotSend(200, '"not json"'), 'ok')
 })

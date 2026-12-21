@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { decodeSlackText, neutralizeMentions, normalizeInbound, stripBotMention } from '../src/text.js'
+import { decodeSlackText, fileRefsOf, neutralizeMentions, normalizeInbound, stripBotMention } from '../src/text.js'
 import { BOT_USER_ID, dm, mention } from './helpers.js'
 
 test('text: a DM becomes inbound text with no thread', () => {
@@ -13,8 +13,47 @@ test('text: a DM becomes inbound text with no thread', () => {
     threadTs: null,
     direct: true,
     body: 'hello',
+    files: [],
   })
   assert.match(inbound?.eventId ?? '', /^Ev\d+$/)
+})
+
+const PNG = 'https://files.slack.com/files-pri/T1-F1/a.png'
+const PNG_DOWNLOAD = 'https://files.slack.com/files-pri/T1-F1/download/a.png'
+
+test('text: fileRefsOf classifies by mimetype prefix and picks the download url', () => {
+  const png = { id: 'F1', name: 'a.png', mimetype: 'image/png', url_private: PNG, url_private_download: PNG_DOWNLOAD }
+  assert.deepEqual(fileRefsOf([png]), [{ kind: 'image', mimetype: 'image/png', url: PNG_DOWNLOAD, name: 'a.png' }])
+  // Without url_private_download the plain url is used; with neither there is nothing to download.
+  assert.equal(fileRefsOf([{ ...png, url_private_download: undefined }])[0]?.url, PNG)
+  assert.equal(fileRefsOf([{ ...png, url_private: undefined, url_private_download: undefined }])[0]?.url, null)
+  // The mimetype case does not matter; everything that is not image/audio/video is a file.
+  assert.equal(fileRefsOf([{ ...png, mimetype: 'IMAGE/JPEG' }])[0]?.kind, 'image')
+  for (const mimetype of ['application/pdf', '', 'text/plain']) {
+    assert.equal(fileRefsOf([{ ...png, mimetype, mode: 'snippet' }])[0]?.kind, 'file', mimetype)
+  }
+  assert.equal(fileRefsOf([{ ...png, mimetype: 'audio/ogg' }])[0]?.kind, 'voice')
+  assert.equal(fileRefsOf([{ ...png, mimetype: 'video/mp4' }])[0]?.kind, 'video')
+})
+
+test('text: external files keep no url, whatever their url_private says', () => {
+  for (const overrides of [{ mode: 'external' }, { is_external: true }, { filetype: 'remote' }]) {
+    assert.equal(fileRefsOf([{ id: 'F1', mimetype: 'application/pdf', url_private: 'https://evil.com/x.pdf', ...overrides }])[0]?.url, null, JSON.stringify(overrides))
+  }
+})
+
+test('text: a file is named by name, else title, else id, else "file"; junk is skipped', () => {
+  const base = { mimetype: 'application/pdf', url_private: 'https://files.slack.com/files-pri/T1/x.pdf' }
+  assert.deepEqual(
+    [fileRefsOf([{ ...base, name: 'a.pdf', title: 't', id: 'F1' }])[0]?.name,
+      fileRefsOf([{ ...base, title: 't', id: 'F1' }])[0]?.name,
+      fileRefsOf([{ ...base, name: '', id: 'F1' }])[0]?.name,
+      fileRefsOf([{ ...base, name: null, title: 7 }])[0]?.name],
+    ['a.pdf', 't', 'F1', 'file'],
+  )
+  assert.deepEqual(fileRefsOf(undefined), [])
+  assert.deepEqual(fileRefsOf('files'), [])
+  assert.deepEqual(fileRefsOf([null, 'x', 7, { id: 'F1' }]).map((file) => file.name), ['F1'])
 })
 
 test('text: an app_mention loses every bot mention and keeps other users', () => {
@@ -68,12 +107,13 @@ test('text: events that are not user input are dropped', () => {
     dm({ event: { subtype: 'message_changed' } }),
     dm({ event: { subtype: 'channel_join' } }),
     mention({ event: { subtype: 'thread_broadcast', thread_ts: '1' } }),
+    // A file_share without files and without text is nothing (the old shape of a bare attachment).
     dm({ event: { subtype: 'file_share' }, text: null }),
     // Bots (others and this one) are not users.
     dm({ event: { bot_id: 'B1' } }),
     dm({ event: { app_id: 'A1' } }),
     dm({ user: BOT_USER_ID }),
-    // No text at all (a pure attachment) or nothing left after trimming.
+    // No text and no files, or nothing left after trimming.
     dm({ text: null }),
     dm({ text: '   ' }),
     mention({ text: `<@${BOT_USER_ID}>` }),
@@ -83,7 +123,30 @@ test('text: events that are not user input are dropped', () => {
     assert.equal(normalizeInbound(payload, BOT_USER_ID), null, JSON.stringify(payload))
   }
   const shared = normalizeInbound(dm({ event: { subtype: 'file_share', files: [{ id: 'F1' }] }, text: 'see attached' }), BOT_USER_ID)
+  // file_share carries user text among the non-plain subtypes; both shapes (with and without subtype) are input.
   assert.equal(shared?.body, 'see attached')
+  assert.equal(shared?.files.length, 1)
+})
+
+test('text: a message with files is input even without text; the files keep their order and the text stays in front', () => {
+  const image = { id: 'F1', name: 'a.png', mimetype: 'image/png', url_private: PNG }
+  const pdf = { id: 'F2', name: 'a.pdf', mimetype: 'application/pdf', url_private: 'https://files.slack.com/files-pri/T1-F2/a.pdf' }
+  const clip = { id: 'F3', name: 'clip.ogg', mimetype: 'audio/ogg', url_private: 'https://files.slack.com/files-pri/T1-F3/clip.ogg' }
+  // Both shapes Slack sends for a file share: subtype file_share, or a plain message without subtype.
+  for (const event of [{ subtype: 'file_share', files: [image] }, { files: [image], upload: true }]) {
+    const pure = normalizeInbound(dm({ text: null, event }), BOT_USER_ID)
+    assert.deepEqual(pure, { eventId: pure?.eventId, senderId: 'U100ALICE', channel: 'D100DM', threadTs: null, direct: true, body: '', files: [{ kind: 'image', mimetype: 'image/png', url: PNG, name: 'a.png' }] }, JSON.stringify(event))
+  }
+  const mixed = normalizeInbound(dm({ text: 'look', event: { subtype: 'file_share', files: [image, pdf, clip] } }), BOT_USER_ID)
+  assert.equal(mixed?.body, 'look')
+  assert.deepEqual(mixed?.files.map((file) => [file.kind, file.name]), [['image', 'a.png'], ['file', 'a.pdf'], ['voice', 'clip.ogg']])
+  // A pure voice message is input too (the runtime leaves a line for it).
+  assert.deepEqual(normalizeInbound(dm({ text: null, event: { files: [clip] } }), BOT_USER_ID)?.files.map((file) => file.kind), ['voice'])
+  // A command with a file is still the command: the runtime intercepts it before downloading.
+  assert.equal(normalizeInbound(dm({ text: '/set-window-here', event: { files: [image] } }), BOT_USER_ID)?.body, '/set-window-here')
+  assert.equal(normalizeInbound(mention({ text: `<@${BOT_USER_ID}> see`, event: { files: [image] } }), BOT_USER_ID)?.body, 'see')
+  // Files that are not usable at all still count: the message is input and the runtime leaves placeholders.
+  assert.deepEqual(normalizeInbound(dm({ text: null, event: { files: [{ mode: 'external', mimetype: 'application/pdf' }, 'junk'] } }), BOT_USER_ID)?.files, [{ kind: 'file', mimetype: 'application/pdf', url: null, name: 'file' }])
 })
 
 test('text: a message without a text field is treated as empty, not an error', () => {

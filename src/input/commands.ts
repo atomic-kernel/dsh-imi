@@ -13,6 +13,8 @@ import {
 } from './slash.js'
 import * as T from './texts.js'
 import { previewOf, renderTreeText, resolveTreeWindow, type TreeLabels, type TreeModel } from '../session/family.js'
+import { textBubble, type Bubble, type BubblePart } from '../backends.js'
+import { mergeTextParts, textPart } from '../output/format.js'
 import type { PendingMark } from '../output/delivery.js'
 
 const COMPACTION_GATED = new Set(['new', 'resume', 'goal', 'preset', 'rewind', 'fork', 'tree'])
@@ -39,8 +41,8 @@ const hasWarnings = (res: unknown): boolean => Array.isArray((res as { warnings?
 /**
  * @param {{ctx:object, session:object, output:object, compact:object,
  *   presentation:{formatCtx:Function}, closeSignal:AbortSignal,
- *   deliverQueued:(text:string)=>boolean,
- *   reply:(text:string, options?:{raw?:boolean, fence?:boolean})=>void, isClosed:()=>boolean, logger:object}} deps
+ *   deliverQueued:(bubble:Bubble, text:string)=>Promise<boolean>,
+ *   reply:(text:string|Bubble, options?:{raw?:boolean, fence?:boolean})=>void, isClosed:()=>boolean, logger:object}} deps
  */
 export interface CommandsDeps {
   ctx: import('../host.js').HostContext
@@ -49,9 +51,9 @@ export interface CommandsDeps {
   compact: { isActive(): boolean; start(): void; cancel(): void }
   presentation: { formatCtx: (used: number | undefined, window: number | undefined) => string }
   closeSignal: AbortSignal
-  /** /pending add 的排队投递（index.ts 绑定 delivery.ts 的 deliverQueued）；返回同步投递是否成功。 */
-  deliverQueued: (text: string) => boolean
-  reply: (text: string, options?: { raw?: boolean; fence?: boolean }) => void
+  /** /pending add 的排队投递（index.ts 绑定：先 admitBubble 入库再同步 deliverQueued）；返回同步投递是否成功。 */
+  deliverQueued: (bubble: Bubble, text: string) => Promise<boolean>
+  reply: (text: string | Bubble, options?: { raw?: boolean; fence?: boolean }) => void
   isClosed: () => boolean
   logger: import('../host.js').Logger
 }
@@ -206,7 +208,8 @@ export function createCommands({ ctx, session, output, compact, presentation, cl
     }
     const items = Array.isArray(view.items) ? view.items : []
     if (items.length === 0) return T.REWIND_EMPTY
-    const lines = [T.REWIND_HEADER, ...items.map((preview, index) => `${index}. ${preview}`)]
+    // 纯媒体的用户消息没有文字（media.md §6）：预览回退（无正文），与 assistant 行口径一致。
+    const lines = [T.REWIND_HEADER, ...items.map((preview, index) => `${index}. ${preview === '' ? T.TREE_NO_BODY : preview}`)]
     if (view.more === true) lines.push(T.REWIND_MORE)
     return lines.join('\n')
   }
@@ -247,12 +250,22 @@ export function createCommands({ ctx, session, output, compact, presentation, cl
     }
   }
 
-  /** /pending 列表（list 与 add 受理回复共用）：每行 `<编号>. <正文首行预览>`；markdown 下走 reply 默认段落化。 */
-  function pendingListText(items: ReadonlyArray<PendingMark>): string {
-    return items.length === 0 ? T.PENDING_EMPTY : items.map(item => `${item.no}. ${previewOf(item.text)}`).join('\n')
+  /**
+   * /pending 列表（list 与 add 受理回复共用）：每项一个 text 部件 `<编号>. <正文首行预览>`（有文件追加
+   * `📎 <name>`），该项有图片时紧跟 image 部件；相邻 text 以换行合并。markdown 段落化由 reply 对各 text 部件做。
+   */
+  function pendingListBubble(items: ReadonlyArray<PendingMark>): Bubble {
+    if (items.length === 0) return textBubble(T.PENDING_EMPTY)
+    const parts: BubblePart[] = []
+    for (const item of items) {
+      const files = item.files.length === 0 ? '' : ` 📎 ${item.files.join(',')}`
+      parts.push(textPart(`${item.no}. ${previewOf(item.text) || T.TREE_NO_BODY}${files}`), ...item.images)
+    }
+    return mergeTextParts(parts, '\n')
   }
 
-  const handlers: Record<string, (raw: string) => void | Promise<void>> = {
+  /** 返回 true = 气泡已交接（媒体已入库或已丢弃，调用方不得再 discard）；只有 /pending add 会返回 true。 */
+  const handlers: Record<string, (raw: string, bubble: Bubble) => boolean | void | Promise<boolean | void>> = {
     help() {
       reply(T.HELP)
     },
@@ -308,29 +321,31 @@ export function createCommands({ ctx, session, output, compact, presentation, cl
       runEsc({ session, compact, logger })
     },
 
-    // 门禁先于解析（与 /rewind、/tree、/model、/preset 一致）；全程同步，不 await。
-    pending(raw) {
+    // 门禁先于解析（与 /rewind、/tree、/model、/preset 一致）；admission 在解析之后（media.md §4.2：
+    // 门禁在 admission 前检查，之后不复查），投递段本身同步。
+    async pending(raw, bubble) {
       if (!session.inTurn()) {
         reply(T.PENDING_NOT_RUNNING)
-        return
+        return undefined
       }
       const args = parsePendingArgs(raw.trim())
       if (args === null) {
         reply(T.PENDING_USAGE)
-        return
+        return undefined
       }
       switch (args.kind) {
         case 'list':
-          reply(pendingListText(output.pendingList()))
-          return
+          reply(pendingListBubble(output.pendingList()))
+          return undefined
         case 'remove':
           // 成功时 [INFO] 由 machine 发出，不另回执；三种失败共用一条文案。
           if (!output.removePending(args.no)) reply(T.pendingNotFound(args.no))
-          return
+          return undefined
         case 'add': {
-          // 同步段：门禁 → 登记 → 投递 → 列表回复；投递失败时 machine 已发 [INFO]，不回列表。
-          if (!deliverQueued(args.text)) return
-          reply(pendingListText(output.pendingList()))
+          // 投递失败时 machine 已发 [INFO]，不回列表；媒体已随 admitBubble 入库并 unlink。
+          if (!await deliverQueued(bubble, args.text)) return false
+          reply(pendingListBubble(output.pendingList()))
+          return true
         }
       }
     },
@@ -870,8 +885,9 @@ export function createCommands({ ctx, session, output, compact, presentation, cl
     return Object.hasOwn(handlers, name)
   }
 
-  function run(parsed: { name: string; rawInput: string }): Promise<void> | void {
-    return (handlers[parsed.name] as (raw: string) => Promise<void> | void)(parsed.rawInput)
+  /** 透传 handler 的交接信号（见 handlers 的注释）。 */
+  function run(parsed: { name: string; rawInput: string }, bubble: Bubble): Promise<boolean | void> | boolean | void {
+    return handlers[parsed.name](parsed.rawInput, bubble)
   }
 
   return { has, run }

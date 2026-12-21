@@ -2,12 +2,15 @@
 // fake Gateway (or a fake WebSocket) and a fake clock; nothing touches the
 // network or the real platform.
 
+import type { Bubble, StageFn } from '../../../src/backends.js'
+import { bubbleToText } from '../../shared/src/bubble.js'
+import type { UploadFile } from '../../shared/src/multipart.js'
 import type { DiscordApi, DiscordUser } from '../src/api.js'
 import type { BackendConfig } from '../src/config.js'
 import type { Gateway, GatewayHandlers, GatewayTimers, WebSocketLike } from '../src/gateway.js'
 import type { DiscordMessage } from '../src/inbound.js'
 import type { Logger } from '../src/log.js'
-import { createRuntime, type Clock, type Runtime } from '../src/runtime.js'
+import { createRuntime, type Clock, type FetchLike, type Runtime } from '../src/runtime.js'
 
 export const BOT_ID = '900000000000000001'
 export const BOT_NAME = 'dsh_test_bot'
@@ -66,17 +69,29 @@ export function hangUntilAborted(signal: AbortSignal | undefined): Promise<never
   })
 }
 
+export interface MediaCall {
+  channelId: string
+  file: UploadFile
+  signal: AbortSignal | undefined
+  timeoutMs: number | undefined
+}
+
+/** What the fake createMessageWithFile does for one call. */
+export type MediaAction = (call: MediaCall, index: number) => Promise<void>
+
 export interface FakeApi {
   api: DiscordApi
-  state: { getMeCalls: number; sendCalls: SendCall[] }
+  state: { getMeCalls: number; sendCalls: SendCall[]; mediaCalls: MediaCall[] }
 }
 
 export function createFakeApi(options: {
   /** Defaults to a bot account. */
   getMe?: (call: number) => Promise<DiscordUser>
   send?: SendAction
+  /** Defaults to ok(); scripts may drain `call.file.open()` to count bytes and opens. */
+  media?: MediaAction
 } = {}): FakeApi {
-  const state: FakeApi['state'] = { getMeCalls: 0, sendCalls: [] }
+  const state: FakeApi['state'] = { getMeCalls: 0, sendCalls: [], mediaCalls: [] }
   const api: DiscordApi = {
     async getMe() {
       state.getMeCalls += 1
@@ -91,6 +106,16 @@ export function createFakeApi(options: {
       })
       state.sendCalls.push(call)
       return (options.send ?? ok)(call, state.sendCalls.length - 1)
+    },
+    async createMessageWithFile(params) {
+      const call: MediaCall = Object.freeze({
+        channelId: params.channelId,
+        file: params.file,
+        signal: params.signal,
+        timeoutMs: params.timeoutMs,
+      })
+      state.mediaCalls.push(call)
+      return (options.media ?? ok)(call, state.mediaCalls.length - 1)
     },
   }
   return { api, state }
@@ -180,6 +205,16 @@ export async function settle(rounds = 4): Promise<void> {
   }
 }
 
+/** Keep yielding until `condition` holds (real I/O under a fake clock needs more than settle()); fails loudly after ~1000 rounds. */
+export async function waitFor(condition: () => boolean): Promise<void> {
+  // Wall-clock bound, not a turn count: under a loaded machine the fs thread pool can take many turns.
+  const deadline = Date.now() + 5_000
+  for (; !condition(); ) {
+    if (Date.now() > deadline) throw new Error('waitFor: condition never became true')
+    await settle(1)
+  }
+}
+
 /** The Gateway's timers under test control: nothing fires until `advance`. */
 export interface FakeTimers extends GatewayTimers {
   /** Move time forward, firing every timer that comes due, in order. */
@@ -248,13 +283,66 @@ export function baseConfig(overrides: Partial<BackendConfig> = {}): BackendConfi
   return { token: TOKEN, allowedUsers: [], ...overrides }
 }
 
+export interface StageCall {
+  name: string
+  chunks: Uint8Array[]
+}
+
+export interface FetchCall {
+  url: string
+  init: RequestInit | undefined
+}
+
+/** What the default fake fetch serves for a URL: bytes (streamed in two chunks), a Response, or an error to throw. */
+export type Download = Uint8Array | Response | Error
+
+/** Serves `downloads` by URL; an unknown URL is a 404. Records every request. */
+export function createFakeFetch(downloads: Record<string, Download>, calls: FetchCall[]): FetchLike {
+  return async (url, init) => {
+    calls.push({ url, init })
+    const found = downloads[url]
+    if (found instanceof Error) throw found
+    if (found instanceof Response) return found
+    if (found === undefined) return new Response('not found', { status: 404 })
+    const half = Math.ceil(found.byteLength / 2)
+    // Two chunks: the stream must reach stage as it comes, not buffered whole.
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(found.slice(0, half))
+        controller.enqueue(found.slice(half))
+        controller.close()
+      },
+    })
+    return new Response(body, { status: 200 })
+  }
+}
+
+/** Collects the chunks of every staged stream; the returned path is `/fake/inbound/<n>-<name>`. */
+export function createFakeStage(calls: StageCall[]): StageFn {
+  return async (name, data) => {
+    const chunks: Uint8Array[] = []
+    for await (const chunk of data) chunks.push(chunk)
+    calls.push({ name, chunks })
+    return `/fake/inbound/${calls.length}-${name}`
+  }
+}
+
 export interface Fixture {
   runtime: Runtime
   api: FakeApi
   gateway: FakeGateway
   clock: FakeClock
   logger: ReturnType<typeof silentLogger>
+  /** Every bubble handed to input, raw. */
+  bubbles: Bubble[]
+  /** The quote bubble of each input; undefined when there was none. */
+  quoteBubbles: Array<Bubble | undefined>
+  /** The text form of `bubbles` (media as placeholders). */
   inputs: string[]
+  /** The text form of `quoteBubbles`; undefined when there was no quote. */
+  quotes: Array<string | undefined>
+  stageCalls: StageCall[]
+  fetchCalls: FetchCall[]
 }
 
 export function makeFixture(options: {
@@ -262,9 +350,22 @@ export function makeFixture(options: {
   apiOptions?: Parameters<typeof createFakeApi>[0]
   clock?: FakeClock
   logger?: ReturnType<typeof silentLogger>
-  input?: (text: string) => unknown
+  input?: (bubble: Bubble, quote?: Bubble) => unknown
+  /** Replaces the recording fake stage. */
+  stage?: StageFn
+  /** Replaces the fake fetch that serves `downloads`. */
+  fetch?: FetchLike
+  downloads?: Record<string, Download>
+  downloadTimeoutMs?: number
 } = {}): Fixture {
-  const inputs: string[] = []
+  const bubbles: Bubble[] = []
+  const quoteBubbles: Array<Bubble | undefined> = []
+  const stageCalls: StageCall[] = []
+  const fetchCalls: FetchCall[] = []
+  const recordFetch = (impl: FetchLike): FetchLike => async (url, init) => {
+    fetchCalls.push({ url, init })
+    return impl(url, init)
+  }
   const api = createFakeApi(options.apiOptions)
   const gateway = createFakeGateway()
   const clock = options.clock ?? createClock()
@@ -272,14 +373,35 @@ export function makeFixture(options: {
   const runtime = createRuntime({
     config: baseConfig(options.config),
     logger,
-    input: options.input ?? ((text: string) => {
-      inputs.push(text)
-    }),
+    input: (bubble: Bubble, quote?: Bubble) => {
+      bubbles.push(bubble)
+      quoteBubbles.push(quote)
+      options.input?.(bubble, quote)
+    },
+    stage: options.stage ?? createFakeStage(stageCalls),
     api: api.api,
     gateway: gateway.gateway,
     clock,
+    fetch: options.fetch === undefined ? createFakeFetch(options.downloads ?? {}, fetchCalls) : recordFetch(options.fetch),
+    downloadTimeoutMs: options.downloadTimeoutMs,
   })
-  return { runtime, api, gateway, clock, logger, inputs }
+  return {
+    runtime,
+    api,
+    gateway,
+    clock,
+    logger,
+    bubbles,
+    quoteBubbles,
+    stageCalls,
+    fetchCalls,
+    get inputs(): string[] {
+      return bubbles.map(bubbleToText)
+    },
+    get quotes(): Array<string | undefined> {
+      return quoteBubbles.map((quote) => (quote === undefined ? undefined : bubbleToText(quote)))
+    },
+  }
 }
 
 /** The subset of the node:test context the fixtures need. */
@@ -333,6 +455,14 @@ export function guildMessage({
   message?: Partial<DiscordMessage>
 } = {}): DiscordMessage {
   return { id, channel_id: channelId, guild_id: '600', author: { id: userId }, content, mentions, type: 0, ...message }
+}
+
+/** The signed CDN URL shape of an attachment (research §9.2). */
+export const CDN_URL = 'https://cdn.discordapp.com/attachments/1/2/x.png'
+
+/** One `attachments[]` entry: a small PNG by default; any field is overridden by `entry`. */
+export function attachment(entry: Record<string, unknown> = {}): Record<string, unknown> {
+  return { id: 'a1', url: CDN_URL, filename: 'x.png', content_type: 'image/png', size: 3, ...entry }
 }
 
 export function replyMessage({

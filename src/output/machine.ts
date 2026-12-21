@@ -28,6 +28,8 @@
 // 消费点（handleHostEvent / 各 onXxx）以局部 view interface 一次收窄——
 // 与 .mjs 版同信任级别，不新增运行时校验。
 
+import { statSync } from 'node:fs'
+import { textBubble, type Bubble } from '../backends.js'
 import type { CoreEvent, HostEvent, TickEvent } from '../events/queue.js'
 import type { HostContext, Agent, Logger } from '../host.js'
 import {
@@ -39,13 +41,14 @@ import {
   type ToolCallData, type ToolResultData, type Usage,
   type AssistantBlock, type CompleteBlock, type ContentPart, type UserMessageData,
 } from './blocks.js'
+import { hasVisibleParts } from './format.js'
 import { cancelTimer, push as fifoPush, type FifoState } from './fifo.js'
 import { drainWindow, enterFifo, flush, flushFifo, pump, restart, type FlushView } from './flush.js'
 import {
   claim, clearSteer, createLedger, discard, failAll as ledgerFailAll,
   failClaimed as ledgerFailClaimed, firstPendingId, hasPending, markVisible,
   register, size as ledgerSize, pendingList as ledgerPendingList,
-  type Ledger, type PendingMark,
+  type Ledger, type PendingMark, type QueuedMeta,
 } from './delivery.js'
 import {
   adoptTargets as zeroAdoptTargets, clearAll as zeroClearAll,
@@ -61,7 +64,7 @@ import {
   steerFail, turnEndNotice,
 } from './texts.js'
 import type { ExpandedRecord } from './stream.js'
-import type { RenderPrefs } from './render.js'
+import type { ReadableFn, RenderPrefs } from './render.js'
 import type { FooterCtx, FooterMetrics } from './footer.js'
 
 const N_SOURCES = new Set([
@@ -87,6 +90,15 @@ const DEFAULT_CLOCK: Clock = {
   clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
 }
 
+/** 宿主路径可读判定（media.md §5.1）：普通文件才可读；读不到（含远程工作区路径）→ false。 */
+const DEFAULT_READABLE: ReadableFn = (path) => {
+  try {
+    return statSync(path).isFile()
+  } catch {
+    return false
+  }
+}
+
 /** stream 助手注入面（src/output/stream.ts 的使用面子集）。 */
 export interface StreamHelpers {
   expandAssistantStream(stream: unknown): ExpandedRecord[]
@@ -105,21 +117,24 @@ export interface MetricsHelpers {
 /** footer 注入面。 */
 export type FooterFn = (status: 'running' | 'idle', ctx: FooterCtx | undefined, metrics: FooterMetrics | undefined) => string
 
-/** render 注入面。 */
-export type RenderFn = (block: Block, prefs: RenderPrefs) => string
+/** render 注入面：每块渲染成部件（media.md §5.3）；readable 由 machine 透传（machine.deps 已解析缺省值）。 */
+export type RenderFn = (block: Block, prefs: RenderPrefs, readable?: ReadableFn) => Bubble
 
 /** createMachine 注入（design §2）。 */
 export interface MachineDeps {
   logger: Logger
   config?: { toolSettleDelayMs?: number; outputIntervalSec?: number }
   prefsSnapshot: () => RenderPrefs
-  send: (text: string) => boolean | Promise<boolean>
+  /** 一次调用 = 一个逻辑气泡（backend-contract §1）。 */
+  send: (bubble: Bubble) => boolean | Promise<boolean>
   pushEvent: (event: CoreEvent) => void
   render: RenderFn
   footer: FooterFn
   stream: StreamHelpers
   metrics: MetricsHelpers
   clock?: Clock
+  /** 宿主路径可读判定（正文抽图、present 出文件用）；缺省 `statSync().isFile()`。 */
+  readable?: ReadableFn
   /**
    * `running → idle` 时撤回尚未被领取的输入（status-flow §3.3）：从宿主 inbox 删除该消息。
    * 宿主删除成功会同步 emit agent/inbox/discarded；提示与台账清理由 withdrawUnclaimed 当场做，
@@ -166,10 +181,10 @@ export interface MachineState {
 }
 
 /** inputBegin 选项：steer = 投到 next-step（agent.steer），否则 next-turn（agent.followup）；
- *  queued = /pending 排队消息——登记稳定编号与正文，并跳过用户输入原因与 restart。 */
+ *  queued = /pending 排队消息——登记稳定编号与消息摘要（正文 + 图片 + 文件名），并跳过用户输入原因与 restart。 */
 export interface InputBeginOptions {
   steer?: boolean
-  queued?: { text: string }
+  queued?: QueuedMeta
 }
 
 /**
@@ -195,8 +210,9 @@ export interface Core {
   onInteractionEnd(token: InteractionToken): boolean
   currentCtx(): FooterCtx
   setOutputInterval(sec: number): void
-  sendRealtime(text: string): Promise<boolean>
-  sendRealtimeSeq(text: string): { seq: number; promise: Promise<boolean> }
+  /** 实时旁路：一个逻辑气泡（string 自动包 textBubble）；不入 FIFO、不带 footer。 */
+  sendRealtime(bubble: string | Bubble): Promise<boolean>
+  sendRealtimeSeq(bubble: string | Bubble): { seq: number; promise: Promise<boolean> }
   attachMainAgent(agent: Agent): void
   resetOutputState(): void
   closeOutput(): void
@@ -288,7 +304,7 @@ export function createMachine(deps: MachineDeps): Core {
   }
 
   const machine: MachineState = {
-    deps: { ...deps, clock: deps.clock ?? DEFAULT_CLOCK },
+    deps: { ...deps, clock: deps.clock ?? DEFAULT_CLOCK, readable: deps.readable ?? DEFAULT_READABLE },
     ctx: null,
     disposer: undefined,
     disposers: [],
@@ -335,8 +351,8 @@ export function createMachine(deps: MachineDeps): Core {
     onInteractionEnd: (token) => onInteractionEnd(machine, token),
     currentCtx: () => currentCtx(machine),
     setOutputInterval: (sec) => setOutputInterval(machine, sec),
-    sendRealtime: (text) => sendRealtimeSeq(machine, text).promise,
-    sendRealtimeSeq: (text) => sendRealtimeSeq(machine, text),
+    sendRealtime: (bubble) => sendRealtimeSeq(machine, bubble).promise,
+    sendRealtimeSeq: (bubble) => sendRealtimeSeq(machine, bubble),
     attachMainAgent: (agent) => attachMainAgent(machine, agent),
     resetOutputState: () => resetOutputState(machine),
     closeOutput: () => closeOutput(machine),
@@ -427,7 +443,7 @@ function flushView(machine: MachineState): FlushView {
     deps: machine.deps,
     deliveryEmpty: () => ledgerSize(machine.delivery) === 0,
     currentCtx: () => currentCtx(machine),
-    enqueue: (text) => { enqueue(machine, text) },
+    enqueue: (bubble) => { enqueue(machine, bubble) },
   }
 }
 
@@ -483,11 +499,11 @@ function stepEnded(machine: MachineState, turn: number | undefined, step: number
   return progress.ended
 }
 
-/** 实时输出：render 为空则不发（与完整块的空块丢弃一致）。用于非预期工具事件与压缩块 K。 */
+/** 实时输出：无可见部件则不发（与完整块的空块丢弃一致）。用于非预期工具事件与压缩块 K；不传 readable，不出媒体。 */
 function renderRealtime(machine: MachineState, block: Block): void {
-  const text = machine.deps.render(block, machine.deps.prefsSnapshot())
-  if (text === undefined || text === null || String(text).trim() === '') return
-  enqueue(machine, String(text))
+  const parts = machine.deps.render(block, machine.deps.prefsSnapshot())
+  if (!hasVisibleParts(parts)) return
+  enqueue(machine, parts)
 }
 
 /** 非预期 tool/call：不建 B、不开窗口；登记名字与参数只为给随后到达的结果用（block 缺省 = 无 owner，迟到结果按 C）。 */
@@ -1084,17 +1100,18 @@ function currentCtx(machine: MachineState): FooterCtx {
  * 入 send actor 并返回 { seq, promise }（seq 与 sendRealtime 同一序号空间）。
  * sendRealtime（.promise 薄壳）与 M4 的 token↔seq 台账共用此处；closed 后
  * { seq: 0, promise: false }（对齐 send actor close 语义，seq 0 = 未入队）。
+ * string 入参自动包成 textBubble（实时旁路、状态气泡、失败补偿文案零改动）。
  */
-function sendRealtimeSeq(machine: MachineState, text: string): { seq: number; promise: Promise<boolean> } {
+function sendRealtimeSeq(machine: MachineState, input: string | Bubble): { seq: number; promise: Promise<boolean> } {
   if (machine.closed) {
     machine.deps.logger.warn('enqueue after close')
     return { seq: 0, promise: Promise.resolve(false) }
   }
-  return machine.chain.enqueue(text)
+  return machine.chain.enqueue(typeof input === 'string' ? textBubble(input) : input)
 }
 
-function enqueue(machine: MachineState, text: string): Promise<boolean> {
-  return sendRealtimeSeq(machine, text).promise
+function enqueue(machine: MachineState, bubble: string | Bubble): Promise<boolean> {
+  return sendRealtimeSeq(machine, bubble).promise
 }
 
 // ---------------------------------------------------------------- Core 接口
@@ -1109,7 +1126,7 @@ function inputBegin(machine: MachineState, id: string, options: InputBeginOption
   // 排队消息不进入当前回合：不开用户输入原因、不 restart（restart 会 cancelTimer 后重新 ensureTimer，
   // 即重置聚合定时器 deadline，让每次 /pending add 把当前回合的输出再推迟一个间隔）。
   // 零间隔由它被 claim 时新回合的 turn/start 原因触发（output-flow §3.2.2.3）。
-  const pending = options.queued === undefined ? undefined : { no: machine.pendingSeq++, text: options.queued.text }
+  const pending = options.queued === undefined ? undefined : { no: machine.pendingSeq++, ...options.queued }
   register(machine.delivery, id, {
     claimed: false,
     steer: steer && machine.status === 'running',
@@ -1241,7 +1258,7 @@ function inspect(machine: MachineState) {
           unfinished: item.block.kind === 'tool' ? item.block.unfinished === true : undefined,
           metrics: { ...item.block.metrics },
         }
-      : { id: item.id, text: item.text, metrics: { ...item.metrics } }),
+      : { id: item.id, parts: item.parts, metrics: { ...item.metrics } }),
     timer: machine.fifo.timer,
     metrics: {
       ctxWindow: machine.metrics.ctxWindow,

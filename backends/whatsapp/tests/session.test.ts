@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { Readable } from 'node:stream'
 import test from 'node:test'
 import { createMemoryKeyStore, disconnectCodeOf, isSdkMissing, loadBaileys, openSession, restoreAuth, SDK_MISSING_MESSAGE, sdkLoadError, socketOptions } from '../src/session.js'
 import type { BaileysModule, MemoryKeyStore, SessionEvents } from '../src/session.js'
@@ -12,7 +13,9 @@ interface FakeSocket {
   config: Record<string, unknown>
   handlers: Record<string, Array<(payload: unknown) => void>>
   user: { id: string; lid?: string; phoneNumber?: string } | undefined
-  sent: Array<{ jid: string; content: { text: string }; options: { messageId?: string } | undefined }>
+  sent: Array<{ jid: string; content: Record<string, unknown>; options: { messageId?: string; mediaUploadTimeoutMs?: number } | undefined }>
+  downloads: Array<{ message: unknown; type: string; options: unknown; ctx: unknown }>
+  reuploads: unknown[]
   groupMetadataCalls: string[]
   endCalls: number
   logoutCalls: number
@@ -25,6 +28,8 @@ function createFakeSocket(config: Record<string, unknown>): FakeSocket {
     handlers: {},
     user: { id: '8613800138000:2@s.whatsapp.net', lid: '123456789012@lid', phoneNumber: '8613800138000@s.whatsapp.net' },
     sent: [],
+    downloads: [],
+    reuploads: [],
     groupMetadataCalls: [],
     endCalls: 0,
     logoutCalls: 0,
@@ -39,9 +44,17 @@ function createFakeSocket(config: Record<string, unknown>): FakeSocket {
   }
   return Object.assign(socket, {
     ev,
-    async sendMessage(jid: string, content: { text: string }, options?: { messageId?: string }) {
+    async sendMessage(jid: string, content: Record<string, unknown>, options?: { messageId?: string; mediaUploadTimeoutMs?: number }) {
       socket.sent.push({ jid, content, options })
       return { key: { id: options?.messageId ? `SERVER-${options.messageId}` : 'SERVER-X' } }
+    },
+    async downloadMediaMessage(message: unknown, type: string, options: unknown, ctx: unknown) {
+      socket.downloads.push({ message, type, options, ctx })
+      return Readable.from([Buffer.from([1, 2]), Buffer.from([3])])
+    },
+    async updateMediaMessage(message: unknown) {
+      socket.reuploads.push(message)
+      return message
     },
     async groupMetadata(jid: string) {
       socket.groupMetadataCalls.push(jid)
@@ -242,16 +255,58 @@ test('session: messageStubType 等于协议库 CIPHERTEXT 枚举值的消息以 
   await other.session.end()
 })
 
-test('session: sendText 把调用方生成的 messageId 交给 sendMessage，返回平台给出的 id', async () => {
+test('session: send 把内容和 messageId 原样交给 sendMessage，返回平台给出的 id', async () => {
   const { session, socket } = await openWith(createFakeSdk())
-  const result = await session.sendText('123@g.us', 'hello', { messageId: 'ABCDEF', signal: new AbortController().signal })
+  const result = await session.send('123@g.us', { text: 'hello' }, { messageId: 'ABCDEF', signal: new AbortController().signal })
   assert.deepEqual(result, { key: { id: 'SERVER-ABCDEF' } })
   assert.deepEqual(socket.sent, [{ jid: '123@g.us', content: { text: 'hello' }, options: { messageId: 'ABCDEF' } }])
   // 等待期间 signal 中止：立即失败
   const controller = new AbortController()
-  const pending = session.sendText('123@g.us', 'late', { messageId: 'XYZ', signal: controller.signal })
+  const pending = session.send('123@g.us', { text: 'late' }, { messageId: 'XYZ', signal: controller.signal })
   controller.abort()
   await assert.rejects(pending, /aborted/)
+})
+
+test('session: 媒体内容连同 mediaUploadTimeoutMs 一起交给 sendMessage', async () => {
+  const { session, socket } = await openWith(createFakeSdk())
+  const stream = Readable.from([Buffer.from('png')])
+  await session.send('123@g.us', { document: { stream }, mimetype: 'application/pdf', fileName: 'x.pdf' }, { messageId: 'DOC1', signal: new AbortController().signal, mediaUploadTimeoutMs: 120_000 })
+  const sent = socket.sent[0]!
+  assert.equal(sent.jid, '123@g.us')
+  assert.equal((sent.content.document as { stream: Readable }).stream, stream)
+  assert.deepEqual([sent.content.mimetype, sent.content.fileName, sent.options], ['application/pdf', 'x.pdf', { messageId: 'DOC1', mediaUploadTimeoutMs: 120_000 }])
+})
+
+test('session: downloadMedia 用 stream 模式调 downloadMediaMessage，带上 signal 和重传请求；返回解密后的流', async () => {
+  const { session, socket } = await openWith(createFakeSdk())
+  const controller = new AbortController()
+  const message = { key: { id: 'M1', remoteJid: '123@g.us' }, message: { imageMessage: {} } }
+  const body = await session.downloadMedia(message, { signal: controller.signal })
+  const chunks: Buffer[] = []
+  for await (const chunk of body) chunks.push(chunk as Buffer)
+  assert.deepEqual(Buffer.concat(chunks), Buffer.from([1, 2, 3]))
+
+  const call = socket.downloads[0]!
+  assert.equal(call.message, message)
+  assert.equal(call.type, 'stream')
+  assert.deepEqual(call.options, { options: { signal: controller.signal } })
+  const ctx = call.ctx as { reuploadRequest: (stale: unknown) => Promise<unknown>; logger: unknown }
+  // 重传请求走 socket.updateMediaMessage；logger 是静默的 pino 形状对象，不是核心的 logger
+  assert.deepEqual(await ctx.reuploadRequest(message), message)
+  assert.deepEqual(socket.reuploads, [message])
+  assert.equal((ctx.logger as { level: string }).level, 'silent')
+})
+
+test('session: downloadMedia 在连接结束后立即 reject，等待期间 signal 中止也立即 reject', async () => {
+  const { session, socket } = await openWith(createFakeSdk())
+  // 让协议库的下载挂起，验证中止不等待它
+  ;(socket as unknown as { downloadMediaMessage: () => Promise<Readable> }).downloadMediaMessage = () => new Promise(() => undefined)
+  const controller = new AbortController()
+  const pending = session.downloadMedia({ key: {}, message: {} }, { signal: controller.signal })
+  controller.abort()
+  await assert.rejects(pending, /aborted/)
+  await session.end()
+  await assert.rejects(session.downloadMedia({ key: {}, message: {} }, { signal: new AbortController().signal }), /session closed/)
 })
 
 test('session: creds.update 的内容合并进内存里的 creds；end 只调用 socket.end，从不调用 logout', async () => {
@@ -355,7 +410,7 @@ test('restoreAuth: 内容不是有效的快照时抛错，错误信息含变量�
       (error: unknown) =>
         error instanceof Error &&
         error.message.includes('DSH_IMI_WHATSAPP_CREDENTIALS') &&
-        error.message.includes('node backends/whatsapp/login/login.js') &&
+        error.message.includes('node dist/backends/whatsapp/login/login.js') &&
         !error.message.includes('SECRET'),
       text,
     )

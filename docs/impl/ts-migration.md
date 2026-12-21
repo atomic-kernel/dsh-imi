@@ -13,12 +13,17 @@
 | 类型检查 | `strict: true` 全量 | 分级 strict 会留下隐性 any 债务；40 文件规模一次性收口成本可控 |
 | 文件策略 | 一次性重命名 44 个 `.mjs → .ts` | allowJs 渐进 = 长期混合态 + `checkJs` 双轨维护；项目小，一次性更便宜 |
 | 命令目录 | `src/input/command-catalog.mjs → .ts`，新增公开子路径导出 `./command-catalog` | 见 §3，两备选均被否决 |
-| 测试链 | tests 保持 `.mjs`，import 改指 `dist/`；`npm test` = build + test | 见 §5 |
+| 测试链 | tests 保持 `.mjs`，import 改指 `dist/`；`npm test` = build + test（**已被 §5.1 修订**：测试全面 TS 化，运行器统一 tsx） | 见 §5、§5.1 |
 | Node 版本 | engines `>=22` 不变，target ES2023 | 全部语法 Node 22 原生，无降级 emit |
 
 ## 1. 构建链
 
 ### 1.1 tsconfig（仓库根 `tsconfig.json`，已落盘）
+
+> **2026-12-19 起的当前值**：engines `^24.22.3 || >=26.13.1`、target/lib ES2024、`@types/node ~24.19.5`、
+> `build = node scripts/clean-dist.mjs && tsc -p tsconfig.build.json`、`rootDir: "."` 且 include 覆盖全部测试。
+> 本文其余数值是迁移当时的记录，以 `tsconfig.json` / `package.json` 为准。若按本节纪律给 `@deepseek-ai/dsh*`
+> 加 peer，应同时标 `peerDependenciesMeta.<name>.optional = true`（dsh-tui 做法），否则 npm 7+ 装 dsh-imi 时会尝试自动安装 dsh。
 
 ```json
 {
@@ -58,9 +63,13 @@
 - **strict 全家桶（不含 `noUncheckedIndexedAccess` / `exactOptionalPropertyTypes`）**：
   后两者对存量行为等价迁移的 churn 收益不成比例（数组下标与可选字段在现
   实里都有不变式担保），不启用，记为后续可选收紧项。
-- **零 DSH import 纪律**：不新增任何 DSH/Cordis 类型包依赖。宿主面全部用
-  本地 interface（见 §4）。`@types/node` 是 Node 内置 API 的声明，不是 DSH
-  依赖，且只在 devDependencies。
+- **DSH import 纪律（2026-12-19 放宽）**：允许 import `@deepseek-ai/*` 等 DSH 依赖，但 bare 包名
+  必须在 package.json 的某个依赖段声明——`@deepseek-ai/dsh*` 走 `peerDependencies`（宿主兼容门
+  按运行时 dsh 版本校验），裸 node 的测试需要 `devDependencies`。宿主在 dsh 进程内会把自己的
+  依赖闭包路由给 profile 插件（[research](../research/dsh-profile-resolution.md)），`npm test`
+  没有这层拦截。宿主面仍全部用本地 interface（见 §4）。`@types/node` 是 Node 内置 API 的声明，
+  不是 DSH 依赖，且只在 devDependencies。原「零 DSH import」由 `foundation-imports` 源码扫描
+  强制，现改为声明检查。
 
 ### 1.2 依赖与脚本
 
@@ -212,9 +221,10 @@ export function loadBackend(name: string, importModule?: (url: string) => Promis
 `config: unknown` 是合同现实（扁平 row config，各 backend 自校验）；
 `assertBackendModule` 的运行时校验保留（类型不取代 fail-fast）。
 
-### 3.4 宿主面本地类型（零 DSH import 纪律）
+### 3.4 宿主面本地类型
 
-不引入 DSH/Cordis 类型包。`src/host.ts` 集中定义宿主面合同（单一职责：
+宿主面不引入 DSH/Cordis 类型包（import 其它 DSH 依赖是允许的，见 §1.1）。
+`src/host.ts` 集中定义宿主面合同（单一职责：
 「宿主形状」只有这一个家），成员以**实际使用面**为准：
 
 ```ts
@@ -274,6 +284,44 @@ command, args, signal)`、`agents.create(options)`、`skills.list(view)`），
 - `test:l4` 同样前置 `npm run build`（L4 经真实 dsh profile 按包名加载插件，
   解析走 package exports → dist）。
 - backends/*/tests、tools/*/tests import 的是**各自** src（非根 src），零改动。
+
+### 5.1 修订（2026-12-18）：测试链全面 TS 化，运行器统一 tsx
+
+backend TS 化（`387b7a2` / `06a87d5`）之后，backend 测试已是 `.test.ts`：由 tsx 直接运行
+源码、经根 tsconfig 类型检查。核心 / 验收 / L4 / tools 的测试仍是 `.mjs`、零类型检查——
+两套策略并存，且 §5 否决 tsx 的前提（「新 dev 依赖 + 新转译语义面」）已不成立。
+本修订把剩余测试全部迁为 TypeScript，§5 的「tests 保持 `.mjs`」自此作废。
+
+| 决策点 | 选择 | 理由 |
+| --- | --- | --- |
+| 范围 | `tests/**`、`tools/fake-gateway/**` 全部 `.mjs → .ts`（含 helper 与 L4 的模型插件）；`scripts/*.mjs` 保持 JS | scripts 被 L4 以 `process.execPath` 不带 tsx 拉起，也被用户直接运行 |
+| 运行器 | tsx 全统一：`test:core` / `test:backends` / `test:l4` 均 `node --import tsx/esm --test` | 与 backend 测试同一约定；Node 原生 strip-types 要求 `.ts` 说明符，与 NodeNext 的 `.js` 约定分叉 |
+| 类型检查 | 根 `tsconfig.json` include 增 `tests/**`、`tools/*/src|tests/**`；`tsconfig.build.json` 排除 `tests`、`tools` | 测试只检查不编译，不进 dist |
+| 类型来源 | 运行时值仍从 `dist/` 导入；类型 `import type … from '../../src/…js'` | 类型导入运行时被擦除；取源码树类型不依赖 dist 已构建，编辑器始终新鲜 |
+| 反例测试 | 实参故意错型：上一行 `// @ts-expect-error 原因`（自过期）；整体假对象 / shim：`as unknown as T` + 一句注释；同一文件反复出现的「故意越出声明类型」（如队列不校验 marker 种类）收口为一个带单次 cast 的本地构造器 | 禁 `as any` / `@ts-ignore` / `@ts-nocheck`；运行时 fail-fast 校验与类型两层并存（§4.3） |
+| 假对象 | 以 `src/host.ts` 等导出接口为基底（`FakeAgent extends Agent` + spy 字段、`Omit<Core,'inspect'> & {…}` 收窄 `unknown` 视图），只在交给 core 的接缝 cast 一次 | 检查的是假对象 ↔ 核心的一致性；假对象 ↔ 真实 DSH 仍由 L4 兜底 |
+| 无类型 JS 脚本 | `scripts/setup-profile.mjs` 的使用面在 `tests/types/setup-profile.d.ts` 以通配 ambient 声明补齐 | 不开 allowJs（§2 已否决），不在 `scripts/` 旁放声明文件 |
+| 源码扫描 | `foundation-imports` 的零 DSH import 扫描扩到 `tests/`、`tools/`（后改为「须声明」检查，见 §1.1） | `import type` 让类型级 DSH import 成为可能，纪律随之扩展 |
+
+「测的就是发布的」性质：核心 / L4 测试的运行时值仍取自 `dist/`，但 tsx 进入加载链；纯 Node
+加载 `dist` 的路径仍由 `prepublishOnly`（`npm test`）与 L4 覆盖。L4 的模型插件
+（`tests/l4/model/plugin.ts`）由进程内启动的真实 DSH 经主线程 `import(url)` 加载，tsx 钩子
+同样覆盖。子进程拉 `.ts`（fake-gateway 的 CLI 测试）须带解析为绝对路径的 `--import tsx/esm`
+（同 backends/README §3 的既有约束）。
+
+执行结果（2026-12-19 实测回填）：
+
+- 改名 148 个 `.mjs → .ts`（tests 138 + tools 10），30 138 → 33 568 行；新增
+  `tests/types/setup-profile.d.ts`。
+- `tsc -p tsconfig.json`（strict，含全部测试）：**0 错误**。
+- `npm test`：核心 + 验收 + tools **1153 / 1152 pass / 1 skipped**，backend **945 / 944 / 1**，
+  与迁移前基线逐文件一致（148 个文件的 `test(` 数逐一相同；assert 无减少，+141 全部是为
+  收窄类型新增的 `assert.ok` 不变量断言）。`npm run test:l4`：**125 / 124 / 1 fail**，唯一
+  失败仍是环境原因（dsh-tui@latest 与本机 dsh 版本不兼容，插件管理器拒装），与迁移无关。
+- 类型纪律：`@ts-expect-error` 51 处（全部带原因注释）、`as unknown as` 142 处（集中在
+  render 测试只带 render 所读字段的块字面量、只实现部分成员的假 ctx / SDK shim）、
+  非空断言约 115 处（紧邻断言保证，带注释）；`as any` / `: any` / `@ts-ignore` /
+  `@ts-nocheck` / DSH import 均 **0**。
 
 ## 6. package.json 变更
 

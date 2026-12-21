@@ -1,5 +1,7 @@
 # dingtalk backend 设计
 
+> **媒体切换（2026-12）**：本 backend 已按 [backend 合同 §16](../../../../docs/design/backend-contract.md) 切为 Bubble——`input(bubble, quote?)`，入站引用作为独立 quote 气泡交给核心（不加 `> `）；`imi_backend_send(bubble)` 逐部件发送（文字走 sessionWebhook，图片 / 文件走服务端 API）。文中 `quoteBlock` / `buildQuote` / `input(quote + body)` / `send(text)` / “非字符串入参”的描述为切换前写法；图片 / 文件收发与引用带图的实现见 [§13](#13-媒体与引用设计2026-12-20-追加)（已实现，与伪码的出入记在 §13.11），事实依据在[研究 §9](../research/dingtalk.md#9-媒体与引用开放平台事实与参考2026-12-20-补查)。
+
 > 状态：设计稿第 2 版，已按审核意见修订（删除 `botName` 配置键、统一 Webhook 缺失的处理、连接循环挂 catch、
 > 补全 SDK 的 console 输出、补子域用例、压缩篇幅）；实现与测试另起。凭据环境变量改名与群聊里剔除 @机器人 的变更见
 > [`dingtalk-env-credentials.md`](dingtalk-env-credentials.md)，本文的相关章节已按它同步。依据：[backend 合同](../../../../docs/design/backend-contract.md)、
@@ -28,7 +30,7 @@
 
 不支持（写进用户 README 的「限制」）：
 
-- 入站的图片、文件、语音、视频、富文本（`richText`，即使含文字）：一律忽略，不调用 `input`。
+- 入站的视频（忽略，不调用 `input`）；语音只取钉钉的识别文本（`[语音转写] …`），不下载语音本身；图片 / 富文本 / 文件进入输入（§13）。
 - 互动卡片、卡片回调、流式更新、消息编辑与撤回、表情回应。
 - 出站时 @ 用户、「出站引用」（回复最后一条输入）。
 - 话题：钉钉的机器人回调里没有话题维度。
@@ -79,28 +81,31 @@ backends/dingtalk/
 │  ├─ config.ts     配置解析：校验 backend 键、从环境变量读凭据与机器人名称
 │  ├─ inbound.ts    纯函数：回调载荷的过滤与加工（会话类型、@ 判定、剔除 @名字、引用块）
 │  ├─ outbound.ts   纯函数：出站请求体、分段上限、Webhook 地址校验、发送结果的分类
+│  ├─ api.ts        钉钉服务端 API 的纯 HTTP 层：token 缓存、下载地址、下载、multipart 上传、接口方式发送（§13）
 │  ├─ util.ts       共用的小工具：非空字符串、对象判断、错误原因
-│  └─ runtime.ts    有状态部分：连接循环、回调处理、白名单、去重、固定窗口、发送、回执、停止
+│  └─ runtime.ts    有状态部分：连接循环、回调处理、白名单、去重、固定窗口、入站媒体下载、逐部件发送、回执、停止
 ├─ login/
 │  └─ check.ts      凭据检查脚本（编译为 check.js）
 └─ tests/
    ├─ helpers.ts    fake SDK、fake fetch、回调载荷构造器
-   ├─ inbound.test.ts / outbound.test.ts / config.test.ts / login-check.test.ts
-   ├─ runtime.test.ts
+   ├─ inbound.test.ts / outbound.test.ts / api.test.ts / config.test.ts / login-check.test.ts
+   ├─ runtime.test.ts / runtime-media.test.ts
    └─ index.test.ts
 ```
 
 | 文件 | 职责 | 导出 |
 |---|---|---|
-| `index.ts` | `imi_backend_start`：校验 `context.logger` / `context.input`（缺则抛错）→ 拒绝二次启动 → `parseConfig` → `await import('dingtalk-stream')`（失败则抛出带安装提示的错误）→ `createRuntime(...)` → `runtime.start()`；任何一步失败都不留下 runtime。`imi_backend_stop`：清空实例并调用 `stop()`。`imi_backend_send`：没有实例时返回 `false`，否则转给 `runtime.send(text)` | `imi_backend_start`、`imi_backend_stop`、`imi_backend_send`（仅此三个） |
+| `index.ts` | `imi_backend_start`：校验 `context.logger` / `context.input` / `context.stage`（缺则抛错）→ 拒绝二次启动 → `parseConfig` → `await import('dingtalk-stream')`（失败则抛出带安装提示的错误）→ `createRuntime(...)` → `runtime.start()`；任何一步失败都不留下 runtime。`imi_backend_stop`：清空实例并调用 `stop()`。`imi_backend_send`：没有实例时返回 `false`，否则原样转给 `runtime.send(bubble)` | `imi_backend_start`、`imi_backend_stop`、`imi_backend_send`（仅此三个） |
 | `config.ts` | 读取 §6 的全部键与环境变量；非法值抛出带键名或变量名的错误，错误信息不含凭据的值 | `parseConfig(raw, env)`、`DEFAULT_CLIENT_ID_ENV`、`DEFAULT_CLIENT_SECRET_ENV`、`USER_NAME_ENV`、`type BackendConfig` |
-| `inbound.ts` | `parseInbound(message, botName)`：按平台规则过滤回调载荷并产出一条入站消息，设置了机器人名称（`botName` 非 `null`）时先剔除群聊正文里的 `@名字`；`stripBotMention(text, botName)`：剔除规则本身；`quoteBlock(message)`：把被引用的消息变成 `> ` 行 | `parseInbound`、`stripBotMention`、`quoteBlock`、`type Inbound` |
-| `outbound.ts` | `messageBody(chunk, markdown)`：生成 `msgtype` 与正文；`normalizeWebhook(url)`：校验并规范化 Webhook 地址（缺失也在这里拒绝）；`classifyResponse(status, body)`：把平台响应归为成功或带原因的失败；`CHUNK_MAX` | `messageBody`、`normalizeWebhook`、`classifyResponse`、`CHUNK_MAX` |
+| `inbound.ts` | `parseInbound(message, botName)`：按平台规则过滤回调载荷并产出一条入站消息（正文 + 媒体引用 + 引用快照，§13.3 / §13.5），设置了机器人名称（`botName` 非 `null`）时先剔除群聊正文里的 `@名字`；`stripBotMention(text, botName)`：剔除规则本身；`parseContent` / `downloadCodeOf` / `mediaOf` / `quoteOf`：消息形状 → `MediaRef[]` / `Quote` | `parseInbound`、`stripBotMention`、`parseContent`、`downloadCodeOf`、`mediaOf`、`quoteOf`、`QUOTE_MAX`、`VOICE_TRANSCRIPT_PREFIX`、`type Inbound`、`type MediaRef`、`type Quote` |
+| `outbound.ts` | `messageBody(chunk, markdown)`：生成 `msgtype` 与正文；`normalizeWebhook(url)`：校验并规范化 Webhook 地址（缺失也在这里拒绝）；`classifyResponse(status, body)`：把平台响应归为成功或带原因的失败；`CHUNK_MAX`；媒体相关（§13.6）：`robotMessageBody`、`classifyRobotSend`、`imageContentType`、`fileTypeOf` 与常量 `API_TIMEOUT_MS` / `DOWNLOAD_TIMEOUT_MS` / `MEDIA_BUDGET_MS` / `IMAGE_MAX_BYTES` / `FILE_MAX_BYTES` | 同左 |
 | `util.ts` | 各模块共用的小工具与平台常量 | `isRecord`、`nonEmpty`、`numOf`、`prop`、`reasonOf`、`TOPIC_ROBOT` |
-| `runtime.ts` | `createRuntime({ config, logger, input, sdk, fetchImpl })` → `{ start, stop, send }`。连接循环、白名单过滤、可被 `stop` 中断的等待都在这里。不导入 SDK，也不直接使用全局 `fetch` | `createRuntime`、`type Runtime` |
+| `runtime.ts` | `createRuntime({ config, logger, input, stage, sdk, fetchImpl })` → `{ start, stop, send }`。连接循环、白名单过滤、可被 `stop` 中断的等待、入站媒体在到达序链上的下载、逐部件发送都在这里。不导入 SDK，也不直接使用全局 `fetch`；磁盘只读（出站上传的 `stat` / `createReadStream`） | `createRuntime`、`type Runtime`、`type Input`、`type Logger`、SDK 的结构类型 |
+| `api.ts` | 钉钉服务端 API 的纯 HTTP 层（§13.2）：access token（唯一的状态：一个内存缓存）、下载地址、下载 GET、multipart 流式上传、接口方式发送；`timedSignal` 是可被假时钟推进的超时信号。无日志、无磁盘；错误一律抛 `ApiError` | `createApi`、`ApiError`、`timedSignal`、`type DingtalkApi` |
 
-不建的抽象：没有「平台接口」层，`runtime.ts` 直接构造 SDK 的 client、直接调用 `fetch`；没有事件系统或状态机，
-连接、入站、发送都是顺序代码。旧版的 `src/*.mjs` 在实现阶段整体替换。
+不建的抽象：没有事件系统或状态机，连接、入站、发送都是顺序代码；`runtime.ts` 直接构造 SDK 的 client，
+sessionWebhook 直接调 `fetch`，服务端 API 的五个端点集中在 `api.ts`（§13 追加，token 缓存放在那里）。
+旧版的 `src/*.mjs` 在实现阶段整体替换。
 
 ## 4. 入站数据流
 
@@ -595,3 +600,492 @@ Markdown 共用：
 与旧版实现（`src/*.mjs`）的差异：回复不再获取 access token（删 `apiBaseUrl`）；Markdown 按 `markdown` 配置切换类型；
 分段改用共享的 `segment.ts`；连接循环每次尝试新建 client，认证错误不再停止重试；不再剔除开头的 `@词`；回执可以与
 在途的 `send` 同时发送；入站不再因为 Webhook 已过期而丢弃消息；空字符串的 `send` 返回 `true`；新增 `login/check.ts`。
+
+## 13. 媒体与引用设计（2026-12-20 追加）
+
+> 状态：**已实现（2026-12-20）**。lead 已定的条目在 §13.1；拍板结果在 §13.10；与下文伪码的出入记在 §13.11。
+> 事实依据是 [研究 §9](../research/dingtalk.md#9-媒体与引用开放平台事实与参考2026-12-20-补查)
+> （下文 `[S39]`–`[S50]` 沿用该文编号，`[S10]` / `[S20]` / `[S27]` / `[S31]` 是 §7 的旧编号；`SDK` 指已安装的 `dingtalk-stream@2.1.4`）。
+> 合同条款：[backend 合同 §1 / §2 / §5 / §6 / §16](../../../../docs/design/backend-contract.md)；总设计
+> [media.md §4.1 / §5.4 / §6](../../../../docs/design/media.md)。组织方式与
+> [qq §12](../../qq/docs/design/qq.md#12-媒体与引用设计2026-12-20-追加)、
+> [wecom §11](../../wecom/docs/design/wecom.md#11-媒体与引用设计2026-12-20-追加)、
+> [telegram §11](../../telegram/docs/design/telegram.md#11-媒体与引用设计2026-12-20-追加) 对齐，便于对照；
+> 本节只写钉钉特有的部分，§0～§12 描述的文字收发行为不变（§3 的 `Inbound` 形状、§4.1 第 9 步 `dispatch`、§5.1 的 `send` 签名按下文扩展）。
+>
+> **与 lead 第 3 条的一处出入**（研究 §9.6）：`sessionWebhook` 属于 Webhook 方式，官方消息类型表对图片 / 文件标 ❌；
+> `sampleImageMsg` / `sampleFile` 只是接口方式（主动发送 API）的 `msgKey`。所以出站媒体**不能**经 sessionWebhook，必须新增
+> access token 缓存并走 `/v1.0/robot/groupMessages/send`（群）/ `/v1.0/robot/oToMessages/batchSend`（单聊）——dsh-im 也是这样做的 [S10]。
+> 这是拍板点 1。
+
+### 13.1 已定（lead 拍板）
+
+1. **一条消息一次 `input`，不合并**。按研究 §9.2 的消息形状映射：
+   - `picture` 消息与 `richText` 里的图片条目（`downloadCode` / `pictureDownloadCode`）→ 经钉钉下载接口取字节 →
+     `{ type:'image', data }`（整读——图片本就整读，media.md §4.1；不填 `mediaType`，核心按魔数嗅探）；
+   - `file` 消息（`downloadCode`）→ 下载流原样 `context.stage(name, stream)` → `{ type:'file', path, name }`；
+   - `richText` 的文字条目按序用 `\n` 连接成一个 text 部件；`text` 消息照常；
+   - `audio`：平台给了语音识别文本 `recognition` 就取为正文（拍板点 2），没有则整条忽略；`video` 与其它类型不进输入。
+2. **引用**：沿用现有来源（`text.isReplyMsg === true` + `text.repliedMsg` 快照，§4.4）；被引用消息的图片 / 文件
+   **能取到下载码就下载进 quote 气泡**（真机已确认快照带 `downloadCode`，研究 §9.5），取不到就留一行占位；被引用的语音 / 视频不下载。
+3. **出站**：image / file 先 `POST /media/upload`（multipart，拿 `media_id`）再经**接口方式**发 `msgKey: sampleImageMsg` /
+   `sampleFile`（不是 sessionWebhook，见本节开头的出入）；文字照常走 sessionWebhook；**无 caption 合并**；失败原位占位继续、返回 `true`。
+4. **上传形态**：`/media/upload` 是 multipart（研究 §9.7 / §9.8），**流式**——复用 telegram 的手工 multipart 并上提到
+   `backends/shared/src/multipart.ts`（拍板点 3，迁移方案与影响面见 §13.2）；不触发合同 §1 的整读例外，只做 `stat` 预检（0 字节 / > 20 MB → 占位）。
+5. **过滤**（白名单 / 群 `isInAtList` / 窗口 / `/set-window-here` 识别）全部在同步段完成，通过后才下载 / `stage`。
+6. **不做**：语音 / 视频的下载与收发、卡片、重试、断点、清理、下载码预取 / 去重、`media_id` 缓存复用、出站引用。
+
+### 13.2 模块与类型
+
+| 文件 | 改动 |
+|---|---|
+| `backends/shared/src/multipart.ts`（**新，从 telegram 上提**） | `multipartBody(fields, file)` 与 `UploadFile` 从 `backends/telegram/src/multipart.ts` **原样搬入**（约 75 行，不改逻辑；文件头注释改为「Hand-built multipart/form-data for platform uploads」并引用 telegram §11.6 / dingtalk §13.6）。**迁移影响面**：① telegram `src/api.ts:8-10` 的 `import { multipartBody, type UploadFile } from './multipart.js'` 改为 `from '../../shared/src/multipart.js'`，再导出不变；② telegram `src/multipart.ts` 删除；③ telegram `tests/multipart.test.ts:4` 改 import 路径后**搬到** `backends/shared/tests/multipart.test.ts`（`npm run test:backends` 的 glob `backends/*/tests/*.test.ts` 自动覆盖）；④ `backends/README.md` §2 的目录树与 §5 末尾加一句说明；⑤ telegram 设计 §11.6 / §11.11 与调研 §9.5 里「`src/multipart.ts`」的路径加注「已上提」。不改 telegram 的运行行为，`backends/shared/src/bubble.ts` 不变 |
+| `src/inbound.ts` | `Inbound` 多 `media`、`robotCode`、`group`、`userId`，`quote: string` 改为 `quote: Quote \| null`；新增 `MediaRef`、`Quote`、`parseContent`、`downloadCodeOf`、`mediaOf`、`quoteOf`；`parseInbound` 第 3 步接受 `picture` / `richText` / `file` / `audio`；丢弃条件从 `body === ''` 改为 `body === '' && media.length === 0`；`richTextOf` 的条目类型多认 `msgType`（引用快照用 `msgType` / `content`） |
+| `src/api.ts`（**新**） | 钉钉服务端 API 的纯 HTTP 层：无日志、无磁盘；`createApi({ clientId, clientSecret, fetchImpl })` → `{ accessToken, fileDownloadUrl, openDownload, uploadMedia, sendRobotMessage }`。token 缓存是它唯一的状态。错误一律抛 `ApiError`（`message` 不含 URL / token / secret） |
+| `src/outbound.ts` | 新增 `IMAGE_MAX_BYTES` / `FILE_MAX_BYTES`（20 MiB）、`API_TIMEOUT_MS`、`imageContentType(name)`、`fileTypeOf(name)`、`robotMessageBody(target, msgKey, msgParam)`；现有导出不变 |
+| `src/runtime.ts` | `Runtime.send(text)` → `send(bubble)`；`createRuntime` 多 `stage: StageFn` 与三个测试缝 `apiTimeoutMs?` / `downloadTimeoutMs?` / `mediaBudgetMs?`；`Target` 多 `robotCode` / `group` / `userId`；到达序 Promise 链（§13.4）；新增 `processInput` / `bubbleOf` / `pushText` / `downloadPlaceholder` / `download` / `uploadFile` / `sendMedia` / `deliverText`；`post` 仍只用于 sessionWebhook 文字；`stop()` 中止在途下载 / 上传 |
+| `src/index.ts` | `createRuntime({ …, stage })`（`stage` 已在 start 校验）；`imi_backend_send(bubble)` 直接 `runtime.send(bubble)`，删掉 `bubbleToText` 的 import |
+| `src/config.ts` | 不变 |
+
+类型（`inbound.ts`）：
+
+```ts
+/** 一条消息里的一个媒体项。`downloadCode === null`：回调没给下载码，按下载失败占位。 */
+export interface MediaRef { kind: 'image' | 'file'; downloadCode: string | null; name?: string /* 仅 file：content.fileName */ }
+/** 被引用消息：text 已归一 / 截断（§4.4）；media 是它的图片 / 文件（语音 / 视频不算）。 */
+export interface Quote { text: string; media: MediaRef[] }
+export interface Inbound {
+  readonly conversationId: string
+  readonly senderId: string | null          // 白名单用：senderStaffId ?? senderId（不变）
+  readonly body: string                     // 剔 @名字、trim 之后；纯媒体消息为空串
+  readonly media: MediaRef[]                // 正文媒体，顺序见 §13.3
+  readonly quote: Quote | null              // 没有可用引用时 null
+  readonly webhook: string
+  readonly expiresAt: number | null
+  readonly group: boolean
+  readonly userId: string | null            // senderStaffId 原值（不回退 senderId）；单聊出站媒体的目标
+  readonly robotCode: string | null         // 回调的 robotCode；下载 / 上传后的发送都要它
+}
+/** content 可能是对象、JSON 字符串（原生 file 夹具）或缺失（研究 §9.2）。 */
+function parseContent(value: unknown): Record<string, unknown> | null
+/** `downloadCode ?? pictureDownloadCode`（研究 §9.2）。 */
+function downloadCodeOf(value: unknown): string | null
+/** msgtype + content → 媒体引用；对正文与引用快照都适用（§13.3 / §13.5）。 */
+export function mediaOf(msgtype: string, content: Record<string, unknown> | null): MediaRef[]
+/** 引用快照 → Quote；`isReplyMsg !== true` 或没有文字也没有媒体时 null。 */
+export function quoteOf(message: unknown): Quote | null
+```
+
+类型（`api.ts`）：
+
+```ts
+export interface RobotTarget { robotCode: string; group: boolean; openConversationId?: string; userId?: string }  // 群：前者；单聊：后者
+export interface DingtalkApi {
+  /** 新版 token 接口 + 缓存（提前 60 秒刷新、并发合并）；每次请求 ≤ apiTimeoutMs。 */
+  accessToken(): Promise<string>
+  /** POST /v1.0/robot/messageFiles/download { downloadCode, robotCode } → downloadUrl（http 升级为 https）。 */
+  fileDownloadUrl(token: string, downloadCode: string, robotCode: string): Promise<string>
+  /** GET downloadUrl，redirect: follow；只检查状态，正文流交给调用方（signal 覆盖整个正文）。 */
+  openDownload(url: string, signal: AbortSignal): Promise<Response>
+  /** POST /media/upload?access_token=&type= ，multipart 流式（共享 multipartBody），→ media_id。 */
+  uploadMedia(token: string, type: 'image' | 'file', file: UploadFile, signal: AbortSignal): Promise<string>
+  /** 接口方式发送：群 groupMessages/send，单聊 oToMessages/batchSend；errcode / code 非 0 或 non-2xx 抛 ApiError。 */
+  sendRobotMessage(token: string, target: RobotTarget, msgKey: string, msgParam: Record<string, unknown>, signal: AbortSignal): Promise<void>
+}
+```
+
+`createRuntime` 的新注入（`import type { StageFn } from '../../../src/backends.js'`）：`stage: StageFn`；可选测试缝
+`apiTimeoutMs?` / `downloadTimeoutMs?` / `mediaBudgetMs?`，缺省即下表常量（不进配置）。`fetchImpl` 现有的注入同时用于
+sessionWebhook、服务端 API 与下载（测试一个 fake 覆盖全部）。
+
+新增常量（`outbound.ts` / `runtime.ts`，与 §6 同样不做成配置）：
+
+| 常量 | 值 | 说明 |
+|---|---|---|
+| `API_TIMEOUT_MS` | 15 000 | 三个小 JSON 请求（token、下载地址、接口方式发送）各自的上界；dsh-im 的默认值也是 15 s [S10] |
+| `DOWNLOAD_TIMEOUT_MS` | 60 000 | 入站 GET `downloadUrl`「响应头 + 正文流」的总上界（与 telegram / feishu / qq / wecom 一致）；图片的 `arrayBuffer()` 与文件的 `stage` 都在它之内；每个媒体各自计时 |
+| `MEDIA_BUDGET_MS` | 120 000 | 每个出站媒体部件给本次 `send` 追加的截止时间：`stat` + token + multipart 上传 + 接口方式发送（拍板点 4） |
+| `IMAGE_MAX_BYTES` / `FILE_MAX_BYTES` | 20 MiB | 平台上限「20MB」（研究 §9.7）；按 1024² 解释（更宽），平台若按十进制卡，多出的 4.8% 由平台拒绝 → 占位兜底 |
+| `UPLOAD_URL` | `https://oapi.dingtalk.com/media/upload` | 旧版 oapi 域（研究 §9.7） |
+| `API_BASE` | `https://api.dingtalk.com/` | `v1.0/oauth2/accessToken`、`v1.0/robot/messageFiles/download`、`v1.0/robot/groupMessages/send`、`v1.0/robot/oToMessages/batchSend` |
+
+### 13.3 入站：消息形状 → 气泡
+
+`parseInbound` 的第 1、2、4、6 步不变（§4.2：对象 / 会话类型 / 群 `isInAtList`、机器人自己、`conversationId`）；第 3、5 步改为：
+
+| 步骤 | 条件 | 结果 |
+|---|---|---|
+| 3 | `msgtype` ∉ {`text`, `picture`, `richText`, `file`, `audio`}（含 `video`） | 忽略 |
+| 3 | `content = parseContent(message.content)`；`body`：`text` → `text.content`（非字符串按空）；`richText` → `richTextOf(content.richText) ?? ''`；`audio` → `nonEmpty(content.recognition) ?? ''`（拍板点 2）；`picture` / `file` → `''` | |
+| 3 | `media = mediaOf(msgtype, content)`（下表） | |
+| 5 | 群聊且设置了机器人名称时剔除 `@名字`，然后 `trim`；**`body === '' && media.length === 0`** 才丢弃 | 纯图片 / 纯文件 / 只有转写的语音都是有效输入（合同 §5） |
+
+`mediaOf(msgtype, content)`（正文与引用快照共用）：
+
+| msgtype | → `MediaRef[]` |
+|---|---|
+| `picture` | `[{ kind:'image', downloadCode: downloadCodeOf(content) }]`——缺码仍产出（`null`），留给下载阶段占位 |
+| `richText` | `richText[]` 里 `type === 'picture'`（`type ?? msgType` 归一后）的条目各一个 `{ kind:'image', downloadCode: downloadCodeOf(entry) }`，顺序 = 数组顺序；文本条目已进 `body` |
+| `file` | `[{ kind:'file', downloadCode: downloadCodeOf(content), name?: nonEmpty(content.fileName) }]` |
+| 其它 | `[]` |
+
+- **文字在前、媒体在后**：richText 虽然是有序数组，但「文字与图片交错」没有官方示例证实（官方示例只有「一段文字 + 一张图」[S20]），
+  且 `bubble[0]` 是 text 才能让 `/status` + 图得到 `[错误] 命令不接受附件。`、让 `/pending add 看看这个` + 图走投递路径（media.md §4.5）——
+  与 qq §12.3 / wecom §11.3 / telegram §11.3 同一取舍。
+- 群里 @机器人 发**文件 / 语音 / 视频**，平台根本不会推给机器人（研究 §9.2 [S20][S39]），本 backend 不需要特判；真推来了按同一规则处理（私聊规则）。
+- `/set-window-here` 的识别仍看 `body`（剔除 @名字、trim 之后），带图也算命令，媒体不下载（与 qq / wecom 一致）。
+
+| 消息形状 | `body` | `media` | `input` 的气泡 | 备注 |
+|---|---|---|---|---|
+| 纯文本 | `content` | `[]` | `[text]` | 与今天相同 |
+| 私聊纯图片（`picture`） | `''` | `[image]` | `[image]`（`data` 是下载字节，无 `mediaType` / `name`） | 有效输入，固定窗口 |
+| 富文本：字 + 图 | 字 | `[image]` | `[text, image]` | 群里 @机器人 的 richText 同样处理（已剔除 `@名字`） |
+| 富文本：图 + 字 + 图 | 两段字用 `\n` 连 | `[image, image]` | `[text, image, image]` | 文字合并在前，图按数组顺序 |
+| 私聊纯文件（`file`） | `''` | `[file(name)]` | `[file]`（`path` 来自 `stage`，`name` 来自 `content.fileName`，缺省 `'file'`） | |
+| 语音 + 转写（`audio.recognition`） | 转写 | `[]` | `[text(转写)]` | 今天是整条忽略（拍板点 2） |
+| 语音无转写 | `''` | `[]` | 忽略 | |
+| 视频 | — | — | 忽略 | 第 3 步 |
+| 图片下载失败 / 缺下载码 / 回调无 `robotCode` | 字 | `[image]` | `[text('字\n[图片: 平台不支持下载]')]` | 占位与相邻文字合并（`pushText`）；原因只进日志 |
+| 纯图下载失败 | `''` | `[image]` | `[text('[图片: 平台不支持下载]')]` | 仍调用 `input`、仍固定窗口（用户确实发了东西） |
+| 文件下载失败 | `''` | `[file]` | `[text('[文件 x.pdf: 平台不支持下载]')]` | `name` 缺省 `file` |
+| 正文恰为 `/set-window-here`（可带图） | 命令 | — | 不调 `input`，媒体不下载 | §4.5 同步段截获 |
+| 引用一张图 +「这是什么」 | 字 | `[]` | `input([text], [image])` | §13.5：quote 气泡就是被引用的图 |
+| 引用一段字 + 一个文件 +「对比下」 | 字 | `[]` | `input([text], [text(引用字), file])` | §13.5 |
+
+### 13.4 入站：到达序链、token 与下载 / stage
+
+**到达序 Promise 链。** 今天 `onCallback` 从入口到 `input()` 全程同步（§4.1）。下载是异步的，合同 §2 要求「异步处理仍按到达序
+调用 `input`」，所以把「下载 → stage → input」放进一条链。`onCallback` 本身**仍同步**（SDK 在 WebSocket 帧回调里同步调它）：
+ACK、去重、过滤、窗口固定、命令截获都留在这个同步段，只有已接受的消息才进链：
+
+```ts
+let inboundTail: Promise<void> = Promise.resolve()      // createRuntime 体内建一次
+// stopSignal 已有（§5.4 的 stopController.signal）；stop() 时 abort 即可中止在途下载
+
+function dispatch(inbound: Inbound, webhook: string): void {     // 同步，签名不变
+  if (stopped) return
+  const target: Target = { webhook, expiresAt: inbound.expiresAt, robotCode: inbound.robotCode, group: inbound.group, userId: inbound.userId }
+  if (inbound.body === SET_WINDOW_HERE) {                        // 媒体不下载（§4.5）
+    pin = { conversationId: inbound.conversationId, target }
+    log('info', '窗口已由 /set-window-here 固定')
+    sendReceipt(target)
+    return
+  }
+  if (pin !== null && pin.conversationId !== inbound.conversationId) return   // 其它聊天：静默忽略
+  if (pin === null) pin = { conversationId: inbound.conversationId, target }  // 首条有效输入自动固定
+  pin.target = target
+  inboundTail = inboundTail
+    .then(() => processInput(inbound, target))                    // 全部过滤已通过，这里才下载（合同 §16）
+    .catch((error) => log('warn', `处理入站消息失败：${reasonOf(error)}`))
+}
+
+async function processInput(inbound: Inbound, target: Target): Promise<void> {
+  const quote = inbound.quote === null ? undefined : await bubbleOf(inbound.quote.text, inbound.quote.media, inbound.robotCode)
+  const bubble = await bubbleOf(inbound.body, inbound.media, inbound.robotCode)
+  if (stopped || bubble.length === 0) return                     // stop 之后不再 input；占位保证非空
+  callCore(bubble, quote === undefined || quote.length === 0 ? undefined : quote)
+}
+```
+
+链保证一条处理完（含 token、下载、`stage`、`input`）才处理下一条；代价是 media.md §2.1 已接受的：一个大文件的下载会推迟同一 backend
+之后的输入。`/set-window-here` 的截获与回执在同步段，不经链；正在下载的那条消息在到达时就已被接受（窗口判定用的是当时的 `pin`），照常进 `input`。
+
+**段 → 气泡**（与 qq §12.4 同骨架）：
+
+```ts
+/** 文字（非空时）在前、媒体按序在后；任一媒体失败只让它变成一行占位文字，与前面的文字合并。 */
+async function bubbleOf(text: string, refs: readonly MediaRef[], robotCode: string | null): Promise<Bubble> {
+  const parts: BubblePart[] = text === '' ? [] : [{ type: 'text', text }]
+  for (const ref of refs) {
+    if (stopped) break
+    try { parts.push(await download(ref, robotCode)) }
+    catch (error) {
+      if (stopped) break                                           // stop 打断的下载不记 warn
+      log('warn', `下载入站${ref.kind === 'image' ? '图片' : '文件'}失败：${reasonOf(error)}`)   // 原因只进日志
+      pushText(parts, downloadPlaceholder(ref))
+    }
+  }
+  return parts
+}
+function pushText(parts: BubblePart[], text: string): void {      // 不出现连续 text（合同 §16）
+  const last = parts.at(-1)
+  if (last?.type === 'text') parts[parts.length - 1] = { type: 'text', text: `${last.text}\n${text}` }
+  else parts.push({ type: 'text', text })
+}
+function downloadPlaceholder(ref: MediaRef): string {
+  return ref.kind === 'image' ? '[图片: 平台不支持下载]' : `[文件 ${ref.name ?? 'file'}: 平台不支持下载]`
+}
+```
+
+**下载 → 部件**（两步：POST 换地址，再 GET；研究 §9.3）：
+
+```ts
+async function download(ref: MediaRef, robotCode: string | null): Promise<BubblePart> {
+  if (ref.downloadCode === null) throw new Error(`${ref.kind} has no downloadCode`)
+  if (robotCode === null) throw new Error('callback carries no robotCode')      // 不猜它等于 clientId（研究 §9.3）
+  const token = await api.accessToken()                                            // ≤ apiTimeoutMs
+  const url = await api.fileDownloadUrl(token, ref.downloadCode, robotCode)       // ≤ apiTimeoutMs；http → https
+  const signal = AbortSignal.any([stopSignal, AbortSignal.timeout(downloadTimeoutMs)])   // 每个媒体各自计时，覆盖整个正文
+  const response = await api.openDownload(url, signal)                             // redirect: 'follow'
+  if (!response.ok) { await response.body?.cancel().catch(() => {}); throw new Error(`download failed with HTTP ${response.status}`) }
+  if (response.body === null) throw new Error('download returned no body')
+  if (ref.kind === 'image') {
+    // 图片整读：字节进内存可接受（media.md §4.1）；不设本地上限，受 DSH 单图 50 MiB 约束
+    return { type: 'image', data: new Uint8Array(await response.arrayBuffer()) }
+  }
+  const name = ref.name ?? 'file'                                                  // 官方：下载下来的名字是 *.file，扩展名要自己定
+  const path = await stage(name, response.body)                                    // Web ReadableStream 即 AsyncIterable<Uint8Array>，原样交核心落盘
+  return { type: 'file', path, name }
+}
+```
+
+**token 缓存**（`api.ts`，dsh-im 同款 [S10]；研究 §9.4 说明为什么不用 SDK 的 `getAccessToken()`）：
+
+```ts
+let tokenCache: { token: string; expiresAt: number } | null = null
+let tokenRequest: Promise<string> | null = null
+async function accessToken(): Promise<string> {
+  if (tokenCache !== null && tokenCache.expiresAt > Date.now()) return tokenCache.token
+  if (tokenRequest === null) {
+    tokenRequest = (async () => {
+      const body = await postJson(new URL('v1.0/oauth2/accessToken', API_BASE), { appKey: clientId, appSecret: clientSecret }, apiTimeoutMs)
+      const token = nonEmpty(body.accessToken)
+      if (token === null) throw new ApiError('token response has no accessToken')
+      const expireIn = numOf(body.expireIn) ?? 7200
+      tokenCache = { token, expiresAt: Date.now() + Math.max(1_000, (expireIn - 60) * 1000) }   // 提前 60 秒刷新
+      return token
+    })().finally(() => { tokenRequest = null })
+  }
+  return tokenRequest
+}
+```
+
+- **为什么缓存**：官方「不可频繁调用本接口获取凭证……防止被系统限流」[S41]；每次媒体请求都要 token（下载地址、上传、发送），不缓存就会一条消息打三次。
+- token 请求失败（`invalidClientIdOrSecret`、网络、超时）→ 该媒体按失败占位；不重试、不记两次。Client Secret 只在请求体里，`ApiError.message`
+  不含请求体；`fetch` 的网络错误（`TypeError: fetch failed`）也不含 URL。
+- **超时覆盖整个正文**：`AbortSignal.timeout(downloadTimeoutMs)` 与 `stopSignal` 合成后交给 `fetch`；超时或 `stop()` 让 `arrayBuffer()` 抛错、
+  或让 `response.body` 流报错 → `stage` 以流错误 reject（合同 §16：核心不留半写文件）→ `download` 抛 → 占位。三个小请求各自 ≤ `apiTimeoutMs`，
+  所以上界是「15 + 15 + 60 s / 每个媒体」，不是整条消息。
+- `stage` reject（磁盘满、核心已关闭）与平台下载失败同一条路径：占位。
+- **`stop()`**：`stopped = true` → `stopController.abort()` → 在途下载随之中止；`stop` 不等链，靠 `processInput` 里的 `stopped` 守卫保证
+  stop 后不再 `input`；已 `stage` 的文件由核心在 shutdown 时随进程目录删除。`stop` 的其余行为（§5.4）不变。
+- 下载 URL 的 scheme：`api.fileDownloadUrl` 把 `http:`（端口空或 80）改写为 `https:`（dsh-im 做法，研究 §9.3；真机可用 [S48]）；
+  不做 host 白名单（官方没给固定 host）、不做 Range 分片、不重试、不缓存 URL（拿到即 GET）。
+- 不按大小预判（回调没有 `size`）、不校验图片格式（交给核心嗅探 / DSH）。
+
+### 13.5 入站：引用带图
+
+- `quoteOf(message)`（替代今天的 `quoteText`，规则与 §4.4 一致）：`text.isReplyMsg === true` 且 `text.repliedMsg` 是对象才尝试；
+  `msgType = lower(repliedMsg.msgType ?? repliedMsg.msgtype)`；`content = normalizeRepliedContent(repliedMsg.content)`（对象 / JSON 字符串 / 普通字符串，§4.4 已有）。
+  - `text`：`content.text`（字符串）→ `content.richText` 的文字条目（`richTextOf`，条目类型认 `type ?? msgType`——引用快照用 `msgType`，研究 §9.5）→
+    `''`；换行归一、去尾空行、2000 截断（现有逻辑）。
+  - `media`：`msgType ∈ {voice, audio, video, interactivecard, chatrecord}` → `[]`（不下载）；否则 `mediaOf(msgType, content)`——
+    `picture` → 图；`file` → 文件（`name` = `content.fileName`）；`richText` → 图片条目各一个。
+  - `text === '' && media.length === 0` → `null`（合同 §6：引用内容缺失时省略）。
+- quote 气泡 = `bubbleOf(quote.text, quote.media, inbound.robotCode)`：引用纯文字 → `[text]`（与今天一致）；引用一张图 → `[image]`；
+  引用「字 + 图」→ `[text, image]`；引用文件 → `[file]`；引用的媒体下载失败或缺下载码 → 一行占位（模型看到 `> [图片: 平台不支持下载]`）。
+- 下载用的 `robotCode` 是**本条消息**回调的 `robotCode`（dsh-im `dingtalkReplyMessage` 同样把外层 `robotCode` 塞进伪消息，研究 §9.5）；
+  下载码属于同一个机器人，官方错误码 `invalidParameter.robotCode.auth`「downloadCode 和 robotCode 不匹配」就是这么来的 [S39]。
+- 被引用的语音 / 视频：dsh-im 当文件下载 [S50]；本 backend 按 lead 第 6 条不下载，只有 `content.text` 这类文字才进引用（通常没有 → 只有正文）。
+- 不按 `repliedMsg.msgId` 回读（没有接口，研究 §9.5）；不展开 `chatrecord` / `interactivecard`；不与本条消息按下载码去重（dsh-im 的做法，AGENTS.md：不做）。
+- 下载顺序：quote 媒体 → 正文媒体，串行，各自计时。下载码的时效官方未说明，链在回调被接受时就开始处理，不预取。
+- 出站引用不做：接口方式与 Webhook 方式都没有「回复某条消息」字段（研究 §9.6）。
+
+### 13.6 出站：`send(bubble)` 逐部件
+
+签名改为 `send(bubble: Bubble): Promise<boolean>`；`!Array.isArray(bubble)` → `false`，`bubble.length === 0` → `true`（对应今天的空字符串）。
+输出点快照与 §5.1 相同（`target = pin.target`，开始时读取一次）。截止时间在 `sendTimeoutMs` 之上按媒体数追加：
+
+```ts
+async function send(bubble: unknown): Promise<boolean> {
+  if (!started || stopped || pin === null || !Array.isArray(bubble)) return false
+  if (bubble.length === 0) return true
+  const target = pin.target                                                        // 输出点，开始时读取
+  const mediaCount = bubble.filter((part) => part.type !== 'text').length
+  const deadline = Date.now() + config.sendTimeoutMs + mediaBudgetMs * mediaCount   // 拍板点 4
+  for (const part of bubble) {
+    if (stopped) return false
+    if (part.type === 'text') { if (!(await deliverText(part.text, target, deadline))) return false; continue }
+    const outcome = await sendMedia(part, target, deadline)                        // 'sent' | 'placeholder' | 'gave-up'
+    if (outcome === 'gave-up') return false
+    if (outcome === 'placeholder' && !(await deliverText(mediaPlaceholder(part), target, deadline))) return false
+  }
+  return true
+}
+
+/** §5.1 的分段循环原样搬来：Webhook 过期检查 + segmentText + post；回执也用它。 */
+async function deliverText(text: string, target: Target, deadline: number): Promise<boolean>
+```
+
+- **两条途径**：文字（含占位）→ sessionWebhook（§5.2 不变）；媒体 → 接口方式（拍板点 1）。两者都由 `send` 串行调用，物理消息的发出顺序 =
+  部件顺序（合同 §1）；两条途径的投递延迟是否一致官方未说明，接受。
+- **不合并**：`sampleImageMsg` / `sampleFile` 的 `msgParam` 没有文字字段（研究 §9.6）。`[text, image, text, file]` → `text`、`image`、`text`、
+  `file` 四条物理消息，顺序不变；气泡以媒体结尾时 footer 是最后一个 text 部件，照常单独发（media.md §5.3）。
+- **Webhook 时效只影响文字**：媒体经接口方式发送，不受 `sessionWebhookExpiredTime` 约束；`[image, text]` 在 Webhook 过期后 → 图片发出、
+  文字 `deliverText` 返回 `false` → `send` 返回 `false`（核心补发 `[发送失败]`，补发的文字同样发不出）。与今天「过期后文字发不出」一致，
+  README 的「在窗口里发一条新消息即可恢复」仍成立。
+- **`sendMedia`**：
+
+```ts
+type MediaPart = Extract<BubblePart, { path: string }>                   // 出站的 image / file 部件只有 path 变体
+
+async function sendMedia(part: MediaPart, target: Target, deadline: number): Promise<'sent' | 'placeholder' | 'gave-up'> {
+  try {
+    if (stopped || Date.now() >= deadline) return 'gave-up'
+    if (target.robotCode === null) throw new Error('callback carries no robotCode')           // 下载 / 发送都要它
+    if (!target.group && target.userId === null) throw new Error('private chat without senderStaffId (is the app published?)')
+    const file = await uploadFile(part)                                   // stat：读不到 / 0 字节 / 超平台上限 → 抛 → 占位，不发请求
+    const signal = remainingSignal(deadline)                              // AbortSignal.any([stopSignal, AbortSignal.timeout(deadline - now)])
+    const token = await api.accessToken()
+    const mediaId = await api.uploadMedia(token, part.type, file, signal)  // multipart 流式；≤ 剩余预算
+    if (stopped || Date.now() >= deadline) return 'gave-up'
+    const msgKey = part.type === 'image' ? 'sampleImageMsg' : 'sampleFile'
+    const msgParam = part.type === 'image' ? { photoURL: mediaId } : { mediaId, fileName: file.name, fileType: fileTypeOf(file.name) }
+    await api.sendRobotMessage(token, { robotCode: target.robotCode, group: target.group,
+      ...(target.group ? { openConversationId: pin!.conversationId } : { userId: target.userId! }) }, msgKey, msgParam, signal)
+    return 'sent'
+  } catch (error) {
+    if (stopped || Date.now() >= deadline) return 'gave-up'               // 只有 stop / 截止 → 整体 false
+    log('warn', `发送 ${part.type} ${part.path} 失败：${reasonOf(error)}；改发占位`)
+    return 'placeholder'
+  }
+}
+
+const IMAGE_TYPES = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.gif': 'image/gif', '.bmp': 'image/bmp' }
+async function uploadFile(part: MediaPart): Promise<UploadFile> {
+  const { size } = await stat(part.path)                                  // node:fs/promises；ENOENT 等直接抛
+  if (size === 0) throw new Error('file is empty')
+  const limit = part.type === 'image' ? IMAGE_MAX_BYTES : FILE_MAX_BYTES
+  if (size > limit) throw new Error(`file is ${size} bytes, DingTalk accepts at most ${limit}`)
+  const name = part.name ?? basename(part.path)
+  return { name, size, contentType: part.type === 'image' ? (IMAGE_TYPES[extname(name).toLowerCase()] ?? 'application/octet-stream') : 'application/octet-stream',
+           open: () => createReadStream(part.path) }
+}
+```
+
+- **multipart 请求形状**（研究 §9.7）：`POST https://oapi.dingtalk.com/media/upload?access_token=<token>&type=image|file`，
+  请求体 `multipartBody([], { field: 'media', name, contentType, size, open })`（钉钉没有文本字段），头 `content-type: multipart/form-data; boundary=…`、
+  `content-length: String(length)`、`duplex: 'half'`、`redirect: 'error'`；响应 JSON `errcode !== 0` 或缺 `media_id` → `ApiError`。
+  `type` 放查询参数（参数表的位置；官方 curl 示例放在表单里，C# 备注说 `40004` 时改放 URL——先按参数表）。
+- **接口方式请求形状**（研究 §9.6）：群 `POST …/v1.0/robot/groupMessages/send`，体 `{ robotCode, msgKey, msgParam: JSON.stringify(msgParam), openConversationId }`；
+  单聊 `POST …/v1.0/robot/oToMessages/batchSend`，体 `{ robotCode, msgKey, msgParam, userIds: [userId] }`；头 `x-acs-dingtalk-access-token`。
+  响应按 `classifyResponse`（§5.2）同样的规则：`errcode` / `code` 非 0 → 拒绝；单聊响应的 `invalidStaffIdList` / `flowControlledStaffIdList` 非空也按拒绝
+  （dsh-im `checkTextResponse` 的做法 [S10]）。
+- **流式上传（合同 §1 的正路，不是整读例外）**：字节来自 `createReadStream` 经共享 `multipartBody` 的 `ReadableStream`，首个 `pull` 才打开文件；
+  `stat.size` 给出显式 `Content-Length`。文件在上传中被改写时 undici 抛长度不符 → 一次上传失败 → 占位（telegram §11.6 的实测同样适用）。
+- **大小预检**：`stat.size > 20 MiB` 或 0 字节 → 占位，不发请求、不读文件。图片格式不在 jpg / gif / png / bmp（如 webp / svg）由平台拒绝 → 占位，
+  不转码、不改按 file 重发；`file.path` 一律 `type: 'file'`（不把图片扩展名的文件升级成图片，media.md §5.2）。
+- **文件名**：`part.name ?? basename(path)`；`sampleFile.fileType` = 扩展名小写（dsh-im `dingtalkFileType` [S10]），无扩展名时 `'file'`。
+  官方只列了 xlsx / pdf / zip / rar / doc / docx 六种（研究 §9.7），其它扩展名是否被拒**未确认**——真机验证项；被拒 → 占位。
+- **单聊目标**：`userIds: [senderStaffId]`（拍板点 1）。`senderStaffId` **应用发布后才返回** [S20]：未发布时 `userId === null` → 媒体占位、日志说明原因；
+  不回退到加密的 `senderId`（dsh-im 回退了，但是否有效未确认，研究 §9.6）。错误码 `不允许主动发单聊` / `没有有效的机器人单聊会话` 同样 → 占位。
+- **权限**：下载地址与接口方式发送都要 `qyapi_robot_sendmsg`（企业内机器人发消息权限），上传与 token 要 `qyapi_base`（研究 §9.3 / §9.4 / §9.7）；
+  缺权限时平台 403 / `Forbidden` → 占位 + warn。README §3 要加这一步（dsh-im 的失败文案也提到 `qyapi_base` [S11]）。
+- **`media_id` 不缓存复用**：官方说可复用（研究 §9.7），但核心串行发同一文件的情形少，AGENTS.md 不做缓存。
+- **超时**：每个媒体部件的总上界 = `MEDIA_BUDGET_MS`（120 s，拍板点 4），包住 `stat` + token + 上传 + 发送；到点 → `'gave-up'`（deadline 已过）。
+  `stop()` → `stopSignal` 中止 undici 请求 → `send` 立即 `false`、**不再发占位**；fd 随 undici 排空 body 后释放（telegram §11.6）。
+- `send` 的调用栈内不调用 `input`：入站只从 `onCallback` → `dispatch` → 链进入。固定回执不变（仍是文字，经 sessionWebhook）。
+
+### 13.7 失败表
+
+| 方向 | 场景 | 行为 | 用户 / 模型看到 |
+|---|---|---|---|
+| 入站 | `picture` / richText 图片 / `file` 缺 `downloadCode`，或回调无 `robotCode` | 不下载，占位 | `[图片: 平台不支持下载]` / `[文件 <name>: 平台不支持下载]` |
+| 入站 | token 请求失败（凭据错、网络、超 15 s） | 占位 + warn（`ApiError` 的 message，不含 secret） | 同上 |
+| 入站 | 下载地址被拒（`invalidParameter.robotCode.downloadCode` 下载码过期 / 不匹配） | 占位 + warn（含平台 code） | 同上 |
+| 入站 | GET 非 2xx、网络错误、超过 60 s（响应头或正文）、空 body | 占位 + warn（含 HTTP 状态 / 原因） | 同上 |
+| 入站 | `stage` reject（磁盘满、核心已关闭） | 同上；核心不留半写文件 | 同上 |
+| 入站 | 视频 / 其它未知 `msgtype` | 第 3 步忽略，不下载，不记日志 | 无 |
+| 入站 | 语音无 `recognition` | 忽略（与视频同） | 无 |
+| 入站 | 图片不是 PNG / JPEG / GIF / WEBP（核心嗅探不出） | 作 image 交给核心；核心占位 | `[图片 #k: 未入库]` + `[附件] N 个附件未入库…` |
+| 入站 | 被引用消息已撤回 / 只剩系统提示（`repliedMsg` 无内容） | 没有文字也没有媒体 → 省略 `quote`；不记日志 | 与没有引用相同 |
+| 入站 | 被引用的图片 / 文件下载失败或缺码 | quote 气泡里留占位 | 模型看到 `> [图片: 平台不支持下载]` |
+| 入站 | 被引用的是语音 / 视频 / 卡片 / 聊天记录 | 不下载；有 `content.text` 就作引用文字，否则省略 quote | 与没有引用相同 |
+| 入站 | `stop` 时在途下载 / token 请求 | abort，不再 `input`，不记 warn；已 `stage` 的文件由核心 shutdown 时随进程目录删除 | 无 |
+| 出站 | `stat` 读不到、0 字节、> 20 MiB | 占位，不发请求 | `[图片 未发送]` / `[文件 <name> 未发送]`；warn |
+| 出站 | 回调无 `robotCode`（理论上不会：企业内部机器人都有） | 占位 | 同上 |
+| 出站 | 单聊且 `userId === null`（应用未发布） | 占位，不发请求；warn 说明要发布应用 | 同上 |
+| 出站 | 上传被拒（`errcode` 非 0：格式不支持、缺 `qyapi_base`、超限） | warn（含 errcode），占位继续，`send` 返回 `true` | 同上 |
+| 出站 | 上传超时 / 网络错误 / 上传中文件被改写（长度不符） | 同上 | 同上 |
+| 出站 | 上传成功但接口方式发送被拒（`msgKey 无效`、`含有不合适的图片`、`不允许主动发单聊`、限流、缺 `qyapi_robot_sendmsg`） | `ApiError` → 占位继续、`true` | 同上 |
+| 出站 | 占位文字自身发送失败、任何文字段失败（含 Webhook 过期） | `send` 返回 `false` | `[发送失败] 消息未送达。` |
+| 出站 | 截止 / `stop` 时在途（含上传中） | `send` 立即 `false`，**不再发占位** | 无 |
+
+### 13.8 测试清单
+
+**`tests/helpers.ts` 的扩展**（fake 不碰网络；出站用例只读本文件，`stat` 预检用例写 `os.tmpdir()` 临时文件）：
+
+- `createFakeFetch` 的 `FetchCall` 改记 `rawBody`（`string | ReadableStream | undefined`），`body` 只在 `content-type` 是 JSON 时解析；handler 可按 URL 路由：
+  `oauth2/accessToken` → `{ accessToken, expireIn }`（可脚本化为 `{ code: 'invalidClientIdOrSecret' }` 或挂起）、
+  `robot/messageFiles/download` → `{ downloadUrl: 'http://dl.test/x' }`、`media/upload` → `{ errcode: 0, media_id }`（断言 `content-type` /
+  `content-length`，multipart 正文用 `new Response(rawBody, { headers: init.headers }).formData()` 解析出 `media` 的 `name` / `size` / 字节）、
+  `groupMessages/send` / `oToMessages/batchSend` → `{ processQueryKey: 'p' }`（可脚本化拒绝）、`dl.test` → 二进制正文（把字节切成两个 chunk，证明流式透传）。
+  `calls[i]` 新增 `url`（已 `URL` 化）、`auth` 头、`query`（`type` / `access_token`）。
+- `startHarness` 多 `stage?`、`apiTimeoutMs?`、`downloadTimeoutMs?`、`mediaBudgetMs?` 注入：默认 fake `stage` 收集 `{ name, chunks: Uint8Array[] }` 进
+  `stageCalls`，返回 `/fake/inbound/<n>-<name>`；`Harness` 新增 `bubbles: Bubble[]` / `quoteBubbles: Array<Bubble | undefined>`（原始气泡；现有
+  `inputs` / `quotes` 的文本形式由它们经 `bubbleToText` 派生）、`stageCalls`、`nextInput()`（`input` 被调用时 resolve）。
+- 载荷构造器新增 `picturePayload({ downloadCode })`、`richTextPayload(entries)`、`filePayload({ downloadCode, fileName })`、`audioPayload({ recognition })`；
+  `payload()` 默认多带 `robotCode: 'dingtest1234'`（与 `clientId` 同值，便于断言「用的是回调的 robotCode」时另给不同值）。
+- **现有用例要改**：`emit` 之后 `input` 不再同步发生——`runtime.test.ts:47`「ACKs first, then calls input synchronously」改为「ACKs first; input 在链上稍后发生」
+  （加 `await nextInput()` 或 `flush()`）；其余 `emit` 后立即断言 `inputs` 的用例统一加 `await flush()`；`runtime.send('x')` → `runtime.send(textBubble('x'))`，
+  `send('')` → `send([])`；`inbound.test.ts:32`「only text messages … are accepted」改为 picture / richText 现在接受、video 仍拒绝；
+  `quote` 相关用例的 `quote` 从字符串改为 `Quote | null`。
+
+| 文件 | 用例 |
+|---|---|
+| `inbound.test.ts` | `parseContent`：对象 / JSON 字符串 / 非法 JSON / 缺失。`downloadCodeOf`：`downloadCode` 优先，其次 `pictureDownloadCode`，空白 → `null`。`mediaOf`：`picture` → `[image]`；`richText` 只取 picture 条目、顺序 = 数组、`type` / `msgType` 都认；`file` → `[file(name)]`，`fileName` 缺失无 `name`；`text` / `audio` → `[]`；缺码仍产出 `downloadCode: null`。`parseInbound`：纯图 / 纯文件 / 只有转写的语音 → 非 `null`（`body === ''`）；语音无转写 → `null`；`video` → `null`；`/set-window-here` + 图 → 仍是 `body === '/set-window-here'`（runtime 侧不下载）；`userId` 只取 `senderStaffId`（缺失为 `null`，不回退 `senderId`）；`robotCode` / `group` 透传。`richTextOf`：`{ text }` / `{ text: { content } }` / `{ type: 'text', content }` / `{ msgType: 'text', content }` 四种都取，按序 `\n` 连接。`quoteOf`：`isReplyMsg` 为 `false` / 无 `repliedMsg` → `null`；引用 file（对象 / JSON 字符串）→ `{ text: '', media: [file(name)] }`；引用 picture → `[image]`；引用 richText（`msgType` 条目）→ 文字 + `[image…]`；引用 voice / video → `media: []`；卡片 / 聊天记录 → `null`；2000 截断保留；引用里的 `@名字` 不剔除（已有） |
+| `runtime.test.ts`（入站） | 私聊图片 → `bubbles[0]` 为 `[{ type:'image', data }]`（无 `mediaType`），`data` 等于 fake 两个 chunk 拼接；请求顺序是 token → `messageFiles/download`（体 `{ downloadCode, robotCode: '回调值' }`，头 `x-acs-dingtalk-access-token`）→ GET `https://dl.test/x`（`http` 被升级）；第二次下载不再请求 token（缓存）。私聊文件 → `stageCalls[0]` 有 2 个 chunk、`name` 为 `fileName`、`bubbles[0]` 为 `[{ type:'file', path:'/fake/inbound/1-x.pdf', name:'x.pdf' }]`，`input` 在 `stage` resolve 之后才调用；`fileName` 缺失 → `name: 'file'`。richText 字 + 图 → `[text, image]`，群聊已剔除 `@名字`；图 + 字 + 图 → `[text, image, image]`；纯图 → `[image]` 且**固定窗口**；语音 + 转写 → `[text(转写)]`（拍板点 2），语音无转写 / 视频 → 不调用 input、`calls` 为空；缺下载码 / 无 `robotCode` → 占位且不请求；token 失败（`invalidClientIdOrSecret` / 挂起超 `apiTimeoutMs`）/ 下载地址拒绝 / GET 500 / fetch 抛错 / `stage` reject → `[text('看这个\n[图片: 平台不支持下载]')]` 且 warn 含原因、不含 secret / token / URL；纯图下载失败 → `[text('[图片: 平台不支持下载]')]`（仍调用 input、仍固定窗口）；两张图第二张失败 → `[image, text('[图片: 平台不支持下载]')]`；下载挂起超过 `downloadTimeoutMs`（设 20）→ 占位且 `calls[last].signal.aborted`；引用一张图 + 字 → `bubbles[0]` 为 `[text]`、`quoteBubbles[0]` 为 `[image]`，下载用的 `robotCode` 是本条消息的；引用「字 + 文件」→ `[text, file]`；引用图下载失败 → quote 为 `[text('[图片: 平台不支持下载]')]`；引用 video → 省略 quote、`calls` 为空；到达序：第一条带文件且 fake GET deferred、第二条纯文本 → `bubbles` 顺序仍是到达序；非白名单 / bot 自己 / 其它窗口 / `/set-window-here` + 图 → `calls` 与 `stageCalls` 为空；`stop` 时在途下载 → `signal.aborted`、不再 `input`、不记 warn；现有文字用例全部保留 |
+| `runtime.test.ts`（出站） | `[text, image, text, file]` → 调用顺序 `sessionWebhook(text)`、`oauth2/accessToken`、`media/upload?type=image`（multipart，`media` 部件 `name` = basename、字节等于文件内容、`content-length` 等于实际字节数）、`groupMessages/send`（体 `{ robotCode, msgKey: 'sampleImageMsg', msgParam: '{"photoURL":"media-fake"}', openConversationId }`）、`sessionWebhook(text)`、`media/upload?type=file`、`groupMessages/send`（`msgParam` 含 `mediaId` / `fileName` / `fileType: 'pdf'`）；单聊目标 → `oToMessages/batchSend`，体 `userIds: [senderStaffId]`，不传 `openConversationId`；上传 `errcode` 非 0 → 下一条 `sessionWebhook` 为 `[图片 未发送]` 且 `send` 为 `true`；接口方式发送被拒（`{ code: 'Forbidden.AccessDenied.AccessTokenPermissionDenied' }`）→ 占位且 `true`；单聊响应 `invalidStaffIdList` 非空 → 占位；`stat` ENOENT → 占位且无上传；0 字节 → 占位；稀疏文件 20 MiB + 1 字节 → 占位未读；上传挂起且 `mediaBudgetMs` 很短 → 占位继续、`send` 为 `true`；`sendTimeoutMs` 很短但 `mediaBudgetMs` 长 → 带媒体的在途 `send` 仍未放弃（预算随媒体数增加）；`userId === null`（回调无 `senderStaffId`）的单聊 → 占位且不请求，warn 含 `published`；`.webp` 图片的 `contentType` 为 `application/octet-stream`（平台拒绝 → 占位）；占位文字自身发送失败 → `false`；Webhook 已过期 + `[image, text]` → 图片发出、`send` 返回 `false`；`markdown: true` 时媒体不受影响、文字仍 `msgtype: 'markdown'`；`stop` 中止在途上传 → `send` 立即 `false`、不记 warn、不发占位；气泡以媒体结尾时 footer 文本单独一条；`send([])` → `true`，`send('x')` / `send(7)` → `false`；现有文字用例全部保留 |
+| `api.test.ts`（新） | token：首次请求 → 缓存命中不再请求；`expireIn` 缺省 7200、提前 60 秒刷新（`mock.timers` 推 `Date`）；并发两次 `accessToken()` 只发一次请求；`accessToken` 缺失 → 抛 `ApiError`。`fileDownloadUrl`：`http://` → `https://`，`https://` 原样，非字符串 → 抛；`errcode` / `code` 非 0 → `ApiError` 含 code。`uploadMedia`：URL 带 `access_token` 与 `type` 查询参数；请求体可被 `formData()` 解析，`media` 的 `filename` / `type` / 字节正确；`redirect: 'error'`。`sendRobotMessage`：群 / 单聊两种体；`msgParam` 是 JSON 字符串；单聊 `invalidStaffIdList` / `flowControlledStaffIdList` 非空 → 抛。所有 `ApiError.message` 不含 token / secret / 完整 URL |
+| `index.test.ts` | 缺 `stage` 抛错（已有）；`imi_backend_send` 对非数组返回 `false`；源码检查：`stage` 传给 runtime、`runtime.send(bubble)` 原样转发、无 `bubbleToText`；文件清单含 `src/api.ts`；`src/*.ts` 里 `node:fs` 只允许 `runtime.ts` 一行 `import { createReadStream } from 'node:fs'` 与 `import { stat } from 'node:fs/promises'`，所有写接口在任何文件都禁；仍无对 `dingtalk-stream` 的静态 import（已有）；**不走 SDK 的 `getAccessToken`**（源码里不出现 `getAccessToken`） |
+| `shared/tests/multipart.test.ts`（从 telegram 搬来） | 原有用例不改；dingtalk 形态（`fields = []`）加一例：只有一个文件部件、`length` 等于实际字节数 |
+
+真机验证（不入 `node --test`）：私聊发图片 / GIF / PDF / 10 MB 文件 / 20 MB 文件 / 21 MB 文件（确认占位）；群里 @机器人 发图（richText）；
+回复一张图问「这是什么」；回复一个文件；模型输出 `![](/tmp/x.png)`（png / webp 各一）与 `present` 一个 10 MB 文件 / 一个 `.txt`；
+未发布应用时单聊媒体的表现（确认占位 + 日志）；真机试一次 `sessionWebhook` + `msgtype: 'sampleImage'`（仅记录结果，不作为依据）；
+慢链路上传 15 MB 不被预算截断。
+
+### 13.9 不做什么
+
+- 语音 / 视频的下载与收发（`audio` 只取 `recognition`，`video` 忽略）；引用里的语音 / 视频 / 卡片 / 聊天记录不展开。
+- 图文合并（`sampleImageMsg` / `sampleFile` 没有 caption）、出站引用、互动卡片。
+- 重试（下载、上传、发送）、断点续传、进度、清理、下载码预取 / 去重（dsh-im 的做法）、`media_id` 缓存复用、token 持久化。
+- 入站图片 / 文件的本地大小上限、格式 / 尺寸校验、转码、压缩、webp → png；下载 URL 的 host 白名单、Range 分片。
+- 按下载码之外的 ID（`fileId` / `spaceId`）下载、按 `msgId` 回读被引用消息。
+- 群文件 / 群相册 / 钉盘空间相关接口。
+
+### 13.10 拍板结果（原「待 lead 拍板」）
+
+1. **出站媒体走哪条途径。** 研究结论：`sessionWebhook` 是 Webhook 方式，官方对图片 / 文件标 ❌（研究 §9.6）。
+   **已定 A**：接口方式；单聊只认 `senderStaffId`，缺失即占位。
+   - **A（推荐，本文按此写）**：媒体走接口方式——新增 `api.ts`（token 缓存 + 两个端点），`Target` 多存 `robotCode` / `group` / `userId`；
+     单聊 `userIds: [senderStaffId]`，**应用未发布时 `senderStaffId` 缺失 → 占位**（不回退加密 `senderId`）。代价：多一个 token 缓存（≈ 30 行）、
+     README 要加权限步骤（`qyapi_robot_sendmsg` / `qyapi_base`）、单聊媒体依赖应用已发布。
+   - **B**：先按 lead 原话试 `sessionWebhook` + `msgtype: 'sampleImage'` / `'sampleFile'`（未文档化，官方表标 ❌）。若真机可用则省掉 token 与两个端点；
+     不可用再回到 A。本文把 B 列为真机验证项，不作为设计依据。
+   - 单聊目标的 `userId`：只认 `senderStaffId`（A 的一部分）vs 回退 `senderId`（dsh-im 做法，有效性未确认）。
+2. **语音 `audio` 的 `recognition` 是否取为正文。** lead 第 1 条写「有正文取正文，否则整条忽略」；官方字段 `recognition`「语音识别后的文本」[S20]。
+   **已定取**：正文为 `[语音转写] <识别文本>`（纯语音也是一次输入；wecom §11.10 拍板 3 同向）。
+   推荐**取**（`[text(转写)]`，纯语音也是一次输入；wecom §11.10 拍板 3 同向）。不取则从 §13.3 表里删掉语音一行、第 3 步集合去掉 `audio`。
+3. **multipart 上提到 `backends/shared/src/multipart.ts`**（lead 第 4 条「优先复用…可上提」）。
+   **已定 A**：上提，telegram 改 import，测试随迁。
+   - **A（推荐，本文按此写）**：上提，telegram 改 import、测试随迁（影响面见 §13.2 第一行）。一次性 touches telegram 3 个文件 + README，但两个 backend 共用一份。
+   - **B**：dingtalk 复制一份（≈ 75 行重复，telegram 零改动）。
+4. **常量**（与 wecom / qq 对齐）：`API_TIMEOUT_MS = 15 s`、`DOWNLOAD_TIMEOUT_MS = 60 s`、`MEDIA_BUDGET_MS = 120 s`（每个媒体部件）；
+   **已定**：按表；测试缝 `apiTimeoutMs?` / `downloadTimeoutMs?` / `mediaBudgetMs?`。
+   出站上限按 1024² 解释（20 MiB），平台是十进制时多出的部分由平台拒绝 → 占位兜底；测试缝 `apiTimeoutMs?` / `downloadTimeoutMs?` / `mediaBudgetMs?`。
+
+### 13.11 实现偏离
+
+实现与上文伪码的出入（lead 已确认）：
+
+1. **token 缓存只留一个变量**：去掉 §13.4 伪码里的 `tokenRequest` 并发合并——入站链串行、出站串行，只有「入站下载 × 出站上传」可能各请求一次，平台在有效期内返回同一个 token，无害；提前 60 s 刷新保留。
+2. **超时信号用 `timedSignal()`**（`AbortController` + `setTimeout(unref)`，`api.ts` 导出），不用 `AbortSignal.timeout`：`mock.timers` 推不动后者，而 §13.8 要求用假时钟推进 token / 下载超时（与 §5.2 的取舍一致）。api.ts 的 15 s 上界、下载的 60 s、上传的剩余预算共用它。
+3. **`createApi` 多两个注入**：`stopSignal`（`stop()` 要中止在途的 token / 下载地址请求，§13.7）与 `apiTimeoutMs`（测试缝）；因此 `accessToken()` / `fileDownloadUrl()` 不再逐调用传 signal。下载 GET 与上传不设本模块上限，fetch 直接拿「stop 信号 ∘ 调用方 signal」的合成信号，所以响应正文的读取仍在调用方的预算之内。
+4. **`openConversationId` 随 target 快照**：§13.6 伪码在 `sendMedia` 里读 `pin!.conversationId`，send 途中重固定会读到新窗口的会话 id 而 webhook 还是旧的；现在 `Target` 自带 `conversationId`，`send` 开始时整体快照。相应地 `Pin` 简化为 `Target | null`（窗口身份就是 `target.conversationId`）。
+5. **语音正文带 `[语音转写] ` 前缀**（`inbound.ts` 的 `VOICE_TRANSCRIPT_PREFIX`）：§13.3 表里写的是识别文本原文，按 lead 第 2 条改为带前缀。
+6. **接口方式发送的纯函数放在 `outbound.ts`**：`robotMessageBody(target, msgKey, msgParam)` 生成请求体，`classifyRobotSend(status, body)` 在 `classifyResponse` 之外把单聊响应的非空 `invalidStaffIdList` / `flowControlledStaffIdList` 算作拒绝；`RobotTarget` 也定义在那里（api.ts 只引用类型）。`imageContentType(name)` / `fileTypeOf(name)` / 五个常量同在 `outbound.ts`。
+7. **首条有效消息固定窗口时记一条 info**「窗口已由首条有效消息固定」（§4.5 原来只写不发回执）。
+8. **§13.8 的一处笔误**：「上传挂起且 `mediaBudgetMs` 很短 → 占位继续、`send` 为 `true`」与 §13.6 伪码 / §13.7 失败表不一致；实现按 §13.6 / §13.7：截止 → `gave-up` → `send` 为 `false`、不发占位（预算用尽后占位文字本来也发不出去），测试按此写。
+9. **测试文件**：媒体用例放在 `tests/runtime-media.test.ts`（入站 + 出站），`runtime.test.ts` 保留文字 / 连接循环 / 窗口的用例并按链上 `input` 调整；`api.test.ts` 新增；`shared/tests/multipart.test.ts` 从 telegram 搬来并多一例 dingtalk 形态。
+10. **`send([])`**：没有输出点时返回 `false`（合同 §7「没有输出点时返回 false」优先于「空气泡为 true」），有输出点时返回 `true`。

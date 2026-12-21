@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { readdir, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import test from 'node:test'
 import type { TestContext } from 'node:test'
@@ -60,6 +61,15 @@ function createLoginApi(script: Array<LoginStatus | IlinkError>) {
       throw new Error('not used by login')
     },
     async sendText() {
+      throw new Error('not used by login')
+    },
+    async getUploadUrl() {
+      throw new Error('not used by login')
+    },
+    async uploadCdn() {
+      throw new Error('not used by login')
+    },
+    async sendMedia() {
       throw new Error('not used by login')
     },
   }
@@ -166,9 +176,12 @@ test('login: the real script run in a child process prints the credentials and l
       throw new Error('unexpected request: ' + path)
     }
   `)
-  const script = new URL('../login/login.js', import.meta.url)
+  // The script runs as a child process from its .ts source: the child needs the
+  // tsx loader, resolved here because the bare specifier would resolve from the child's cwd.
+  const tsxLoader = pathToFileURL(createRequire(import.meta.url).resolve('tsx/esm')).href
+  const script = new URL('../login/login.ts', import.meta.url)
   const run = promisify(execFile)
-  const { stdout } = await run(process.execPath, ['--import', pathToFileURL(preload).href, script.pathname], {
+  const { stdout } = await run(process.execPath, ['--import', tsxLoader, '--import', pathToFileURL(preload).href, script.pathname], {
     cwd: workDir, env: { ...process.env, HOME: home }, timeout: 15_000,
   })
   const json = credentialsJson({ bot_token: 'child-bot-token' })

@@ -3,6 +3,7 @@
 // 官方 SDK @larksuiteoapi/node-sdk 不是运行时依赖：模块顶层不导入它，只在 imi_backend_start
 // 内部动态导入。导入时用变量作说明符，编译期也不依赖它的类型，未安装时模块照样能被加载。
 
+import type { Bubble, StageFn } from '../../../src/backends.js'
 import { parseConfig } from './config.js'
 import { createRuntime } from './runtime.js'
 import type { Input, LarkSdk, Logger, Runtime } from './runtime.js'
@@ -38,13 +39,16 @@ export async function imi_backend_start(config: unknown, context: unknown): Prom
   }
   const input = prop(view, 'input')
   if (typeof input !== 'function') throw new Error(`${ERROR_PREFIX}imi_backend_start: missing context.input`)
+  // 入站媒体暂存（合同 §16）：入站文件经它由核心落盘，本 backend 不写磁盘。
+  const stage = prop(view, 'stage')
+  if (typeof stage !== 'function') throw new Error(`${ERROR_PREFIX}imi_backend_start: missing context.stage`)
   if (runtime !== null || starting) throw new Error(`${ERROR_PREFIX}backend already started`)
 
   starting = true
   try {
     const parsed = parseConfig(config)
     const sdk = await loadSdk()
-    const next = createRuntime({ config: parsed, logger: logger as Logger, input: input as Input, sdk })
+    const next = createRuntime({ config: parsed, logger: logger as Logger, input: input as Input, stage: stage as StageFn, sdk })
     try {
       next.start()
     } catch (error) {
@@ -63,6 +67,7 @@ export async function imi_backend_stop(): Promise<void> {
   current?.stop()
 }
 
-export async function imi_backend_send(text: string): Promise<boolean> {
-  return runtime === null ? false : runtime.send(text)
+/** 一条逻辑气泡（合同 §1 / §16）：runtime 按部件顺序发送，媒体流式上传、失败原位占位。 */
+export async function imi_backend_send(bubble: Bubble): Promise<boolean> {
+  return runtime === null ? false : runtime.send(bubble)
 }

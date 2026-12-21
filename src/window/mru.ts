@@ -1,9 +1,8 @@
 // /sessions 的“最近使用”索引：sessionId → epochMs。
 // DSH header 只有 createdAt，因此由 dsh-imi 自己在 create/resume 成功时 best-effort 记录。
-// 文件读失败/损坏回退 createdAt；写入原子替换；不阻塞会话生命周期。
+// 文件读失败/损坏回退 createdAt；写入原地覆盖（best-effort，理由见 prefs.ts #write）；不阻塞会话生命周期。
 
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { randomBytes } from 'node:crypto'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { Logger } from '../host.js'
 
@@ -75,14 +74,7 @@ export class MruStore {
 
   async #write(value: Record<string, number>): Promise<void> {
     await mkdir(dirname(this.file), { recursive: true, mode: 0o700 })
-    const temp = `${this.file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`
-    try {
-      await writeFile(temp, `${JSON.stringify(value)}\n`, { mode: 0o600, flag: 'wx' })
-      await rename(temp, this.file)
-    } catch (error) {
-      await rm(temp, { force: true }).catch(() => {})
-      throw error
-    }
+    await writeFile(this.file, `${JSON.stringify(value)}\n`, { mode: 0o600 })
   }
 }
 

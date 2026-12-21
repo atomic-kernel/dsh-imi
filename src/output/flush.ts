@@ -6,21 +6,26 @@
 // deps 是 createMachine 的注入（clock/pushEvent/render/prefsSnapshot/footer）；
 // deliveryEmpty/currentCtx/enqueue 是 machine 提供的三个钩子。
 //
+// 定稿产物是一个逻辑气泡（Bubble，media.md §5.3）：各块 parts 按序拼接、块间插 separator
+// text 部件、末尾追加 footer 后与相邻 text 合并；无媒体时就是 [text(正文 + footer)]，与旧的
+// 字符串拼接送等价。deps.readable（宿主路径可读判定）透传给 render，抽图 / 出文件部件用。
+//
 // 三条 pump 纪律（fifo-restructure §3.4，两条方向相反）：
 //   pump 只 flushFifo，永不迁移窗口块（0 间隔下并行 B 不被连带封口）；
 //   drainWindow 静默迁移，不逐块 pump（step/start、turn/start、idle 边界合并为一次 flush）；
 //   step/end 的未结束 B 逐块 enterFifo（逐块结算——现行行为，step/end 不在合并边界清单内）。
 
+import type { Bubble, BubblePart } from '../backends.js'
 import type { CoreEvent } from '../events/queue.js'
 import { cancelTimer, ensureTimer, isEmpty as fifoEmpty, push as fifoPush, spliceAll, type FifoMachineView, type FifoState } from './fifo.js'
-import { footerSeparator, joinSections } from './format.js'
+import { footerSeparator, hasVisibleParts, joinPartSections, sectionSeparator, textPart } from './format.js'
 import { isLiveItem, type BlockMetrics, type LiveBlock } from './blocks.js'
 import {
   clearEmptyTarget as zeroClearEmptyTarget, clearSentTargets, effectiveSec as zeroEffectiveSec,
   settleUser as zeroSettleUser, type ZeroState,
 } from './zero.js'
 import type { Clock, FooterFn, RenderFn } from './machine.js'
-import type { RenderPrefs } from './render.js'
+import type { ReadableFn, RenderPrefs } from './render.js'
 import type { FooterCtx } from './footer.js'
 
 /** flush.ts 消费的状态窄视图（machine 结构满足；字段活读）。 */
@@ -39,6 +44,8 @@ export interface FlushDeps {
   render: RenderFn
   prefsSnapshot: () => RenderPrefs
   footer: FooterFn
+  /** 宿主路径可读判定（出文件 / 抽图用）；缺省不出媒体。 */
+  readable?: ReadableFn
 }
 
 export interface FlushView {
@@ -47,7 +54,8 @@ export interface FlushView {
   /** settleUser 的判据：投递台账为空（用户原因可结束）。 */
   deliveryEmpty(): boolean
   currentCtx(): FooterCtx
-  enqueue(text: string): unknown
+  /** 一次 flush = 一个逻辑气泡。 */
+  enqueue(bubble: Bubble): unknown
 }
 
 /** fifo.ts helper 的视图适配（fifo/deps 从 state/deps 活取）。 */
@@ -124,8 +132,8 @@ export function flush(view: FlushView, footerStatus: 'running' | 'idle' = view.s
 
 /**
  * 定稿 FIFO（interval tick 直调；不动窗口）。A/B 的唯一渲染点（fifo-restructure §3.3）：
- * live 项此时 render（整批统一 prefs 快照）并置 done；sealed 项透传创建时缓存文本。
- * 空块不进发送链；空 A 走 clearEmptyTarget；全空零输出、零 footer、零清因、返回 false。
+ * live 项此时 render（整批统一 prefs 快照）并置 done；sealed 项透传创建时缓存部件。
+ * 无可见部件的块不进发送链；空 A 走 clearEmptyTarget；全空零输出、零 footer、零清因、返回 false。
  * footer：status 取本次指定值，ctx 取 flush 时读数，tps/ttft 取最后一个非空块的创建时快照。
  */
 export function flushFifo(view: FlushView, footerStatus: 'running' | 'idle' = view.state.status): boolean {
@@ -133,26 +141,27 @@ export function flushFifo(view: FlushView, footerStatus: 'running' | 'idle' = vi
   if (fifoEmpty(view.state.fifo)) return false
   const batch = spliceAll(view.state.fifo)
   const prefs = view.deps.prefsSnapshot()
-  const sent: Array<{ id: number; text: string; metrics: BlockMetrics }> = []
+  const sent: Array<{ id: number; parts: readonly BubblePart[]; metrics: BlockMetrics }> = []
   for (const item of batch) {
     if (!isLiveItem(item)) {
-      sent.push({ id: item.id, text: item.text, metrics: item.metrics })
+      sent.push({ id: item.id, parts: item.parts, metrics: item.metrics })
       continue
     }
     const block = item.block
-    const text = view.deps.render(block, prefs)
+    const parts = view.deps.render(block, prefs, view.deps.readable)
     block.done = true // 定稿：此后不可再吸收/修改
-    if (text === undefined || text === null || String(text).trim() === '') {
+    if (!hasVisibleParts(parts)) {
       if (block.kind === 'assistant') clearEmptyTarget(view, block.id)
       continue
     }
-    sent.push({ id: block.id, text: String(text), metrics: block.metrics })
+    sent.push({ id: block.id, parts, metrics: block.metrics })
   }
   if (sent.length === 0) return false
   const last = sent[sent.length - 1]
-  view.enqueue(joinSections(sent.map(entry => entry.text), prefs)
-    + footerSeparator(prefs)
-    + view.deps.footer(footerStatus, view.currentCtx(), last.metrics))
+  view.enqueue(joinPartSections([
+    joinPartSections(sent.map(entry => entry.parts), sectionSeparator(prefs)),
+    [textPart(view.deps.footer(footerStatus, view.currentCtx(), last.metrics))],
+  ], footerSeparator(prefs)))
   clearSentTargets(view.state.zero, new Set(sent.map(entry => entry.id)))
   return true
 }

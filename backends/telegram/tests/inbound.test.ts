@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import type { TelegramEntity, TelegramMessage, TelegramUpdate } from '../src/api.js'
-import { buildQuote, isAddressed, normalizeInbound, stripBotMentions, threadIdOf } from '../src/inbound.js'
+import { isAddressed, mediaOf, normalizeInbound, quotedText, stripBotMentions, threadIdOf } from '../src/inbound.js'
 import { BOT, BOT_NAME, commandEntity, groupUpdate, mentionEntity, privateUpdate, textMentionEntity } from './helpers.js'
 
 const USER_ID = '1001'
@@ -30,7 +30,9 @@ test('inbound: a private text message is one bubble with its target and sender',
   const inbound = normalizeInbound(privateUpdate({ text: '  hello\nworld  ' }), BOT)
   assert.deepEqual(inbound, {
     body: 'hello\nworld',
+    media: [],
     quote: '',
+    quoteMedia: [],
     target: { chatId: 500, chatType: 'private', threadId: null },
     senderId: USER_ID,
     senderIsChat: false,
@@ -123,8 +125,96 @@ test('inbound: a caption with a mention addresses a media message and becomes th
   assert.equal(normalizeInbound(update, BOT)?.body, 'look')
 })
 
-test('inbound: a media message without a caption is dropped', () => {
+test('inbound: a message with neither text nor supported media is dropped', () => {
   assert.equal(normalizeInbound(privateUpdate({ text: null }), BOT), null)
+})
+
+// ---------------------------------------------------------------- 媒体（§11.3）
+
+const PRIVATE_MESSAGE = privateUpdate({ text: null }).message as TelegramMessage
+
+test('inbound: a photo becomes one image of the largest size, by file_size rather than array order', () => {
+  const message = {
+    ...PRIVATE_MESSAGE,
+    photo: [
+      { file_id: 'mid', file_size: 500 },
+      { file_id: 'big', file_size: 900 },
+      { file_id: 'small', file_size: 100 },
+    ],
+  }
+  assert.deepEqual(mediaOf(message), [{ kind: 'image', fileId: 'big', mediaType: 'image/jpeg', size: 900 }])
+  const inbound = normalizeInbound({ update_id: 1, message }, BOT)
+  assert.equal(inbound?.body, '')
+  assert.deepEqual(inbound?.media, [{ kind: 'image', fileId: 'big', mediaType: 'image/jpeg', size: 900 }])
+})
+
+test('inbound: photo sizes without file_size are compared by pixel count', () => {
+  const message = {
+    ...PRIVATE_MESSAGE,
+    photo: [{ file_id: 'a', width: 320, height: 240 }, { file_id: 'b', width: 1280, height: 720 }, { file_id: 'c' }],
+  }
+  assert.deepEqual(mediaOf(message), [{ kind: 'image', fileId: 'b', mediaType: 'image/jpeg' }])
+})
+
+test('inbound: an empty or malformed photo list is no media', () => {
+  assert.deepEqual(mediaOf({ ...PRIVATE_MESSAGE, photo: [] }), [])
+  assert.deepEqual(mediaOf({ ...PRIVATE_MESSAGE, photo: [{ file_id: 42 }] as unknown as TelegramMessage['photo'] }), [])
+  assert.deepEqual(mediaOf({ ...PRIVATE_MESSAGE, photo: 'x' as unknown as TelegramMessage['photo'] }), [])
+})
+
+test('inbound: a document with an image MIME type is an image carrying its name', () => {
+  const message = { ...PRIVATE_MESSAGE, document: { file_id: 'd1', file_unique_id: 'u1', file_name: 'diagram.png', mime_type: 'image/png', file_size: 2048 } }
+  assert.deepEqual(mediaOf(message), [{ kind: 'image', fileId: 'd1', name: 'diagram.png', mediaType: 'image/png', size: 2048 }])
+  assert.deepEqual(mediaOf({ ...message, document: { ...message.document, mime_type: 'IMAGE/GIF' } }), [
+    { kind: 'image', fileId: 'd1', name: 'diagram.png', mediaType: 'IMAGE/GIF', size: 2048 },
+  ])
+})
+
+test('inbound: any other document is a file; its name falls back to file_unique_id', () => {
+  const message = { ...PRIVATE_MESSAGE, document: { file_id: 'd2', file_unique_id: 'u2', file_name: 'report.pdf', mime_type: 'application/pdf', file_size: 30_000 } }
+  assert.deepEqual(mediaOf(message), [{ kind: 'file', fileId: 'd2', name: 'report.pdf', size: 30_000 }])
+  assert.deepEqual(mediaOf({ ...PRIVATE_MESSAGE, document: { file_id: 'd3', file_unique_id: 'u3' } }), [{ kind: 'file', fileId: 'd3', name: 'u3' }])
+  assert.deepEqual(mediaOf({ ...PRIVATE_MESSAGE, document: { file_unique_id: 'u4' } as unknown as TelegramMessage['document'] }), [])
+})
+
+test('inbound: an animation is never a file even though it also sets document', () => {
+  const message = { ...PRIVATE_MESSAGE, animation: { file_id: 'a', width: 1, height: 1 }, document: { file_id: 'a', mime_type: 'image/gif' } }
+  assert.deepEqual(mediaOf(message), [])
+  assert.equal(normalizeInbound({ update_id: 1, message }, BOT), null)
+})
+
+test('inbound: voice, video, stickers and the rest are no media; a caption alone is the body', () => {
+  const shapes = [{ voice: { file_id: 'v', duration: 1 } }, { video: { file_id: 'v' } }, { sticker: { file_id: 's' } }, { audio: { file_id: 'a' } }, { video_note: { file_id: 'n' } }]
+  for (const shape of shapes) {
+    assert.deepEqual(mediaOf(shape as unknown as TelegramMessage), [])
+    assert.equal(normalizeInbound(privateUpdate({ text: null, message: shape as unknown as Partial<TelegramMessage> }), BOT), null)
+  }
+  const captioned = normalizeInbound(privateUpdate({ text: null, message: { voice: { file_id: 'v' }, caption: 'listen' } as unknown as Partial<TelegramMessage> }), BOT)
+  assert.equal(captioned?.body, 'listen')
+  assert.deepEqual(captioned?.media, [])
+})
+
+test('inbound: a caption with a photo is the body, text first', () => {
+  const inbound = normalizeInbound(privateUpdate({ text: null, message: { photo: [{ file_id: 'p', file_size: 10 }], caption: ' look \n' } }), BOT)
+  assert.equal(inbound?.body, 'look')
+  assert.deepEqual(inbound?.media, [{ kind: 'image', fileId: 'p', mediaType: 'image/jpeg', size: 10 }])
+})
+
+test('inbound: the quoted media comes from the replied message, else from an external reply', () => {
+  const photo = [{ file_id: 'q', file_size: 10 }]
+  const replied = normalizeInbound(privateUpdate({ text: 'what is this', message: { reply_to_message: { message_id: 9, chat: PRIVATE_CHAT, photo } } }), BOT)
+  assert.deepEqual(replied?.quoteMedia, [{ kind: 'image', fileId: 'q', mediaType: 'image/jpeg', size: 10 }])
+  assert.equal(replied?.quote, '')
+
+  const external = normalizeInbound(privateUpdate({
+    text: 'and this',
+    message: { external_reply: { photo, caption: 'elsewhere' } },
+  }), BOT)
+  assert.equal(external?.quote, 'elsewhere')
+  assert.deepEqual(external?.quoteMedia, [{ kind: 'image', fileId: 'q', mediaType: 'image/jpeg', size: 10 }])
+
+  const plain = normalizeInbound(privateUpdate({ message: { reply_to_message: { message_id: 9, chat: PRIVATE_CHAT, text: 'x' } } }), BOT)
+  assert.deepEqual(plain?.quoteMedia, [])
 })
 
 test('inbound: a message that is only the bot mention is dropped', () => {
@@ -192,46 +282,46 @@ test('inbound: a thread id outside a topic is not a window of its own', () => {
   assert.equal(threadIdOf(privateMessage({ is_topic_message: true })), null)
 })
 
-// ---------------------------------------------------------------- 引用拼装
+// ---------------------------------------------------------------- 引用（合同 §6：quote 是独立气泡的文本，不加 >）
 
-test('inbound: a reply to a text message is quoted line by line before the body', () => {
+test('inbound: a reply carries the quoted text (raw) alongside the body', () => {
   const inbound = normalizeInbound(privateUpdate({ text: 'why?', message: { reply_to_message: { message_id: 9, chat: PRIVATE_CHAT, text: 'first\r\nsecond\n' } } }), BOT)
-  assert.equal(inbound?.quote, '> first\n> second\n')
-  assert.equal(`${inbound?.quote}${inbound?.body}`, '> first\n> second\nwhy?')
+  assert.equal(inbound?.quote, 'first\nsecond')
+  assert.equal(inbound?.body, 'why?')
 })
 
 test('inbound: quote sources are tried in order: reply text, reply caption, external reply, selected quote', () => {
-  assert.equal(buildQuote(repliedWith({ text: 'a', caption: 'b' })), '> a\n')
-  assert.equal(buildQuote(repliedWith({ caption: 'b' })), '> b\n')
-  assert.equal(buildQuote(privateMessage({ external_reply: { text: 'c', caption: 'd' } })), '> c\n')
-  assert.equal(buildQuote(privateMessage({ external_reply: { caption: 'd' } })), '> d\n')
-  assert.equal(buildQuote(privateMessage({ reply_to_message: { message_id: 9, chat: PRIVATE_CHAT }, quote: { text: 'e' } })), '> e\n')
+  assert.equal(quotedText(repliedWith({ text: 'a', caption: 'b' })), 'a')
+  assert.equal(quotedText(repliedWith({ caption: 'b' })), 'b')
+  assert.equal(quotedText(privateMessage({ external_reply: { text: 'c', caption: 'd' } })), 'c')
+  assert.equal(quotedText(privateMessage({ external_reply: { caption: 'd' } })), 'd')
+  assert.equal(quotedText(privateMessage({ reply_to_message: { message_id: 9, chat: PRIVATE_CHAT }, quote: { text: 'e' } })), 'e')
 })
 
-test('inbound: a reply without any quoted text has no quote block', () => {
+test('inbound: a reply without any quoted text has no quote', () => {
   const inbound = normalizeInbound(privateUpdate({ message: { reply_to_message: { message_id: 9, chat: PRIVATE_CHAT } } }), BOT)
   assert.equal(inbound?.quote, '')
   assert.equal(inbound?.body, 'hello')
-  assert.equal(buildQuote(repliedWith({ text: '  \n \n' })), '')
+  assert.equal(quotedText(repliedWith({ text: '  \n \n' })), '')
 })
 
 test('inbound: a long quote is truncated at 2000 code units without splitting a surrogate pair', () => {
   const long = `@${BOT.username} ${'ab'.repeat(1200)}`
-  const quote = buildQuote(repliedWith({ text: long }))
-  assert.ok(quote.startsWith(`> @${BOT.username} ab`))
-  assert.equal(quote.length, '> '.length + 1999 + '…'.length + 1)
-  assert.equal(quote.endsWith('…\n'), true)
+  const quote = quotedText(repliedWith({ text: long }))
+  assert.ok(quote.startsWith(`@${BOT.username} ab`))
+  assert.equal(quote.length, 1999 + '…'.length)
+  assert.equal(quote.endsWith('…'), true)
 
-  const emoji = buildQuote(repliedWith({ text: '😀'.repeat(1500) }))
-  assert.match(emoji, /^> (😀)+…\n$/u)
-  assert.equal(emoji.length, '> '.length + 999 * 2 + '…'.length + 1)
+  const emoji = quotedText(repliedWith({ text: '😀'.repeat(1500) }))
+  assert.match(emoji, /^(😀)+…$/u)
+  assert.equal(emoji.length, 999 * 2 + '…'.length)
 })
 
 test('inbound: the quoted text keeps the bot mention', () => {
   const body = `@${BOT.username} right?`
   const update = groupUpdate({ text: body, entities: [mention(body)], message: { reply_to_message: { message_id: 9, chat: { id: -100500, type: 'supergroup' }, text: `@${BOT.username} earlier` } } })
   const inbound = normalizeInbound(update, BOT)
-  assert.equal(inbound?.quote, `> @${BOT.username} earlier\n`)
+  assert.equal(inbound?.quote, `@${BOT.username} earlier`)
   assert.equal(inbound?.body, 'right?')
 })
 

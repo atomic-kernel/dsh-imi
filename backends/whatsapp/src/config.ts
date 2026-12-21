@@ -7,7 +7,7 @@ export const TAG = 'dsh-imi whatsapp'
 /** 登录脚本输出的凭据所在的环境变量。 */
 export const CREDENTIALS_ENV = 'DSH_IMI_WHATSAPP_CREDENTIALS'
 /** 登录脚本的运行方法；要在 dsh-imi 的包根目录（有 package.json 的那一层）下运行。 */
-export const LOGIN_COMMAND = 'node backends/whatsapp/login/login.js'
+export const LOGIN_COMMAND = 'node dist/backends/whatsapp/login/login.js'
 
 const PHONE_NUMBER = /^\+?[1-9]\d{4,14}$/
 const USER_JID = /^(\d{5,32})@(s\.whatsapp\.net|c\.us|lid)$/i

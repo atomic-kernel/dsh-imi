@@ -1,5 +1,11 @@
 # Discord backend 设计（`discord`）
 
+> **媒体切换（2026-12）**：本 backend 已按 [backend 合同 §16](../../../../docs/design/backend-contract.md) 切为 Bubble——`input(bubble, quote?)`，入站引用作为独立 quote 气泡交给核心（不加 `> `）；`imi_backend_send(bubble)` 按 §11 逐部件发送（文字分段、媒体 multipart 上传各成一条、失败原位占位）。文中 `quoteBlock` / `buildQuote` / `input(quote + body)` / `send(text)` / “非字符串入参”的描述为切换前写法；真实媒体收发在本 backend 的媒体阶段实现时更新。
+>
+> **媒体与引用（2026-12-20）**：[§11](#11-媒体与引用设计2026-12-20-追加) 是图片 / 文件 + 引用的设计（状态：已实现，偏离见 §11.11）。实现后 §1.2 的
+> 「图片、文件…的收发」一条、§2 的 `Inbound` / `Runtime` 形状、§3.4 第 5 步、§3.5、§4.2 的 `deliver`、§4.4 的截止时间按 §11 扩展，
+> 其余文字收发行为不变。
+
 > 状态：已通过审核，按本文件实现（`src/*.ts`、`tests/*.test.ts`、`README.md`）。
 > 依据：合同 `docs/design/backend-contract.md`、公共约定 `backends/README.md`、平台事实
 > `docs/research/discord.md`（下文用 [S*n*] 指它的出处编号）、共享分段
@@ -422,7 +428,7 @@ Token 只从环境变量读取（名字由 `botTokenEnv` 指定），不接受�
 | REST 地址 | `https://discord.com/api/v10/` | 版本写在路径里 [S71] |
 | User-Agent | `DiscordBot (https://github.com/atomic-kernel/dsh-imi, 0.2)` | 官方要求的格式 [S71]；旧实现的 `dsh-imi-discord/0.1` 不合要求 |
 | `TEXT_MAX` | 1900 | 分段上限（UTF-16 code unit），§7.1 |
-| `SEND_DEADLINE_MS` | 60 000 | 一次 `send` 或一条回执的总预算 |
+| `SEND_DEADLINE_MS` | 60 000 | 一次纯文字 `send` 或一条回执的总预算；带媒体另加每媒体 `MEDIA_BUDGET_MS`（§11.2） |
 | `HTTP_TIMEOUT_MS` | 15 000 | 单个发消息请求的超时 |
 | `HTTP_SHORT_TIMEOUT_MS` | 10 000 | `getMe` 的超时 |
 | `CONNECT_TIMEOUT_MS` | 20 000 | 连接后等待 Hello 的时间 |
@@ -589,3 +595,492 @@ Discord 客户端总是按 Markdown 的一个子集渲染 `content`，没有任�
 除以上三处外，其余都与 README 和合同一致。与旧实现相比：去掉了出站引用与五个配置键（§3.5、
 §5.3）、不再订阅 `GUILDS`（§3.2）、不再把 Gateway 地址与 REST 地址做成配置、User-Agent 改为
 官方要求的格式（§5.3）。
+
+## 11. 媒体与引用设计（2026-12-20 追加）
+
+> 状态：**已实现**（2026-12-20 设计定稿并落地）。lead 已定的 5 条列在 §11.1；§11.10 的拍板结果已回填，
+> 与伪码的出入记在 §11.11。事实依据是 [研究 §9](../research/discord.md#9-媒体与引用开放平台事实与参考2026-12-20-补查)
+> （下文 `[S82]`–`[S87]` 沿用该文编号；`[S56]` / `[S57]` / `[S58]` / `[S67]` 是本文 §3 时代已引用的错误码、限速、权限来源）。
+> 合同条款：[backend 合同 §1 / §2 / §5 / §6 / §16](../../../../docs/design/backend-contract.md)；总设计
+> [media.md §4.1 / §5.4 / §6](../../../../docs/design/media.md)。组织方式与
+> [wecom §11](../../wecom/docs/design/wecom.md#11-媒体与引用设计2026-12-20-追加)、
+> [qq §12](../../qq/docs/design/qq.md#12-媒体与引用设计2026-12-20-追加)、
+> [telegram §11](../../telegram/docs/design/telegram.md#11-媒体与引用设计2026-12-20-追加)、
+> [feishu §13](../../feishu/docs/design/feishu.md#13-媒体与引用设计2026-12-20-追加) 对齐，便于对照；本节只写 Discord 特有的部分。
+
+### 11.1 已定（lead 拍板）
+
+1. **一条消息一次 `input`，不合并**。入站 `attachments[]` 按出现顺序映射：`content_type` 以 `image/` 开头 → 下载 URL（CDN，免鉴权）整读 →
+   `{ type:'image', data, mediaType }`；其它 → 流式 `context.stage(name, stream)` → `{ type:'file', path, name: filename }`。
+   `audio/*` / `video/*` 不下载，气泡里留一行 `[语音]` / `[视频]`（纯语音 / 纯视频也算一次输入；拍板点 1 取 B）；
+   stickers / embeds **不进输入**：有正文取正文，否则整条忽略。
+   下载失败 → 占位。
+2. **引用**：`message_reference` + `referenced_message`（网关未带时是否 `GET` 补取见拍板点 2）；被引用消息的 `attachments` 同样下载进 quote 气泡。
+3. **出站**：image / file → `POST /channels/{id}/messages` multipart（`payload_json` + `files[0]`），**用 shared `multipartBody` 流式**；
+   文字照常 JSON；**不合并 caption、每个媒体单独一条消息**（与 feishu / qq 一致，最简）；失败原位占位继续、返回 `true`；
+   媒体消息同样受 429 / `Retry-After` 约束（沿用现有处理）。
+4. **过滤**（白名单 / 群 @ / 私聊 / 窗口）全部通过后才下载。
+5. **不做**：语音、视频、sticker、embed、重试、断点、清理。
+
+### 11.2 模块与类型
+
+| 文件 | 改动 |
+|---|---|
+| `src/inbound.ts` | `DiscordMessage` 已是开放索引签名，补注释说明会读 `attachments` / `sticker_items` / `embeds` / `message_reference` / `referenced_message`；新增 `DiscordAttachment`、`MediaRef`、`Quote`、`mediaRefs()`、`quoteOf()`；`quotedText()` 不变；`Inbound` 新增 `media`，`quote: string` 改为 `quote: Quote \| null`；丢弃条件从 `body === ''` 改为 `body === '' && media.length === 0` |
+| `src/api.ts` | `request`（`api.ts:74-111`）拆成「发请求」`sendRequest(path, label, init, params)` 与「读结果」`readResult(label, response)` 两步，JSON 与 multipart 共用后半；`createMessage` 不变；`DiscordApi` 新增 `createMessageWithFile`；`DiscordApiError` 不变 |
+| `src/runtime.ts` | `Runtime.send(text)` → `send(bubble)`；`RuntimeDeps` 多 `stage`、`fetch?` 与测试缝 `downloadTimeoutMs?`（下表）；`onMessage` 保持同步，下载放进到达序链（§11.4）；`sendChunk` 的循环体抽成 `attempt(request, …)`，`deliver` 泛化为逐部件（§11.6）；新增 `processInput` / `toBubble` / `materialize` / `load` / `deliverText` / `sendMedia` / `uploadFile`；`stop()` 中止在途下载；新增常量（下表） |
+| `src/index.ts` | `createRuntime({ …, stage })`（`stage` 已在 start 校验，`index.ts:38`）；`imi_backend_send(bubble)` 直接 `runtime.send(bubble)`，删掉 `bubbleToText` 的 import（`index.ts:11`、`:71`） |
+| `backends/shared/src/bubble.ts` / `multipart.ts` | 不变：`mediaPlaceholder(part)`（`bubble.ts:15-17`）与 `multipartBody(fields, file)`（`multipart.ts:34-76`）直接 import |
+| `src/config.ts` | 不变 |
+
+类型（`inbound.ts`）：
+
+```ts
+/** 消息 `attachments[]` 的一项（研究 §9.1）；只读 url / filename / content_type。 */
+export interface DiscordAttachment { url?: unknown; filename?: unknown; content_type?: unknown; [key: string]: unknown }
+/** 一条消息里的一个媒体，顺序 = attachments[]：image / file 由 runtime 下载；voice / video 不下载，留一行占位文字。没有可用 url 的项在 mediaRefs 就跳过，所以 url 恒为 string。 */
+export type MediaRef =
+  | { kind: 'image'; url: string; mediaType: string; name?: string }
+  | { kind: 'file'; url: string; name: string }
+  | { kind: 'voice' }
+  | { kind: 'video' }
+/** 被引用消息：text 已按 §3.5 归一 / 截断（可为空串），media 是它的附件；两者皆空时 quoteOf 返回 null。 */
+export interface Quote { text: string; media: MediaRef[] }
+export interface Inbound {
+  messageId: string; channelId: string; senderId: string; direct: boolean; body: string   // 不变
+  media: MediaRef[]          // 新增：本条消息要下载的附件，顺序 = attachments[]
+  quote: Quote | null        // 原 quote: string
+}
+/** attachments（可为 undefined / 非数组）→ 媒体引用，规则见 §11.3。 */
+export function mediaRefs(attachments: unknown): MediaRef[]
+/** referenced_message（对象 / null / 缺失）→ Quote | null。 */
+export function quoteOf(referencedMessage: unknown): Quote | null
+```
+
+类型（`api.ts`）：
+
+```ts
+import { multipartBody, type UploadFile } from '../../shared/src/multipart.js'
+export interface DiscordApi {
+  getMe(params?: RequestParams): Promise<DiscordUser>                                                 // 不变
+  createMessage(params: RequestParams & { channelId: string; content: string }): Promise<void>       // 不变：JSON
+  /** POST /channels/{id}/messages，multipart：payload_json + files[0]；不带 content。每次调用现拼 body（429 重试由调用方再调）。 */
+  createMessageWithFile(params: RequestParams & { channelId: string; file: UploadFile }): Promise<void>
+}
+// UploadFile = { name, contentType, size, open(): AsyncIterable<Uint8Array> }（shared multipart.ts:12-17）；
+// name 同时用作 files[0] 的 filename 与 payload_json.attachments[0].filename。
+```
+
+`createRuntime` 的参数多两个注入（`import type { StageFn } from '../../../src/backends.js'`）：
+`stage: StageFn`、`fetch?: (url: string, init?: RequestInit) => Promise<Response>`（缺省 `globalThis.fetch`，**只用于入站 CDN 下载**，
+不经 `api.ts`——下载不带 `Authorization`）；另有 `downloadTimeoutMs?` 一个可选测试缝（`AbortSignal.timeout` 走真实定时器，不缝就得真等 60 s），
+缺省即下表常量（不进配置）。上传超时与媒体预算不需要缝：fake api 走脚本，截止时间在假时钟上推进（§11.11）。
+
+新增常量（`runtime.ts`，与 §5.3 同样不做成配置）：
+
+| 常量 | 值 | 说明 |
+|---|---|---|
+| `DOWNLOAD_TIMEOUT_MS` | 60 000 | 单个入站附件「响应头 + 正文流」的总上界（与 telegram / feishu / qq / wecom 一致）；每次 `load` 各自计时，不是整条消息 |
+| `UPLOAD_MAX_BYTES` | 20 MiB（20 971 520） | bot 默认单文件上限 [S85]；`stat.size` 超过即占位，不发请求、不读文件；0 字节同样占位（lead 拍板）。加成服务器可能放宽到 25 MiB（单请求上限 [S82]），本 backend 不探测 |
+| `UPLOAD_TIMEOUT_MS` | 120 000 | 单个 `createMessageWithFile` 请求的超时上界（即 `attempt` 的 `timeoutCap`）：现有 `HTTP_TIMEOUT_MS = 15 s` 对 20 MiB 太短；dsh-im 取 120 s（研究 §9.4） |
+| `MEDIA_BUDGET_MS` | 120 000 | 每个媒体部件给本次 `send` 追加的截止时间（wecom 同值；telegram 取 60 s）；拍板点 3 |
+
+`SEND_DEADLINE_MS`（60 s）仍是纯文字气泡的总预算；带媒体时按 §11.6 追加。入站图片 / 文件不设本地大小上限：图片受 DSH 单图 50 MiB 兜底，
+文件流式、受 60 s 超时兜底（与 feishu / wecom / qq 一致）。
+
+### 11.3 入站：消息形状 → 气泡
+
+`normalizeInbound` 第 1–4 步不变（§3.4：形状、`type`、bot / webhook、私聊或 `@bot`）；第 5–6 步改为：
+
+```ts
+if (typeof message.content !== 'string') return null            // 不变（Discord 总是发字符串，纯附件时为 ''）
+const body = (direct ? message.content : stripBotMention(message.content, botId)).trim()
+const media = mediaRefs(message.attachments)                   // 纯函数，只看字段形状；不是数组 → []
+if (body === '' && media.length === 0) return null             // 纯贴纸 / 纯 embed / 纯语音视频 / 只 @bot / 空消息
+return { messageId, channelId, senderId, direct, body, media, quote: quoteOf(message.referenced_message) }
+```
+
+`mediaRefs(attachments)` 逐项、按顺序：
+
+| 附件 | → `MediaRef` |
+|---|---|
+| 不是对象，或 `url` 不是非空字符串 | 跳过（`url` 是必填字段 [S82]，缺失属畸形载荷；qq 那种「`url: null` 留占位」在这里用不到） |
+| `content_type`（小写、去掉 `;` 参数）以 `image/` 开头 | `{ kind:'image', url, mediaType: <处理后的 content_type>, name?: filename }`（`filename` 是非空字符串时才有） |
+| 以 `audio/` 或 `video/` 开头 | 跳过——语音 / 视频不进输入（拍板点 1） |
+| 其它（含 `content_type` 缺失） | `{ kind:'file', url, name: filename ?? 'file' }` |
+
+Discord 把正文放 `content`、附件放 `attachments[]`，**没有交错信息**，所以气泡固定为「文字在前、附件按 `attachments[]` 顺序在后」。
+文字在前的理由与 qq §12.3 / telegram §11.3 相同：`bubble[0]` 是 text 才能让 `/pending add 看看这个` + 图走 `/pending` 的投递路径
+（media.md §4.5），`/status` + 图得到 `[错误] 命令不接受附件。`。`content_type` 缺失的图片会按文件处理（dsh-im 另按扩展名兜底，研究 §9.8；
+本设计不做，见 §11.9）。
+
+| 消息形状 | `body` | `media` | `input` 的气泡 | 备注 |
+|---|---|---|---|---|
+| 纯文本 | `content` | `[]` | `[text]` | 与今天相同 |
+| 私聊纯图片（`image/png`） | `''` | `[image]` | `[image]`（`data` 是 CDN 字节，`mediaType` 取 `content_type`，`name` 取 `filename`） | 纯图片是有效输入（合同 §5），固定窗口 |
+| 文字 + 图片 | 字 | `[image]` | `[text, image]` | 文字在前（见上） |
+| 文字 + 文件（`application/pdf`） | 字 | `[file]` | `[text, file]`（`path` 来自 `stage`，`name` = `filename`） | |
+| 图 + 文件（无正文） | `''` | `[image, file]` | `[image, file]` | 顺序 = `attachments[]`；各自下载，一个失败只占位该个 |
+| 群里 `@bot` + 图 | 剔除后的 `content`（可为空） | `[image]` | `[image]` / `[text, image]` | `mentions` 判定不变（§3.3） |
+| 语音消息（`IS_VOICE_MESSAGE`，附件 `audio/*`） | `''` | `[voice]` | `[text('[语音]')]` | 拍板点 1 取 B；官方：语音消息没有 content [S82] |
+| 视频（`video/mp4`）+「看看这个」 | 字 | `[video]` | `[text('看看这个\n[视频]')]` | 不下载，留一行占位 |
+| 纯视频 / 纯音频 | `''` | `[video]` | `[text('[视频]')]` | 纯语音 / 纯视频也是一次输入（拍板点 1 取 B） |
+| 贴纸（`sticker_items`）/ embed（链接预览） | `''` 或字 | 本条附件 | `[text]`（有正文时）/ 忽略 | 贴纸与 embed 不进输入 |
+| 图片下载失败 / `stage` reject | 字 | `[image]` | `[text('字\n[图片: 平台不支持下载]')]` | 占位与相邻文字合并（`toBubble`）；原因只进日志 |
+| 纯图下载失败 | `''` | `[image]` | `[text('[图片: 平台不支持下载]')]` | 仍调用 `input`、仍固定窗口（用户确实发了东西） |
+| 文件下载失败 | `''` | `[file]` | `[text('[文件 <name>: 平台不支持下载]')]` | |
+| 正文恰为 `/set-window-here`（可带图） | 命令 | — | 不调 `input`，附件不下载 | §3.6 同步段截获 |
+| 引用一张图 +「这是什么」 | 字 | `[]` | `input([text], [image])` | §11.5：quote 气泡就是被引用的图 |
+| 引用「字 + 文件」+「对比下」 | 字 | `[]` | `input([text], [text(引用字), file])` | §11.5 |
+| 转发（`message_reference.type = 1`） | 字 | 本条附件 | `[text, …]` | `referenced_message` 不附带 → 没有 quote；`message_snapshots` 不展开 |
+
+### 11.4 入站：到达序链与下载 / stage
+
+**到达序 Promise 链。** 今天 `onMessage` 从入口到 `input()` 全程同步（`runtime.ts:124-162`）。下载是异步的，合同 §2 要求「异步处理仍按到达序
+调用 `input`」，所以把「下载 → stage → input」放进一条链。`onMessage` 本身**仍同步**（Gateway 在 WebSocket 的 `message` 回调里同步调它，§3.1）：
+去重、`allowedUsers`、`/set-window-here` 截获、窗口过滤 / bootstrap 都留在这个同步段里，只有已接受的消息才进链。
+
+```ts
+let inboundTail: Promise<void> = Promise.resolve()      // createRuntime 体内建一次
+const inboundAbort = new AbortController()               // stop() 时 abort
+
+function onMessage(message: DiscordMessage): void {     // 同步，签名不变
+  if (stopped || botId === null) return
+  // 去重 → normalizeInbound → allowedUsers → /set-window-here 截获 → 窗口过滤 / bootstrap —— 与 §3.6 第 1–3 步完全相同
+  log.info(`accepted ${inbound.direct ? 'DM' : 'guild'} message from user ${inbound.senderId}`)
+  inboundTail = inboundTail
+    .then(() => processInput(inbound))                   // 全部过滤已通过，这里才下载（合同 §16）
+    .catch((error) => log.warn(`inbound message failed (${reasonOf(error)})`))
+}
+
+async function processInput(inbound: Inbound): Promise<void> {
+  const media = await materialize(inbound.media)
+  const quoteMedia = inbound.quote === null ? [] : await materialize(inbound.quote.media)
+  if (stopped) return                                   // stop 之后不再 input
+  const quote = inbound.quote === null ? undefined : toBubble(inbound.quote.text, quoteMedia)
+  try {
+    void input(toBubble(inbound.body, media), quote)
+  } catch (error) {
+    log.warn(`core input threw (${reasonOf(error)})`)    // 与今天相同
+  }
+}
+```
+
+链保证一条处理完（含下载、`stage`、`input`）才处理下一条；代价是 media.md §2.1 已接受的：一个大文件的下载会推迟同一 backend 之后的输入
+（含 `/status`）。`/set-window-here` 的截获与回执在同步段，不经链：正在下载的那条消息在到达时就已被接受（窗口判定用的是当时的 `pin`），照常进 `input`。
+「accepted …」日志移到同步段末尾，语义仍是「通过了全部过滤」。
+
+**段 → 气泡**（与 wecom §11.4 / telegram §11.4 同形）：
+
+```ts
+/** 文字（非空时）在前、媒体按序在后；占位文字与前面的文字合并（合同 §16：不出现连续 text）。 */
+function toBubble(text: string, media: readonly BubblePart[]): Bubble {
+  const parts: BubblePart[] = text === '' ? [] : [{ type: 'text', text }]
+  for (const part of media) {
+    const last = parts.at(-1)
+    if (part.type === 'text' && last?.type === 'text') parts[parts.length - 1] = { type: 'text', text: `${last.text}\n${part.text}` }
+    else parts.push(part)
+  }
+  return parts
+}
+
+/** 逐个下载；任一失败只让该部件变成一行占位文字，同消息其它部件与文字照常。 */
+async function materialize(refs: readonly MediaRef[]): Promise<BubblePart[]> {
+  const parts: BubblePart[] = []
+  for (const ref of refs) {
+    if (stopped || inboundAbort.signal.aborted) break
+    try { parts.push(await load(ref)) }
+    catch (error) {
+      if (stopped || inboundAbort.signal.aborted) break                 // stop 打断的下载不记 warn
+      log.warn(`inbound ${ref.kind} download failed (${reasonOf(error)})`)   // 原因只进日志
+      parts.push({ type: 'text', text: ref.kind === 'image' ? '[图片: 平台不支持下载]' : `[文件 ${ref.name ?? '未命名'}: 平台不支持下载]` })
+    }
+  }
+  return parts
+}
+
+/** CDN 下载 → 部件。不带任何请求头：签名 URL 本身就是凭据（研究 §9.2）。 */
+async function load(ref: MediaRef): Promise<BubblePart> {
+  if (ref.url === null) throw new Error(`${ref.kind} attachment has no download URL`)
+  if (new URL(ref.url).protocol !== 'https:') throw new Error(`${ref.kind} download URL is not https`)
+  const signal = AbortSignal.any([inboundAbort.signal, AbortSignal.timeout(downloadTimeoutMs)])   // 每个附件各自计时，覆盖整个正文
+  const response = await fetch(ref.url, { method: 'GET', signal, redirect: 'follow' })
+  if (!response.ok) { await response.body?.cancel().catch(() => {}); throw new Error(`download failed with HTTP ${response.status}`) }
+  if (response.body === null) throw new Error('download returned no body')
+  if (ref.kind === 'image') {
+    // 图片整读：字节进内存可接受（media.md §4.1）；不设本地上限，受 DSH 单图 50 MiB 约束
+    const data = new Uint8Array(await response.arrayBuffer())
+    return { type: 'image', data, ...(ref.mediaType === undefined ? {} : { mediaType: ref.mediaType }), ...(ref.name === undefined ? {} : { name: ref.name }) }
+  }
+  const path = await stage(ref.name ?? 'file', response.body)          // Web ReadableStream 即 AsyncIterable<Uint8Array>，原样交核心落盘，不聚合
+  return { type: 'file', path, name: ref.name ?? 'file' }
+}
+```
+
+- **超时覆盖整个正文**：`AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS)` 与 `inboundAbort.signal` 合成后交给 `fetch`；超时或 `stop()` 让 `arrayBuffer()`
+  抛错、或让 `response.body` 流报错 → `stage` 以流错误 reject（合同 §16：核心不留半写文件）→ `load` 抛 → 占位。每次 `load` 各自建计时器，
+  上限是「每个附件 60 s」，不是整条消息。
+- `stage` reject（磁盘满、核心已关闭）与平台下载失败同一条路径：`load` 抛 → 占位。
+- **`stop()`**：`stopped = true` → `inboundAbort.abort()` → 在途下载随之中止；`processInput` 在 `input` 前再查一次 `stopped`。`stop` 不等链；
+  已 `stage` 的文件由核心在 shutdown 时随进程目录删除。`stop` 的其余行为（§4.5）不变。
+- `redirect: 'follow'`（与 feishu / wecom / qq 一致；dsh-im 是 `manual` + 拒绝 3xx，研究 §9.2），只认初始 `https:`。不做 host 白名单
+  （官方没有把附件 host 写成承诺）、不做 Range 分片、不重试、不按 `size` 预判。真机验证项：下载 URL 是否会 3xx。
+- 下载用的是 runtime 的 `fetch` 注入，不是 `api.ts`：`api.ts` 的每个请求都带 `Authorization: Bot …`，而 CDN 不需要也不该带 token。
+
+### 11.5 入站：引用带图
+
+- `quoteOf(referenced)`：不是对象 → `null`；否则 `{ text: quotedText(referenced), media: mediaRefs(referenced.attachments) }`（`quotedText` 与 §3.5
+  相同：换行归一、去尾空行、1000 截断、不加 `> `）；`text === '' && media.length === 0` → `null`（合同 §6：引用内容缺失时省略）。
+  `referenced_message` 为 `null`（已删除 / 不可见）或缺失（Discord 没去取）都是 `null`，不记日志。
+- quote 气泡 = `toBubble(quote.text, quoteMedia)`：引用纯文字 → `[text]`（与今天一致）；引用一张图 → `[image]`；引用「字 + 图」→ `[text, image]`；
+  引用文件 → `[file]`；引用里的媒体下载失败 → quote 气泡里留占位（模型看到 `> [图片: 平台不支持下载]`）。附件映射与正文同一套 `mediaRefs`：
+  语音 / 视频 / 贴纸在引用里同样不进输入。
+- 快照里的 `attachments[]` 与正文同形、URL 同样是签名 CDN URL，收到载荷时有效（研究 §9.2）；链在回调被接受时就开始处理，没有 dsh-im 的
+  排队延迟（研究 §9.3），不额外预取。
+- **不调 `GET /channels/{id}/messages/{id}` 补取**（拍板点 2，推荐 A）：它需要 `READ_MESSAGE_HISTORY`（本 backend 的最小权限没有它，README §3
+  只要求 View Channel + Send Messages），多一次请求与失败点；官方说快照对 REPLY 会返回，缺失是「Discord 没去取、状态未知」的少数情形；
+  合同 §6 允许引用内容缺失时省略。真机验证项：回复消息的 `referenced_message` 是否总带、`attachments` 是否完整。
+- 下载顺序：正文附件 → 引用附件，串行，各自 60 s。引用里的媒体是**被引用消息**的内容，不与本条的附件合并。
+- **转发**（`message_reference.type === 1`，`message_snapshots[]`）：不是回复，`referenced_message` 不附带（研究 §9.3）；本条的 `content` / `attachments`
+  照常处理，快照不展开。
+- **出站引用不做**（§3.5 的理由不变：需要 `READ_MESSAGE_HISTORY`，带 `message_reference` 的请求缺权限时整个被拒 [S56]）。
+
+### 11.6 出站：`send(bubble)` 逐部件
+
+签名改为 `send(bubble: Bubble): Promise<boolean>`（仍不是 `async`，与前半段的同步检查一致）；`!Array.isArray(bubble)` → `false`，
+`bubble.length === 0` → `true`（对应今天的空字符串）。输出点快照与 §4.1 相同（`channelId = pin`，开始时读取一次）。
+截止时间在 §4.4 的 60 s 之上按媒体数追加，`launch` 多一个预算参数：
+
+```ts
+send(bubble: Bubble): Promise<boolean> {
+  if (!started || stopped || pin === null || !Array.isArray(bubble)) return Promise.resolve(false)
+  if (bubble.length === 0) return Promise.resolve(true)
+  const mediaCount = bubble.filter((part) => part.type !== 'text').length
+  return launch(bubble, pin, SEND_DEADLINE_MS + MEDIA_BUDGET_MS * mediaCount)    // 输出点在这里读取；拍板点 3
+}
+
+function launch(bubble: Bubble, channelId: string, budgetMs: number): Promise<boolean>   // 其余与 §4.4 相同，只是 60 s 换成 budgetMs
+function sendReceipt(channelId: string): void {
+  void launch(textBubble(WINDOW_RECEIPT_TEXT), channelId, SEND_DEADLINE_MS).then(…)     // 回执仍是纯文字
+}
+
+/** 逐部件：文字分段；媒体上传后各成一条；失败原位占位。 */
+async function deliver(bubble: Bubble, channelId: string, deadline: number, signal: AbortSignal): Promise<boolean> {
+  for (const part of bubble) {
+    if (stopped || signal.aborted || clock.now() >= deadline) return false
+    if (part.type === 'text') { if (!(await deliverText(part.text, channelId, deadline, signal))) return false; continue }
+    const outcome = await sendMedia(part, channelId, deadline, signal)              // 'sent' | 'placeholder' | 'gave-up'
+    if (outcome === 'gave-up') return false
+    if (outcome === 'placeholder' && !(await sendChunk(mediaPlaceholder(part), channelId, deadline, signal))) return false
+  }
+  return true
+}
+
+/** §4.2 的 deliver 改名：segmentText + 逐段 sendChunk，逻辑不变；回执也用它。 */
+async function deliverText(text: string, channelId: string, deadline: number, signal: AbortSignal): Promise<boolean>
+/** 一段文字：attempt 的布尔包装。 */
+function sendChunk(chunk: string, channelId: string, deadline: number, signal: AbortSignal): Promise<boolean> {
+  return attempt((timeoutMs) => api.createMessage({ channelId, content: chunk, signal, timeoutMs }), deadline, signal).then((o) => o === 'sent')
+}
+
+type Outcome = 'sent' | 'failed' | 'gave-up'   // failed = 平台拒绝 / 网络错误；gave-up = 停止 / 中止 / 截止 / 429 等不到
+
+/** §4.3 sendChunk 的循环体：发前查 stopped / aborted / 剩余时间，只有 429 等待后重调 request（媒体由此重建 body）。 */
+async function attempt(request: (timeoutMs: number) => Promise<void>, deadline: number, signal: AbortSignal,
+                       timeoutCap = HTTP_TIMEOUT_MS): Promise<Outcome> {
+  for (;;) {
+    if (stopped || signal.aborted) return 'gave-up'
+    const left = deadline - clock.now()
+    if (left <= 0) { log.warn('send deadline exceeded'); return 'gave-up' }
+    try { await request(Math.min(timeoutCap, left)); return 'sent' }
+    catch (error) {
+      if (stopped || signal.aborted) return 'gave-up'
+      if (statusOf(error) !== 429) { logSendFailure(error); return 'failed' }
+      const waitMs = Math.max(MIN_RATE_LIMIT_WAIT_MS, retryAfterMsOf(error) ?? DEFAULT_RATE_LIMIT_WAIT_MS)
+      if (clock.now() + waitMs >= deadline) { log.warn('rate limited; the wait would exceed the send deadline'); return 'gave-up' }
+      log.warn(`rate limited; retrying in ${waitMs}ms`)
+      await clock.sleep(waitMs, signal)
+    }
+  }
+}
+```
+
+- **不合并**（lead 第 3 条）：每个媒体部件各成一条物理消息，前后的 text 部件各自按 §4.2 分段发送；`[text, image, text, file]` → `text`、`image`、
+  `text`、`file` 四条，顺序不变（合同 §1）。气泡以媒体结尾时 footer 是最后一个 text 部件，照常单独发（media.md §5.3）。
+  Discord 其实在 `payload_json.content` 里可以带 caption（≤ 2000），本设计不用——与 feishu / qq 一致，少一条规则。
+- **媒体失败 ≠ 逻辑消息失败**（合同 §1）：`sendMedia` 返回 `'placeholder'` 时占位文本走普通文字路径，占位自身发不出去才返回 `false`；
+  `'gave-up'`（停止、截止、429 等不到）直接 `false`，与文字段一致。占位文案来自 shared `mediaPlaceholder(part)`。
+- **429**：媒体消息与文字走同一个 `attempt`——按 `retry_after` 等待后重发；`request` 每次重新调用 `createMessageWithFile`，body 现拼、
+  `open()` 重新打开文件（ReadableStream body 只能消费一次）。Discord 对带附件的消息是否有独立的限速 bucket 官方未说明（研究 §9.6），
+  本 backend 不预设，只响应 429（§4.3 的取舍不变）。
+
+**`sendMedia`**：
+
+```ts
+type MediaPart = Extract<BubblePart, { path: string }>                  // 出站的 image / file 部件只有 path 变体
+
+async function sendMedia(part: MediaPart, channelId: string, deadline: number, signal: AbortSignal): Promise<Outcome> {
+  try {
+    const file = await uploadFile(part)                                 // stat：读不到 / 超平台上限 → 抛 → 占位，不发请求
+    const outcome = await attempt(
+      (timeoutMs) => api.createMessageWithFile({ channelId, file, signal, timeoutMs }),
+      deadline, signal, MEDIA_TIMEOUT_MS)
+    return outcome === 'failed' ? 'placeholder' : outcome               // sent 原样；gave-up 由 deliver 返回 false
+  } catch (error) {
+    if (stopped || signal.aborted || clock.now() >= deadline) return 'gave-up'   // 只有 stop / 截止 → 整体 false
+    log.warn(`send ${part.type} ${part.path} failed (${reasonOf(error)}); sending a placeholder instead`)
+    return 'placeholder'
+  }
+}
+
+const IMAGE_TYPES = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif' }
+async function uploadFile(part: MediaPart): Promise<UploadFile> {
+  const { size } = await stat(part.path)                                // node:fs/promises；ENOENT 等直接抛
+  if (size > UPLOAD_MAX_BYTES) throw new Error(`file is ${size} bytes, Discord accepts at most ${UPLOAD_MAX_BYTES}`)
+  const name = part.name ?? basename(part.path)
+  return { name, size, contentType: IMAGE_TYPES[extname(name).toLowerCase()] ?? 'application/octet-stream', open: () => createReadStream(part.path) }
+}
+```
+
+- **流式上传**（合同 §1）：`multipartBody` 的 body 在首个 `pull` 才 `open()`，逐 chunk 吐出；`stat` 一次得到 `size`，请求带显式 `Content-Length`
+  （研究 §9.7：不依赖 Discord 是否接受 chunked）。文件在上传中被改写时 undici 抛 `Request body length does not match content-length header`
+  → 一次上传失败 → 占位。
+- **大小预检**：`stat.size > UPLOAD_MAX_BYTES`（20 MiB）→ 占位，不发请求、不读文件。0 字节同样占位（lead 拍板）。
+  加成服务器里平台可能接受更大的文件，本 backend 恒按 20 MiB，超限的用户看到 `[文件 <name> 未发送]`（README 写明）。
+- **文件名与类型**：`part.name ?? basename(path)`；`files[0]` 的 `filename` 与 `payload_json.attachments[0].filename` 用同一个值。部件的
+  `Content-Type` 按扩展名映射四种图片类型，其它（含 `.svg`）用 `application/octet-stream`——这个头对结果的影响官方未说明（研究 §9.4），
+  坏图 / 超限由平台以 400 / 413 拒绝 → 占位。不按扩展名改判类型：`image.path` 一律作图片发（Discord 不区分「图片消息」与「文件消息」，
+  都是 `files[0]`），`file.path` 一律作文件（不把图片扩展名的文件升级，media.md §5.2）。文件名不消毒、不截断：Discord 会修剪某些字符
+  （如开头的下划线，研究 §9.4 的 issue #4847），不处理。
+- **权限**：guild 频道需要 `ATTACH_FILES`（缺时 403 → `attempt` 记 warn → 占位）；README 的安装链接权限要加上它。
+
+**`api.ts` 的改动**（JSON 与 multipart 共用请求管线，与 telegram §11.6 同形）：
+
+```ts
+// 第一个参数仍是相对 REST_BASE_URL 的路径；init 由调用方给（JSON 或 multipart）
+async function sendRequest(path: string, label: string, init: { headers: Record<string, string>; body: BodyInit; duplex?: 'half' },
+                           params: RequestParams): Promise<Response>     // 现 request 的 :75-94：超时 / 中止 / redirect: 'error' / 错误归一不变
+async function readResult(label: string, response: Response): Promise<unknown>   // 现 request 的 :96-110：读 JSON、非 2xx 抛 DiscordApiError（429 带 retryAfterMs）
+const request = (path, label, init, params) => sendRequest(path, label, init, params).then((r) => readResult(label, r))
+
+createMessage: ({ channelId, content, ...params }) =>
+  request(`channels/${encodeURIComponent(channelId)}/messages`, 'createMessage',
+          { headers: { 'content-type': 'application/json' }, body: JSON.stringify({ content, allowed_mentions: { parse: [] } }) }, params)
+
+async createMessageWithFile({ channelId, file, ...params }) {
+  const payload = { allowed_mentions: { parse: [] }, attachments: [{ id: 0, filename: file.name }] }
+  const { body, contentType, length } = multipartBody([['payload_json', JSON.stringify(payload)]], { field: 'files[0]', ...file })
+  await request(`channels/${encodeURIComponent(channelId)}/messages`, 'createMessageWithFile',
+    { headers: { 'content-type': contentType, 'content-length': String(length) }, body, duplex: 'half' }, params)
+}
+```
+
+`multipartBody` 每次调用现拼（boundary 随机、`open()` 首个 `pull` 才打开），所以 429 重试天然重建 body。`User-Agent`、`Authorization` 仍在
+`sendRequest` 里统一加；`readResult` 的错误信息只含 label 与状态码，不含请求体。
+
+**multipart 请求形状**（研究 §9.4；字段顺序无关）：
+
+| 部件 | 内容 | 出现条件 |
+|---|---|---|
+| `payload_json` | `JSON.stringify({ allowed_mentions: { parse: [] }, attachments: [{ id: 0, filename }] })`——**没有 `content`** | 总是 |
+| `files[0]` | `Content-Disposition: form-data; name="files[0]"; filename="<转义后>"`、`Content-Type: <按扩展名>`，字节来自 `open()` | 总是 |
+
+请求头：`Content-Type: multipart/form-data; boundary=…`、`Content-Length: <精确字节数>`、`duplex: 'half'`、`redirect: 'error'`（与 JSON 相同）。
+`allowed_mentions.parse` 为空的原因同 §4.2（`content` 为空时它其实无事可做，带着是为了与文字消息同一形状）。
+
+### 11.7 失败表
+
+| 方向 | 场景 | 行为 | 用户 / 模型看到 |
+|---|---|---|---|
+| 入站 | 附件 `content_type` 为 `audio/*` / `video/*`（含语音消息） | 不下载，原位留一行 `[语音]` / `[视频]`（拍板点 1 取 B） | 模型看到占位文字 |
+| 入站 | 贴纸 / embed | 同上 | 同上 |
+| 入站 | 附件 `url` 缺失 / 非 `https:` | 不下载，占位 | `[图片: 平台不支持下载]` / `[文件 <name>: 平台不支持下载]` |
+| 入站 | 下载非 2xx、网络错误、超过 60 s（响应头或正文）、空 body | 占位 + warn（含 HTTP 状态 / 原因） | 同上 |
+| 入站 | `stage` reject（磁盘满、核心已关闭） | 同上；核心不留半写文件 | 同上 |
+| 入站 | 图片不是 PNG / JPEG / GIF / WEBP（核心嗅探不出） | 作 image 交给核心；核心按声明值试 `saveImage`，DSH 拒 | `[图片 #k: 未入库]` + `[附件] N 个附件未入库…` |
+| 入站 | `referenced_message` 缺失 / `null` / 无文字无附件 | 省略 quote，不记日志 | 与没有引用相同 |
+| 入站 | 引用的附件下载失败 | quote 气泡里留占位 | 模型看到 `> [图片: 平台不支持下载]` |
+| 入站 | 转发消息（`message_reference.type = 1`） | 没有 quote；本条正文 / 附件照常 | 与普通消息相同 |
+| 入站 | `stop` 时在途下载 | abort，不再 `input`，不记 warn；已 `stage` 的文件由核心 shutdown 时随进程目录删除 | 无 |
+| 出站 | `stat` 读不到、> 20 MiB | 占位，不发请求、不读文件 | `[图片 未发送]` / `[文件 <name> 未发送]`；warn |
+| 出站 | 平台拒绝（413 / `40005` / `50045` 超限、400 坏文件、403 缺 `ATTACH_FILES`）、5xx | `attempt` 记 warn（含状态码 / Discord 错误码）→ `'failed'` → 占位继续，`send` 返回 `true` | 同上 |
+| 出站 | 上传超时（120 s）、网络错误、上传中文件被改写（长度不符 → `fetch failed`） | 同上 | 同上 |
+| 出站 | 媒体 429 | 等 `retry_after` 后重发（重建 body、重新 `open()`）；等待超出截止 → `'gave-up'` | 通常无感；失败时 `[发送失败] 消息未送达。` |
+| 出站 | 占位文字自身发送失败、任何文字段失败 | `send` 返回 `false` | `[发送失败] 消息未送达。` |
+| 出站 | 截止 / `stop` 时在途上传 | `send` 立即 `false`，**不再发占位**；fd 随 undici 排空 body 后释放（telegram §11.6 的实测） | 无 |
+
+### 11.8 测试清单
+
+**`tests/helpers.ts` 的扩展**（fake 不碰网络；出站用例只读本文件，`stat` 预检用例写 `os.tmpdir()` 临时文件）：
+
+- `createFakeApi` 新增 `createMessageWithFile`：记录 `{ channelId, file: UploadFile, signal, timeoutMs }` 进 `state.mediaCalls`，按
+  `media?: (call, index) => Promise<void>` 脚本化（默认 `ok`；可 `rateLimited(ms)` / `fail(status)` / `hangUntilAborted`）。脚本可以
+  `for await (… of call.file.open())` 统计字节数、chunk 数与 `open()` 被调次数。
+- `makeFixture` / `startRuntime` 多 `stage?: StageFn`、`fetch?: FetchLike`、`downloadTimeoutMs?`、`mediaTimeoutMs?`、`mediaBudgetMs?` 注入：默认 fake
+  `stage` 收集 `{ name, chunks: Uint8Array[] }` 进 `stageCalls`，返回 `/fake/inbound/<n>-<name>`；默认 fake `fetch` 按
+  `downloads: Record<url, Uint8Array | Response | Error>` 返回 `Response`（把字节切成两个 chunk，证明流式透传），记录每次请求的 `url` /
+  `init` 进 `fetchCalls`。`Fixture` 新增 `bubbles: Bubble[]` / `quoteBubbles: Array<Bubble | undefined>`（原始气泡；现有 `inputs` / `quotes`
+  的文本形式由它们经 `bubbleToText` 派生）、`stageCalls`、`fetchCalls`、`nextInput()`（`input` 被调用时 resolve）。
+- 下载链多了几层 `await`：`gateway.message(...)` 之后 `input` 不再同步发生——现有用例加 `await settle()` 或 `until(() => bubbles.length === N)`；
+  `runtime.send('x')` → `runtime.send(textBubble('x'))`，`send('')` → `send([])`。帧构造器新增 `attachment({ url, contentType?, filename? })`、
+  `voiceMessage()`、`stickerMessage()`；`dmMessage` / `guildMessage` 已能透传任意字段。
+
+| 文件 | 用例 |
+|---|---|
+| `inbound.test.ts` | §11.3 表逐行：`image/png` + filename → `[{ kind:'image', url, mediaType:'image/png', name }]`；`content_type: 'image/jpeg; charset=…'` → `mediaType: 'image/jpeg'`；无 `content_type` 的 `.png` → `file`（不按扩展名兜底）；`application/pdf` → `[{ kind:'file', url, name }]`，无 filename → `name: 'file'`；`video/mp4` / `audio/ogg` → `[]`；`url` 缺失 / 非字符串 / 非对象 → 跳过；顺序 = `attachments[]`；`body === ''` 且有附件 → 不是 `null`；`body === ''` 且 `attachments` 只有视频 / `sticker_items` 非空 / `embeds` 非空 → `null`；`/set-window-here` + 图 → `body` 恰为命令（命令截获在 runtime 测）；`quoteOf`：对象带 `content` + `attachments` → `{ text, media }`（映射同正文），只有图 → `text: ''` + `[image]`，只有文字 → `media: []`，都没有 / `null` / 缺失 → `null`，1000 截断保留；引用里的视频 → `media: []` |
+| `runtime-inbound.test.ts` | 私聊图片 → `bubbles[0]` 为 `[{ type:'image', data, mediaType:'image/png', name }]`，`data` 等于 fake 两个 chunk 拼接，`fetchCalls[0].url` 等于附件 url、`init.headers` 为 undefined（不带鉴权头）、`init.redirect === 'follow'`；私聊文件 → `stageCalls[0].name` 等于 filename、chunks ≥ 2、拼接后等于原字节、`bubbles[0]` 为 `[{ type:'file', path:'/fake/inbound/1-x.pdf', name:'x.pdf' }]`，`input` 在 `stage` resolve 之后才调用；字 + 图 → `[text, image]`；字 + 图 + 文件 → `[text, image, file]`；纯图 → `[image]` 且**固定窗口**；语音 / 视频 / 贴纸 / embed → 不调用 input、`fetchCalls` 为空；视频 + 字 → `[text]`；`url` 非 https → 占位且不请求；图下载 HTTP 404 / fetch 抛错 / `stage` reject → `[text('看这个\n[图片: 平台不支持下载]')]` 且 warn 含原因；纯图下载失败 → `[text('[图片: 平台不支持下载]')]`（仍调用 input、仍固定窗口）；文件下载失败 → `[text('[文件 x.pdf: 平台不支持下载]')]`；两张图第二张失败 → `[image, text('[图片: 平台不支持下载]')]`；下载挂起超过 `downloadTimeoutMs`（设短）→ 占位、`fetchCalls[0].signal.aborted`、warn 含原因；引用图片 → `quoteBubbles[0]` 为 `[image]`，`fetchCalls` 含 quote 的 url 且在正文附件之后；引用「字 + 文件」→ `[text, file]`；引用图下载失败 → `[text('[图片: 平台不支持下载]')]`；`referenced_message: null` / 缺失 / 只有文字 → 无 quote / `[text]`；转发（`message_reference.type: 1` + `message_snapshots`）→ 无 quote、正文照常；到达序：第一条带文件且 fake fetch deferred、第二条纯文本 → `bubbles` 顺序仍是到达序；非白名单 / bot 自己 / 其它窗口 / `/set-window-here` + 图 → `fetchCalls` 与 `stageCalls` 为空；下载期间另一聊天 `/set-window-here` 照常截获；`stop` 时在途下载 → `fetchCalls[0].signal.aborted`、不再 `input`、不记 warn；现有文字用例全部保留 |
+| `runtime-send.test.ts` | `[text, image, text, file]` → 四次调用：`createMessage(text)`、`createMessageWithFile(image)`、`createMessage(text)`、`createMessageWithFile(file)`，顺序不变；`mediaCalls[i].file.size` 等于测试文件自身的 `stat`（用 `helpers.ts` 的路径，不写磁盘），脚本 `open()` 读到的字节数等于 `size`、chunk ≥ 1；`file.name` = `part.name`，缺省 basename；`contentType` 按扩展名（`.png` → `image/png`，`.bin` → `application/octet-stream`）；`createMessageWithFile` 抛 413 / 400 / 403 / 网络错误 → 下一条 `createMessage` 的 `content` 为 `[图片 未发送]` / `[文件 <name> 未发送]` 且 `send` 返回 `true`；`stat` ENOENT → 占位且 `mediaCalls` 为空；稀疏文件 20 MiB + 1 字节 → 占位、不读文件（`open()` 未被调用）；20 MiB 整 → 上传；媒体 429 → 虚拟时钟推进后重发且 `open()` 被再次调用、`retry_after` 超出截止 → `false`；`createMessageWithFile` 永不返回 → `mediaTimeoutMs`（设短）到点后占位继续、`send` 为 `true`；`timeoutMs` 传给 `createMessageWithFile` 的是 `min(MEDIA_TIMEOUT_MS, 剩余)`；占位文字自身发送失败 → `false`；截止时间随媒体数增加（虚拟时钟推进 60 s 后带一个媒体的在途 `send` 仍未放弃）；`stop` 中止在途上传 → `send` 立即 `false`、不记 warn、不发占位；气泡以媒体结尾时 footer 文本单独一条；`send([])` → `true`，`send('x')` / `send(7)` → `false`；回执仍是 `createMessage`；现有文字用例全部保留 |
+| `api.test.ts` | `createMessageWithFile`：`init.method === 'POST'`、URL 为 `channels/<id>/messages`、`init.duplex === 'half'`、`init.headers['content-type']` 以 `multipart/form-data; boundary=` 开头、`init.headers['content-length']` 等于 body 实际字节数、`init.redirect === 'error'`、鉴权头与 User-Agent 同 JSON 请求；`new Response(init.body, { headers: init.headers }).formData()` 解析出 `payload_json`（`JSON.parse` 后为 `{ allowed_mentions: { parse: [] }, attachments: [{ id: 0, filename }] }`，**没有 `content`**）和 `files[0]`（`name` / `size` / `type` 与传入的 `UploadFile` 一致）；中文文件名原样、`"` 转义为 `%22`；`open()` 只被调用一次；413 / 429 在这条路径同样归一化为 `status` / `code` / `retryAfterMs`；错误信息不含 token；现有 JSON 用例全部保留 |
+| `index.test.ts` | 缺 `stage` 抛错（已有）；`imi_backend_send` 对非数组返回 `false`；源码检查：`stage` 传给 runtime、`runtime.send(bubble)` 原样转发、无 `bubbleToText` 的 import |
+
+真机验证（不入 `node --test`）：私聊发图片 / GIF / PNG 无 `content_type`？/ PDF / 20 MB 文件 / 30 MB 文件（确认平台的拒绝形态）；发语音、视频、贴纸、
+链接（确认忽略）；回复一张图问「这是什么」；回复一个文件；群里 `@bot` + 图；`/pending add 看看这个` + 图；转发一条消息给 bot（确认没有 quote）；
+回复消息的 `referenced_message` 是否总带、`attachments` 是否完整；下载 URL 是否会 3xx；模型输出 `![](/tmp/x.png)` 与 `present` 一个 15 MB 文件；
+`![](/tmp/x.svg)`（确认平台的拒绝形态）；缺 `ATTACH_FILES` 的频道（确认 403 → 占位）；慢链路上传 20 MB 不被 120 s 截断。
+
+### 11.9 不做什么
+
+- 语音 / 视频 / 音频附件、贴纸、embed 的下载与发送（语音 / 视频只留一行占位，贴纸 / embed 连占位也不留）。
+- 一条消息多附件（`files[1..]`）、caption（`content` + `files[0]` 合并）、embed 内嵌图（`attachment://`）、`description` / `title` / `is_spoiler`。
+- `GET /channels/{id}/messages/{id}` 补取引用（拍板点 2）、`message_snapshots` 展开、出站引用。
+- `nonce` / `enforce_nonce`、重试（429 之外）、断点续传、进度、清理、本地缓存。
+- 入站 host 白名单、按 `size` 预判、Range 分片、图片格式 / 尺寸校验、文件名消毒 / 截断、`content_type` 缺失时按扩展名判图。
+- 探测加成服务器的更高上限（恒按 20 MiB）；chunked 上传（显式 `Content-Length` 已足够，不依赖平台是否接受）。
+
+### 11.10 待 lead 拍板
+
+1. **语音 / 视频附件。** lead 第 1 条有两句话：「`content_type` 以 `image/` 开头 → image；其它 → file」与「语音 / 视频不进输入」。
+   `audio/*` / `video/*` 附件按后者处理，具体两种做法：
+   - **B（lead 拍板）**：留一行 `[语音]` / `[视频]`，纯语音 / 纯视频也算一次输入（与 qq / wechat / wecom 同向）。
+   - A（原稿）：跳过，不留占位——纯视频 / 语音整条忽略，带正文的只取正文。未采纳。
+   - **B（qq §12.10 拍板 1 的做法）**：气泡里留一行 `[语音]` / `[视频]`，纯语音 / 视频也算一次输入。多 ≈ 6 行（`MediaRef.kind` 多两种 +
+     一个 `noticeOf`），换来模型知道用户发了视频。
+2. **`referenced_message` 缺失时是否 `GET` 补取。**
+   - **A（推荐，本文按此写）**：不补取，缺失即无 quote。理由见 §11.5：需要 `READ_MESSAGE_HISTORY`（README 的安装链接权限整数要从 3072 改成
+     98304）、多一次请求与失败点；官方说快照对 REPLY 会返回，缺失是少数情形；合同 §6 允许省略。
+   - **B**：补取一次（dsh-im 的做法，研究 §9.3）：`api` 多 `getMessage`，超时 `HTTP_SHORT_TIMEOUT_MS`，失败即无 quote；补到的消息附件同样下载。
+3. **时间预算与上限常量**（§11.2 末表）：`DOWNLOAD_TIMEOUT_MS = 60 s`、`MEDIA_TIMEOUT_MS = 120 s`、`MEDIA_BUDGET_MS = 120 s`（每媒体部件）、
+   `UPLOAD_MAX_BYTES = 20 MiB`。慢链路上 20 MiB 在 120 s 内传不完 → 占位（README 写明）；要放宽只改常量。
+4. **README 的落地时机。** README 已按本节写成最终行为（含 `ATTACH_FILES` 权限与 35840 的权限整数）。若实现晚于本次文档合入，需要决定是否
+   先保留「图片 / 文件暂不处理」的旧说明、等实现时再切换。
+
+### 11.11 实现偏离
+
+实现与上文伪码的出入（均已与 lead 对齐）：
+
+| # | 偏离点 | 代码位置 | 原因 |
+|---|---|---|---|
+| 1 | 拍板点 1 取 **B**：`audio/*` → `{kind:'voice'}`、`video/*` → `{kind:'video'}`，`materialize` 产出一行 `[语音]` / `[视频]`；纯语音 / 纯视频也算一次输入并固定窗口；quote 同套映射 | `inbound.ts` `mediaRefs`；`runtime.ts` `materialize` | lead 拍板（§11.1 / §11.3 / §11.7 / §11.10 已同步） |
+| 2 | 拍板点 2 取 **A**：不补取 `GET /channels/{id}/messages/{id}`，缺失 / `null` 省略 quote | `inbound.ts` `quoteOf` | 与 §11.5 一致 |
+| 3 | `uploadFile` 检查 **0 字节** → 占位不发请求 | `runtime.ts` `uploadFile` | lead 拍板 |
+| 4 | `MediaRef.url: string`、file 的 `name: string`（`mediaRefs` 已保证），`load` 不再判 null | `inbound.ts`、`runtime.ts` `load` | lead 拍板：被调用方不检查 |
+| 5 | `sendMedia` catch 去掉 `clock.now() >= deadline` | `runtime.ts` `sendMedia` | 冗余：截止由 `launch` 定时器 abort，`signal.aborted` 已覆盖 |
+| 6 | `api.ts` 的 `init` 形状 `{ method, headers?, body?, duplex? }`；`sendRequest` / `readResult` 拆分，`request` 是唯一调用方 | `api.ts` | lead 拍板（与 telegram 同形） |
+| 7 | 新增 `DownloadRef` 类型别名与 `PLACEHOLDER_IMAGE` 常量 | `runtime.ts` | 可读性 |
+| 8 | 测试缝只留 `downloadTimeoutMs`；不加 `mediaTimeoutMs?` / `mediaBudgetMs?` | `runtime.ts` `RuntimeOptions` | lead 拍板：上传超时由 api 层 `AbortSignal.timeout` 实现，截止在假时钟上推进 |
+| 9 | helpers 加 `waitFor(condition)`；两个时序敏感用例（挂起上传的截止 / stop）用 `waitFor` 等上传真正发起再推时钟，不用固定轮数 `settle()` | `helpers.ts`；`runtime-send.test.ts` | `stat` / `readFile` 是真实 I/O，并行负载下固定轮数偶发 |
+| 10 | 「上传永不返回 → 占位继续 `true`」改为 → 截止 → `false` 不发占位；「上传超时 → 占位」用 reject `timed out` 错误覆盖 | `runtime-send.test.ts` | 无 `mediaTimeoutMs` 缝（见 8） |
+| 11 | §11.8 按 A 写的用例改为 B：视频 + 字 → `看看这个\n[视频]`；语音 / 视频 → 调 `input`（贴纸 / embed 仍不调）；引用里的视频 → `{kind:'video'}` | `runtime-inbound.test.ts`、`inbound.test.ts` | 偏离 1 |
+| 12 | `index.ts` 把 `context?.stage` 取成局部变量再校验、传入 `createRuntime` | `index.ts` | 与 `logger` / `input` 同写法 |
+
+测试：**137**（基线 95，+42：api 8→11、inbound 10→15、index 8→10、runtime-inbound 13→35、runtime-send 21→31）；`tsc` 零错误。真实 undici 本地验证：显式 `Content-Length` 原样发出、无 chunked、字节数精确相等（3 MiB 文件 + 370 字节开销）。

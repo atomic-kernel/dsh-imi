@@ -1,9 +1,9 @@
-// Discord inbound normalization (docs/design/discord.md §3.3–§3.5).
+// Discord inbound normalization (docs/design/discord.md §3.3–§3.5, §11.3, §11.5).
 //
 // Pure functions: shape/type/sender filtering, DM vs guild handling, the
-// `@bot` decision from the `mentions` array, bot mention stripping and quote
-// assembly. Deduplication, allowedUsers, window pinning and core delivery
-// belong to runtime.ts.
+// `@bot` decision from the `mentions` array, bot mention stripping, quote
+// assembly and the attachment → media mapping. Deduplication, allowedUsers,
+// window pinning, downloads and core delivery belong to runtime.ts.
 
 /** The subset of the Gateway message object this backend reads (all optional). */
 export interface DiscordMessage {
@@ -17,7 +17,35 @@ export interface DiscordMessage {
   mentions?: unknown
   message_reference?: unknown
   referenced_message?: unknown
+  /** Attached files (research §9.1). Stickers (`sticker_items`) and `embeds` are never input and never read. */
+  attachments?: unknown
   [key: string]: unknown
+}
+
+
+/** One entry of a message's `attachments[]` (research §9.1); only url / filename / content_type are read. */
+export interface DiscordAttachment {
+  url?: unknown
+  filename?: unknown
+  content_type?: unknown
+  [key: string]: unknown
+}
+
+/**
+ * A media of one message that the runtime turns into a bubble part, in `attachments[]` order:
+ * images and files are downloaded; voice and video are not downloaded and a
+ * line of text stands in for them.
+ */
+export type MediaRef =
+  | { kind: 'image'; url: string; mediaType: string; name?: string }
+  | { kind: 'file'; url: string; name: string }
+  | { kind: 'voice' }
+  | { kind: 'video' }
+
+/** The quoted message: `text` is normalised and capped as in §3.5 (may be ''), `media` is its attachments. */
+export interface Quote {
+  text: string
+  media: MediaRef[]
 }
 
 export interface Inbound {
@@ -29,8 +57,10 @@ export interface Inbound {
   direct: boolean
   /** Body with the bot mention removed (guild only), trimmed; used for command matching. */
   body: string
-  /** Quote block ending in a newline; '' when there is no quote. */
-  quote: string
+  /** The attachments to download, in `attachments[]` order. */
+  media: MediaRef[]
+  /** The quoted message, or null when there is none (the core quotes it with `> ` as its own bubble). */
+  quote: Quote | null
 }
 
 /** Message types that carry user text: default, reply, thread starter message. */
@@ -72,21 +102,66 @@ function truncate(text: string, max: number): string {
 }
 
 /**
- * Build the `> ` quote block from a referenced message snapshot.
- * Returns '' when the snapshot has no usable text.
+ * Text of a referenced message snapshot (newlines normalised, trailing blank lines dropped, capped) — the
+ * core quotes it with `> ` as its own bubble (contract §6). Returns '' when the snapshot has no usable text.
  */
-export function buildQuote(referencedMessage: unknown): string {
+export function quotedText(referencedMessage: unknown): string {
   const content = isRecord(referencedMessage) ? referencedMessage.content : undefined
   if (typeof content !== 'string' || content.trim() === '') return ''
   const text = truncate(content.replace(/\r\n?/g, '\n'), MAX_QUOTE_LENGTH)
   const lines = text.split('\n')
   while (lines.length > 0 && lines.at(-1)!.trim() === '') lines.pop()
-  return lines.length === 0 ? '' : `${lines.map((line) => `> ${line}`).join('\n')}\n`
+  return lines.join('\n')
+}
+
+/** The media type of an attachment: lower-case, without parameters; undefined when absent or not a string. */
+function mediaTypeOf(contentType: unknown): string | undefined {
+  return typeof contentType === 'string' ? contentType.toLowerCase().split(';')[0]!.trim() : undefined
 }
 
 /**
- * Normalize one MESSAGE_CREATE payload into the single text bubble that may
- * enter the core. Returns null for every filtered message.
+ * `attachments` (anything; a non-array is empty) → media references in order
+ * (docs/design/discord.md §11.3): `image/*` → image, `audio/*` / `video/*` →
+ * voice / video notices, anything else (including a missing content_type) →
+ * file. An entry without a usable `url` is skipped.
+ */
+export function mediaRefs(attachments: unknown): MediaRef[] {
+  if (!Array.isArray(attachments)) return []
+  const refs: MediaRef[] = []
+  for (const entry of attachments) {
+    if (!isRecord(entry) || typeof entry.url !== 'string' || entry.url === '') continue
+    const url = entry.url
+    const name = typeof entry.filename === 'string' && entry.filename !== '' ? entry.filename : undefined
+    const mediaType = mediaTypeOf(entry.content_type)
+    if (mediaType?.startsWith('image/')) {
+      refs.push({ kind: 'image', url, ...(name === undefined ? {} : { name }), mediaType })
+    } else if (mediaType?.startsWith('audio/')) {
+      refs.push({ kind: 'voice' })
+    } else if (mediaType?.startsWith('video/')) {
+      refs.push({ kind: 'video' })
+    } else {
+      refs.push({ kind: 'file', url, name: name ?? 'file' })
+    }
+  }
+  return refs
+}
+
+/**
+ * A `referenced_message` snapshot (object / null / missing) → Quote | null
+ * (docs/design/discord.md §11.5): both the text and the attachments count;
+ * neither usable means no quote.
+ */
+export function quoteOf(referencedMessage: unknown): Quote | null {
+  if (!isRecord(referencedMessage)) return null
+  const text = quotedText(referencedMessage)
+  const media = mediaRefs(referencedMessage.attachments)
+  return text === '' && media.length === 0 ? null : { text, media }
+}
+
+/**
+ * Normalize one MESSAGE_CREATE payload into what may enter the core: the body
+ * text, the attachments to download and the quoted message. Returns null for
+ * every filtered message.
  */
 export function normalizeInbound(message: unknown, botId: string): Inbound | null {
   if (!isRecord(message)) return null
@@ -107,7 +182,9 @@ export function normalizeInbound(message: unknown, botId: string): Inbound | nul
 
   if (typeof message.content !== 'string') return null
   const body = (direct ? message.content : stripBotMention(message.content, botId)).trim()
-  if (body === '') return null
+  const media = mediaRefs(message.attachments)
+  // Nothing to say: stickers, embeds only, a bare @bot, an empty message.
+  if (body === '' && media.length === 0) return null
 
   return {
     messageId,
@@ -115,6 +192,7 @@ export function normalizeInbound(message: unknown, botId: string): Inbound | nul
     senderId,
     direct,
     body,
-    quote: buildQuote(message.referenced_message),
+    media,
+    quote: quoteOf(message.referenced_message),
   }
 }

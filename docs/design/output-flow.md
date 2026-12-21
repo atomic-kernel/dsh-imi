@@ -11,7 +11,7 @@
 
 ```text
 事件源（唯一动作：在发生点入队，不改任何核心状态）
-  backend input 回调                     → Inbound(text)
+  backend input 回调                     → Inbound(bubble, quote)
   host 监听（session/event、agent/*）     → HostEvent(ev)
   timer 到点（flush 窗口 / 工具窗口）      → Tick(kind, id)
   send actor 完成回调                     → Sent(seq, ok)
@@ -53,7 +53,7 @@
 1. **HostEvent**：宿主监听收到的事件——`session/event`、`agent/status`、
    `agent/inbox/*`、`agent/disposed` 等。回合错误只从 `session/event` 的 `turn/end` 取
    （回合结束提示），不监听 `agent/error`。
-2. **Inbound**：backend `input` 回调带来的一条用户气泡文本。
+2. **Inbound**：backend `input` 回调带来的一条用户气泡（文字 / 图片 / 文件部件数组 + 可选引用块，见 [媒体](media.md)）。
 3. **Tick**：timer 到点——flush interval、A/B 工具窗口 deadline。timer 回调只入队。
 4. **Sent(seq, ok)**：send actor 完成一次逻辑消息发送。
 5. **Marker**：内部标记事件，当前只有交互提升 `PromoteInteraction`（§6）。
@@ -88,7 +88,7 @@
 
 ## 5. send actor
 
-- 独立单消费者任务：`enqueue(text)` 入队并返回序号；串行调用 `imi_backend_send`
+- 独立单消费者任务：`enqueue(bubble)` 入队并返回序号（bubble 为文字 / 图片 / 文件部件数组，见 [媒体](media.md)）；串行调用 `imi_backend_send`
   （core 侧保证串行，匹配 [backend 合同](backend-contract.md)）。
 - 所有输出（完整块聚合、实时旁路、交互提示、状态气泡、输入框编辑气泡——u 行回退退回的原消息原文，语义见需求命令与配置）都经 `enqueue` 进入 actor；
   `enqueue` 调用顺序 = 气泡顺序。（唯一例外：backend 自发的 `/set-window-here`

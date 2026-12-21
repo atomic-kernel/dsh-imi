@@ -48,7 +48,7 @@
 
 ## 3. 登录脚本 `login/login.ts`
 
-用法：`node backends/wechat/login/login.js [--timeout <seconds>]`。`--out` 删除；`--timeout`、`--help` 和退出码不变。
+用法：`node dist/backends/wechat/login/login.js [--timeout <seconds>]`。`--out` 删除；`--timeout`、`--help` 和退出码不变。
 
 扫码确认（`status` 为 `confirmed`）后，标准输出依次是：
 

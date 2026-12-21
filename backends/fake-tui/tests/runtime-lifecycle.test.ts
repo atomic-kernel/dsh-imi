@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createRuntime } from '../src/runtime.js'
+import { bubbleToText } from '../../shared/src/bubble.js'
 import { createFakeClient, emitGroup, silentLogger } from './helpers.js'
 
 test('runtime: start twice throws, stop is idempotent, and send after stop is false', async () => {
@@ -29,7 +30,8 @@ test('runtime: input that throws or rejects only produces a warning', async () =
   const runtime = createRuntime({
     config: { host: '127.0.0.1', port: 7474, username: 'dshbot', password: 'botpass1234', allowedUsers: [] },
     logger,
-    input: (text) => {
+    input: (bubble) => {
+      const text = bubbleToText(bubble)
       calls.push(text)
       if (text === 'throws') throw new Error('core is closed')
       return Promise.reject(new Error('core is closed'))

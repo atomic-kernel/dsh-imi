@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { CHUNK_MAX_BYTES, classifyFailure, describeFailure, hintFor, messageBody } from '../src/outbound.js'
+import { CHUNK_MAX_BYTES, classifyFailure, describeFailure, fileTypeFor, hintFor, mediaBody, messageBody } from '../src/outbound.js'
 
 test('messageBody: text mode sends a plain text message', () => {
   assert.deepEqual(messageBody('a "b"\n', false), { msg_type: 'text', content: JSON.stringify({ text: 'a "b"\n' }) })
@@ -11,6 +11,19 @@ test('messageBody: markdown mode sends a post with a single md node', () => {
   const body = messageBody('# hi', true)
   assert.equal(body.msg_type, 'post')
   assert.deepEqual(JSON.parse(body.content), { zh_cn: { content: [[{ tag: 'md', text: '# hi' }]] } })
+})
+
+test('mediaBody: an uploaded image / file becomes a key-only message (no caption on Feishu)', () => {
+  assert.deepEqual(mediaBody('image', 'img_x'), { msg_type: 'image', content: JSON.stringify({ image_key: 'img_x' }) })
+  assert.deepEqual(mediaBody('file', 'file_x'), { msg_type: 'file', content: JSON.stringify({ file_key: 'file_x' }) })
+})
+
+test('fileTypeFor: only the four office types upload by type, everything else is a stream', () => {
+  assert.equal(fileTypeFor('a.pdf'), 'pdf')
+  assert.equal(fileTypeFor('A.DOC'), 'doc')
+  assert.equal(fileTypeFor('x.xls'), 'xls')
+  assert.equal(fileTypeFor('x.ppt'), 'ppt')
+  for (const name of ['x.docx', 'x.xlsx', 'x.mp4', 'x.opus', 'x.PNG', 'noext', '.pdf', 'a.tar.gz']) assert.equal(fileTypeFor(name), 'stream', name)
 })
 
 test('chunk limit leaves room for JSON escaping under the 30 KB post limit', () => {

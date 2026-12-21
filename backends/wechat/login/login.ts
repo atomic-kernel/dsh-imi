@@ -6,7 +6,7 @@
 // of JSON and one `export` command for the environment variable the backend
 // reads (design wechat-env-credentials.md §3). Nothing is written to disk.
 //
-//   node backends/wechat/login/login.js [--timeout <seconds>]
+//   node dist/backends/wechat/login/login.js [--timeout <seconds>]
 //
 // `qrcode-terminal` is loaded lazily and only here; the backend itself has no
 // third-party dependency.
@@ -24,7 +24,7 @@ const DEFAULT_TIMEOUT_SECONDS = 300
 const UNBIND_HINT = '请先在微信侧解除绑定（据用户报告，入口在微信「设置 → 插件」，未经确认），再重新运行本脚本'
 
 export const USAGE = `用法：
-  node backends/wechat/login/login.js [--timeout <seconds>]
+  node dist/backends/wechat/login/login.js [--timeout <seconds>]
 
 选项：
   --timeout <seconds>   整体登录超时，默认 300 秒；0 表示不限制

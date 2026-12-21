@@ -1,7 +1,9 @@
 // Shared Telegram backend test helpers. Every test injects a fake Bot API and
 // a fake clock; nothing touches the network or the real timers.
 
-import type { BotApi, TelegramEntity, TelegramMessage, TelegramUpdate, TelegramUser } from '../src/api.js'
+import type { BotApi, MediaRequest, TelegramEntity, TelegramFile, TelegramMessage, TelegramUpdate, TelegramUser, UploadFile } from '../src/api.js'
+import type { Bubble, StageFn } from '../../../src/backends.js'
+import { bubbleToText } from '../../shared/src/bubble.js'
 import type { BackendConfig } from '../src/config.js'
 import type { Clock, RuntimeLogger } from '../src/runtime.js'
 import { createRuntime, type Runtime } from '../src/runtime.js'
@@ -33,8 +35,33 @@ export interface PollCall {
 /** What the fake sendMessage does for one call. */
 export type SendAction = (call: SendCall, index: number) => Promise<TelegramMessage>
 
-export function ok(_call: SendCall, index: number): Promise<TelegramMessage> {
+/** What the fake sendPhoto / sendDocument does for one call. */
+export type MediaAction = (call: MediaCall, index: number) => Promise<TelegramMessage>
+
+export interface MediaCall {
+  kind: 'photo' | 'document'
+  chatId: number
+  caption: string | undefined
+  messageThreadId: number | null
+  replyToMessageId: number | null
+  file: UploadFile
+  signal: AbortSignal | undefined
+}
+
+export function ok(_call: unknown, index: number): Promise<TelegramMessage> {
   return Promise.resolve({ message_id: index + 1, chat: { id: 0, type: 'private' } })
+}
+
+/** The bytes a download of `filePath` yields unless scripted otherwise: two chunks, so streaming is observable. */
+export function downloadBytes(filePath: string): Uint8Array {
+  return new TextEncoder().encode(`data:${filePath}`)
+}
+
+/** An async iterable that yields `bytes` in chunks of `chunkSize` (at least two chunks). */
+export function chunked(bytes: Uint8Array, chunkSize = Math.max(1, Math.ceil(bytes.byteLength / 2))): AsyncIterable<Uint8Array> {
+  return (async function* () {
+    for (let offset = 0; offset < bytes.byteLength; offset += chunkSize) yield bytes.subarray(offset, Math.min(bytes.byteLength, offset + chunkSize))
+  })()
 }
 
 /** An error shaped like the client's BotApiError. */
@@ -71,6 +98,13 @@ export interface FakeApi {
     pollCalls: PollCall[]
     sendCalls: SendCall[]
     pollSignal: AbortSignal | undefined
+    /** fileId of every getFile call. */
+    getFileCalls: string[]
+    /** filePath of every downloadFile call. */
+    downloadCalls: string[]
+    mediaCalls: MediaCall[]
+    /** Every physical message in the order the runtime issued it. */
+    order: Array<'text' | 'photo' | 'document'>
   }
   /** Deliver a batch of updates to the running poll loop. */
   push(updates: TelegramUpdate | TelegramUpdate[]): void
@@ -80,10 +114,15 @@ export function createFakeApi(options: {
   getMe?: (call: number) => Promise<TelegramUser>
   getUpdatesError?: (call: PollCall) => Error | null
   send?: SendAction
+  /** What getFile answers per fileId; the default is a TelegramFile under documents/<fileId>. */
+  files?: Record<string, TelegramFile | Error>
+  /** What downloadFile yields per filePath; the default is downloadBytes(filePath) in two chunks. A function gets the request's signal. */
+  downloads?: Record<string, Uint8Array | AsyncIterable<Uint8Array> | Error | ((signal: AbortSignal | undefined) => Promise<AsyncIterable<Uint8Array>>)>
+  sendMedia?: MediaAction
   /** Updates already queued at startup; the bootstrap call returns the last one. */
   backlog?: TelegramUpdate[]
 } = {}): FakeApi {
-  const state: FakeApi['state'] = { getMeCalls: 0, pollCalls: [], sendCalls: [], pollSignal: undefined }
+  const state: FakeApi['state'] = { getMeCalls: 0, pollCalls: [], sendCalls: [], pollSignal: undefined, getFileCalls: [], downloadCalls: [], mediaCalls: [], order: [] }
   const queue: TelegramUpdate[][] = []
   let waiter: {
     resolve: (batch: TelegramUpdate[]) => void
@@ -97,6 +136,22 @@ export function createFakeApi(options: {
     if (waiter === entry) waiter = null
     if (entry.onAbort !== null) entry.signal?.removeEventListener('abort', entry.onAbort)
     entry.resolve(batch)
+  }
+
+  /** Record one media upload and answer it from the script. */
+  async function sendMedia(kind: 'photo' | 'document', params: MediaRequest): Promise<TelegramMessage> {
+    const call: MediaCall = Object.freeze({
+      kind,
+      chatId: params.chatId,
+      caption: params.caption,
+      file: params.file,
+      messageThreadId: params.messageThreadId ?? null,
+      replyToMessageId: params.replyToMessageId ?? null,
+      signal: params.signal,
+    })
+    state.mediaCalls.push(call)
+    state.order.push(kind)
+    return (options.sendMedia ?? ok)(call, state.mediaCalls.length - 1)
   }
 
   const api: BotApi = {
@@ -136,8 +191,29 @@ export function createFakeApi(options: {
         signal: params.signal,
       })
       state.sendCalls.push(call)
+      state.order.push('text')
       return (options.send ?? ok)(call, state.sendCalls.length - 1)
     },
+
+    async getFile({ fileId }) {
+      state.getFileCalls.push(fileId)
+      const file = options.files?.[fileId]
+      if (file instanceof Error) throw file
+      return file ?? { file_id: fileId, file_path: `documents/${fileId}` }
+    },
+
+    async downloadFile({ filePath, signal }) {
+      state.downloadCalls.push(filePath)
+      const download = options.downloads?.[filePath]
+      if (download instanceof Error) throw download
+      if (download === undefined) return chunked(downloadBytes(filePath))
+      if (typeof download === 'function') return download(signal)
+      if (download instanceof Uint8Array) return chunked(download)
+      return download
+    },
+
+    sendPhoto: (params) => sendMedia('photo', params),
+    sendDocument: (params) => sendMedia('document', params),
   }
 
   return {
@@ -229,7 +305,18 @@ export interface Fixture {
   api: FakeApi
   clock: FakeClock
   logger: ReturnType<typeof silentLogger>
+  /** Every bubble handed to input, raw. */
+  bubbles: Bubble[]
+  /** The quote bubble of each input, or undefined when there was none. */
+  quoteBubbles: Array<Bubble | undefined>
+  /** 正文文本（每条气泡经 bubbleToText）。 */
   inputs: string[]
+  /** 每条气泡的引用文本（经 bubbleToText）；没有引用时 undefined。 */
+  quotes: Array<string | undefined>
+  /** Every fake stage call: the name and the exact chunks the download stream yielded. */
+  stageCalls: Array<{ name: string; chunks: Uint8Array[] }>
+  /** Resolves once input() has been called once more; for chains that outlast settle(). */
+  nextInput(): Promise<void>
 }
 
 export function makeFixture(options: {
@@ -238,22 +325,51 @@ export function makeFixture(options: {
   apiOptions?: Parameters<typeof createFakeApi>[0]
   clock?: FakeClock
   logger?: ReturnType<typeof silentLogger>
-  input?: (text: string) => unknown
+  input?: (bubble: Bubble, quote?: Bubble) => unknown
+  /** Replaces the fake stage. */
+  stage?: StageFn
 } = {}): Fixture {
-  const inputs: string[] = []
+  const bubbles: Bubble[] = []
+  const quoteBubbles: Array<Bubble | undefined> = []
+  const stageCalls: Fixture['stageCalls'] = []
+  const inputWaiters: Array<() => void> = []
   const api = options.api ?? createFakeApi(options.apiOptions)
   const clock = options.clock ?? createClock()
   const logger = options.logger ?? silentLogger()
+  const stage: StageFn = options.stage ?? (async (name, data) => {
+    const chunks: Uint8Array[] = []
+    for await (const chunk of data) chunks.push(chunk)
+    stageCalls.push({ name, chunks })
+    return `/fake/inbound/${stageCalls.length}-${name}`
+  })
   const runtime = createRuntime({
     config: baseConfig(options.config),
     logger,
-    input: options.input ?? ((text: string) => {
-      inputs.push(text)
+    input: options.input ?? ((bubble: Bubble, quote?: Bubble) => {
+      bubbles.push(bubble)
+      quoteBubbles.push(quote)
+      inputWaiters.splice(0).forEach((resolve) => resolve())
     }),
+    stage,
     api: api.api,
     clock,
   })
-  return { runtime, api, clock, logger, inputs }
+  return {
+    runtime,
+    api,
+    clock,
+    logger,
+    bubbles,
+    quoteBubbles,
+    get inputs() {
+      return bubbles.map(bubbleToText)
+    },
+    get quotes() {
+      return quoteBubbles.map((quote) => (quote === undefined ? undefined : bubbleToText(quote)))
+    },
+    stageCalls,
+    nextInput: () => new Promise<void>((resolve) => inputWaiters.push(resolve)),
+  }
 }
 
 /** The subset of the node:test context the fixtures need. */

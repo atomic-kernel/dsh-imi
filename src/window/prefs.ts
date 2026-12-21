@@ -1,10 +1,9 @@
 // 共享偏好：~/.dsh-imi/{model,effort,permission}.json 与 agent-preset.json。
 // 窗口属性：~/.dsh-imi/window.json（/output-interval 与 /show-*）。
-// 用户级共享；读取逐项回退；写入同目录 temp + rename 原子替换；不写 cwd/session id/密码。
+// 用户级共享；读取逐项回退；写入原地覆盖（best-effort，坏文件按缺失回退）；不写 cwd/session id/密码。
 // 零 DSH import。
 
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { randomBytes } from 'node:crypto'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Logger } from '../host.js'
 
@@ -166,15 +165,15 @@ export class PrefsStore {
   }
 
   async writeModel(route: ModelRoute): Promise<void> {
-    await this.#writeAtomic(PREF_FILE.model, { provider: route.provider, model: route.model })
+    await this.#write(PREF_FILE.model, { provider: route.provider, model: route.model })
   }
 
   async writeEffort(effort: string): Promise<void> {
-    await this.#writeAtomic(PREF_FILE.effort, { reasoningEffort: effort })
+    await this.#write(PREF_FILE.effort, { reasoningEffort: effort })
   }
 
   async writePermission(permissionPreset: string): Promise<void> {
-    await this.#writeAtomic(PREF_FILE.permission, { permissionPreset })
+    await this.#write(PREF_FILE.permission, { permissionPreset })
   }
 
   /** Persisted `/preset` choice; missing/corrupt reads never throw. */
@@ -183,7 +182,7 @@ export class PrefsStore {
   }
 
   async writePreset(preset: string): Promise<void> {
-    await this.#writeAtomic(PREF_FILE.preset, { preset })
+    await this.#write(PREF_FILE.preset, { preset })
   }
 
   /** Raw persisted window object; missing/corrupt reads resolve undefined. */
@@ -192,19 +191,17 @@ export class PrefsStore {
   }
 
   async writeWindow(value: unknown): Promise<void> {
-    await this.#writeAtomic(WINDOW_FILE, value)
+    await this.#write(WINDOW_FILE, value)
   }
 
-  async #writeAtomic(name: string, value: unknown): Promise<void> {
+  // 原地覆盖，与 dsh-tui 的 model.json / effort.json 同法；不做 temp + rename。
+  // Windows 下 rename 覆盖一个正被读取的目标会 EPERM（MoveFileEx REPLACE_EXISTING 语义；
+  // libuv 打开句柄一律带 FILE_SHARE_DELETE，只有 rename 受影响），原地写没有这个问题。
+  // 代价：进程在截断后、写完前被杀，或多进程并发原地写长度不同而交错，都会留下坏文件——
+  // 读方按缺失回退默认值，下一次成功写即恢复。mode 只对新建文件生效。
+  // 调用方均已 best-effort 捕获，真实错误（磁盘满、权限）照旧抛出由调用方 warn。
+  async #write(name: string, value: unknown): Promise<void> {
     await mkdir(this.dir, { recursive: true, mode: 0o700 })
-    const file = join(this.dir, name)
-    const temp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`
-    try {
-      await writeFile(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600, flag: 'wx' })
-      await rename(temp, file)
-    } catch (error) {
-      await rm(temp, { force: true }).catch(() => {})
-      throw error
-    }
+    await writeFile(join(this.dir, name), `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 })
   }
 }

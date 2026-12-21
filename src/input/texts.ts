@@ -13,6 +13,10 @@ export const HELP = [
 ].join('\n')
 
 export const ERROR_COMMAND = '[错误] 命令执行失败。'
+/** 命令带附件（media.md §6）：不执行，附件丢弃。 */
+export const ERROR_ATTACHMENT = '[错误] 命令不接受附件。'
+/** 入库失败的附件以文字占位交给模型后另回的提示（需求 · 媒体 §1；不带 footer）。 */
+export const attachmentFailed = (n: number): string => `[附件] ${n} 个附件未入库，已以文字占位交给模型。`
 export const ESC_COMPACT_CANCELLED = '[已取消] 压缩已停止。'
 
 export const NEW_RUNNING = '当前回合运行中，先 /esc 中断后再 /new。'

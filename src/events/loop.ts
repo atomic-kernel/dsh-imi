@@ -9,7 +9,7 @@
 //
 // dispatch 返回 Promise 时由循环 await；dispatch 同步抛错被 catch 隔离。
 // 分发表（lifecycle dispatchEvent，M3 落地）：
-//   inbound → dispatchInbound(text)
+//   inbound → input.handleInput(bubble, quote)
 //   host    → machine.handleHostEvent(event)
 //   marker  → interactions.pump（PromoteInteraction 交互提升）
 //   sent    → machine.onSent(seq, ok) + interactions.onSent

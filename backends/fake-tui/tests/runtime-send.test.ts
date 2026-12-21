@@ -136,17 +136,19 @@ test('send: a request that is not answered fails when the timeout runs out', asy
 })
 
 test('send: a multi-bubble message shares one timeout budget', async () => {
-  // The first bubble takes 30 ms of a 40 ms budget; the second needs 20 ms of what is left.
+  // The first bubble takes 300 ms of a 400 ms budget; the second needs 200 ms of what is left.
+  // Margins are kept in the hundreds of ms so a loaded machine delaying the first timer does not
+  // exhaust the budget before the second request is issued.
   const harness = await pinned({
-    sendTimeoutMs: 40,
+    sendTimeoutMs: 400,
     script: (call) =>
       new Promise((resolve) => {
-        setTimeout(resolve, (call.data as { text: string }).text.startsWith('x') ? 30 : 20)
+        setTimeout(resolve, (call.data as { text: string }).text.startsWith('x') ? 300 : 200)
       }),
   })
   assert.equal(await harness.runtime.send(`${'x'.repeat(MAX)}${'y'.repeat(5)}`), false)
   const [first, second] = harness.fake.state.requests.map((call) => call.timeoutMs ?? 0)
-  assert.ok(first <= 40 && first > 0)
+  assert.ok(first <= 400 && first > 0)
   assert.ok(second > 0 && second < first)
   assert.ok(harness.logger.entries.some((entry) => entry.level === 'warn' && entry.message.includes('TIMEOUT')))
 })

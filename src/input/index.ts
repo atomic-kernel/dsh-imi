@@ -1,17 +1,30 @@
-// input 模块入口（design §2–§4）。分流、close；依赖全部注入。
+// input 模块入口（design §2–§4；媒体路由 media.md §4.2）。分流、close；依赖全部注入。
 // 串行化由事件循环的逐 inbound dispatch 保证（M4：tail 链删除）；异常隔离
-// 上收到 loop 的逐事件 catch。零 DSH import；UserMessage 由 delivery.mjs 构造。
+// 上收到 loop 的逐事件 catch。零 DSH import；UserMessage 由 delivery 构造。
+//
+// 分流（每条入站 = 一个气泡 bubble + 可选引用 quote，两者都满足「不出现连续 text」不变量，
+// 核心不检查、不合并）：
+//   0) 交互模态（审批 / 问卷）：只看 bubble、无视 quote；不是「恰好一个 text」→ 无效答案；媒体不入库。
+//   1) 命令：bubble[0] 是 text 且命中已注册命令才算；命令无视 quote；带媒体时只有 /pending add 放行
+//      （它是投递路径：admission → deliverQueued）。其它命令带附件回错误、不执行。
+//   2) 投递：admitBubble（quote 的媒体一并入库，内部已 unlink 暂存文件）→ deliverMessage；
+//      admission 是 await，inputBegin / noteUser / 零间隔都在它之后。
 
-import { fenced, paragraphLines } from '../output/format.js'
+import { fenced, hasVisibleParts, paragraphLines, textPart } from '../output/format.js'
+import { DISCARD_TEXT } from '../output/texts.js'
+import { textBubble, type Bubble } from '../backends.js'
 import { createCommands } from './commands.js'
 import { createCompact } from './compact.js'
 import { deliverMessage, deliverQueued } from './delivery.js'
-import { parseSlash } from './slash.js'
-import { ERROR_COMMAND } from './texts.js'
+import { admitBubble, queuedMeta } from './media.js'
+import { parsePendingArgs, parseSlash } from './slash.js'
+import type { Stage } from './stage.js'
+import { ERROR_ATTACHMENT, ERROR_COMMAND, attachmentFailed } from './texts.js'
 
 import type { HostContext, Logger } from '../host.js'
 import type { SessionController } from '../session/controller.js'
 import type { Core } from '../output/machine.js'
+import type { QueuedMeta } from '../output/delivery.js'
 import type { Interactions } from '../interactions/index.js'
 
 export interface InputControllerDeps {
@@ -22,17 +35,33 @@ export interface InputControllerDeps {
     | 'inputDeliveryFailed' | 'sendRealtime' | 'currentCtx' | 'pendingList' | 'removePending'>
   interactions: Pick<Interactions, 'isActive' | 'handleInput'>
   presentation: { formatCtx: (used: number | undefined, window: number | undefined) => string }
+  /** 入站暂存文件的删除（lifecycle 的 stage 提供）：非投递路径、命令 / 答案无视的 quote 都经此删。 */
+  discardStaged: Stage['discardStaged']
 }
 
 export interface InputController {
-  handleInput(text: string): Promise<void>
+  handleInput(bubble: Bubble, quote?: Bubble): Promise<void>
   close(): void
 }
 
-export function createInputController({ ctx, logger, session, output, interactions, presentation }: InputControllerDeps): InputController {
+/** 「恰好一个 text 部件、没有媒体」时的正文；否则 undefined（命令与交互答案的合法性判据）。 */
+function singletonText(bubble: Bubble): string | undefined {
+  const head = bubble[0]
+  return bubble.length === 1 && head !== undefined && head.type === 'text' ? head.text : undefined
+}
+
+/** 唯一允许带附件的命令：/pending add（其它 /pending 子命令带媒体按普通命令处理，回错误）。 */
+function isPendingAdd(parsed: { name: string; rawInput: string }): boolean {
+  return parsed.name === 'pending' && parsePendingArgs(parsed.rawInput.trim())?.kind === 'add'
+}
+
+export function createInputController({ ctx, logger, session, output, interactions, presentation, discardStaged }: InputControllerDeps): InputController {
   const required = [
     ['ctx.commands.execute', ctx?.commands?.execute],
     ['ctx.skills.list', ctx?.skills?.list],
+    ['ctx.attachments.saveImage', ctx?.attachments?.saveImage],
+    ['ctx.attachments.saveFileStream', ctx?.attachments?.saveFileStream],
+    ['ctx.attachments.imageHostPath', ctx?.attachments?.imageHostPath],
     ['logger.warn', logger?.warn],
     ['session.currentAgent', session?.currentAgent],
     ['session.isRunning', session?.isRunning],
@@ -68,6 +97,7 @@ export function createInputController({ ctx, logger, session, output, interactio
     ['interactions.isActive', interactions?.isActive],
     ['interactions.handleInput', interactions?.handleInput],
     ['presentation.formatCtx', presentation?.formatCtx],
+    ['discardStaged', discardStaged],
   ]
   for (const [name, value] of required) {
     if (typeof value !== 'function') throw new Error(`createInputController: missing ${name}`)
@@ -85,14 +115,15 @@ export function createInputController({ ctx, logger, session, output, interactio
   }
 
   /** raw = 原样发送；fence = markdown 下整体放进 text 代码块（/trees 树文本），plain 下与 raw 相同；
-   *  其余回复在 markdown 下按空行分段（paragraphLines）。 */
-  function reply(text: string, options: { raw?: boolean; fence?: boolean } = {}) {
+   *  其余回复在 markdown 下按空行分段（paragraphLines）。气泡（/pending list 出图）只对每个 text 部件分段。 */
+  function reply(text: string | Bubble, options: { raw?: boolean; fence?: boolean } = {}) {
     if (closed) return
-    const value = !isMarkdown() || options.raw === true
-      ? text
-      : options.fence === true ? fenced(text, 'text') : paragraphLines(text)
+    const markdown = isMarkdown() && options.raw !== true
+    const bubble = typeof text === 'string'
+      ? textBubble(!markdown ? text : options.fence === true ? fenced(text, 'text') : paragraphLines(text))
+      : markdown ? text.map(part => (part.type === 'text' ? textPart(paragraphLines(part.text)) : part)) : text
     try {
-      void Promise.resolve(output.sendRealtime(value)).catch(() => {})
+      void Promise.resolve(output.sendRealtime(bubble)).catch(() => {})
     } catch (error) {
       logger.warn('[dsh-imi:input] sendRealtime failed: %o', error)
     }
@@ -108,31 +139,46 @@ export function createInputController({ ctx, logger, session, output, interactio
     compact,
     presentation,
     closeSignal: closeAbort.signal,
-    deliverQueued: text => deliverQueued(deliveryDeps, text),
+    deliverQueued: async (bubble, text) => {
+      // /pending add 带附件（media.md §4.5）：正文 = 命令里的文字，非 text 部件是排队消息的媒体，一起入库
+      // （不取 bubble.slice(1)：交错平台上媒体之后可能还有 text 部件，那不是正文）。
+      const admitted = await admitBubble(ctx.attachments, [], [{ type: 'text', text }, ...bubble.filter(part => part.type !== 'text')], logger)
+      if (closed) return false
+      // 门禁在 admission 前检查过，这里不复查；agent 没了按同步投递失败处理（machine 不会发 [INFO]，这里回）。
+      if (session.currentAgent() === null) {
+        reply(DISCARD_TEXT)
+        return false
+      }
+      const meta: QueuedMeta = queuedMeta(ctx.attachments, text, admitted.content)
+      const ok = deliverQueued(deliveryDeps, admitted.content, meta)
+      if (admitted.failed > 0) reply(attachmentFailed(admitted.failed))
+      return ok
+    },
     reply,
     isClosed: () => closed,
     logger,
   })
 
-  async function handleInput(text: string): Promise<void> {
+  async function handleInput(bubble: Bubble, quote: Bubble = []): Promise<void> {
     if (closed) return
-    if (typeof text !== 'string') {
-      logger.warn('[dsh-imi:input] non-string input ignored')
+    // 空判：没有非空 text 且没有媒体（quote 不参与）；暂存文件一并删掉。
+    if (!hasVisibleParts(bubble)) {
+      discardStaged(bubble, quote)
       return
     }
-    if (text.trim() === '') return
     // 串行化与异常隔离由事件循环提供：loop 逐事件 await + catch（M4）。
-    await handleOne(text)
+    await handleOne(bubble, quote)
   }
 
-  async function handleOne(text: string): Promise<void> {
-    if (closed) return
-
+  async function handleOne(bubble: Bubble, quote: Bubble): Promise<void> {
     // 0) 交互模态（含排队项）优先；返回 false 也只 log 且停止分流。
     if (interactions.isActive()) {
+      // 只看 bubble、无视 quote；带媒体或多段文字 → 无效答案（''，审批重发提示 / 问卷回指导）；两个气泡的媒体都不入库。
+      discardStaged(bubble, quote)
+      const answer = singletonText(bubble) ?? ''
       let consumed = false
       try {
-        consumed = await interactions.handleInput(text)
+        consumed = await interactions.handleInput(answer)
       } catch (error) {
         logger.warn('[dsh-imi:input] interaction failed: %o', error)
         reply(ERROR_COMMAND)
@@ -142,13 +188,27 @@ export function createInputController({ ctx, logger, session, output, interactio
       return
     }
 
-    const parsed = parseSlash(text)
+    // 1) 命令：只有 bubble[0] 是 text 且命中已注册命令才算（[{image},{text:'/status'}] 是普通消息）。
+    const head = bubble[0]
+    const parsed = head !== undefined && head.type === 'text' ? parseSlash(head.text) : null
     if (parsed !== null && commands.has(parsed.name)) {
-      await commands.run(parsed)
+      const plain = singletonText(bubble) !== undefined
+      if (!plain && !isPendingAdd(parsed)) {
+        discardStaged(bubble, quote)
+        reply(ERROR_ATTACHMENT)
+        return
+      }
+      discardStaged(quote) // 命令无视 quote：引用的暂存文件删
+      // run 返回 true = 气泡已交接（/pending add 的媒体已入库）；门禁 / 用法拒绝返回 undefined → 附件丢弃，handler 已回自己的文案。
+      const handed = await commands.run(parsed, bubble)
+      if (!plain && handed !== true) discardStaged(bubble)
       return
     }
 
-    await deliverMessage(deliveryDeps, text)
+    // 2) 投递：admitBubble 内部已 unlink 每个 path 部件；failed > 0 另回一条提示（实时、无 footer）。
+    const admitted = await admitBubble(ctx.attachments, quote, bubble, logger)
+    await deliverMessage(deliveryDeps, admitted.content)
+    if (admitted.failed > 0) reply(attachmentFailed(admitted.failed))
   }
 
   function close() {

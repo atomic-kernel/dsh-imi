@@ -63,6 +63,20 @@ dsh-tui 没有持久化的“窗口设置对象”，实际分三层：
 
 ---
 
+## 5. 偏好文件的写入方式（2026-12-19 补，`TSRC` = `main@62060fb6`，见 [README](README.md)）
+
+`~/.dsh-tui/*.json` 并非统一写法，三种并存：
+
+| 做法 | 文件（`TSRC/src/…`） | 机制 | 失败语义 |
+|---|---|---|---|
+| 原地直写 | `modelPrefs.ts:64-72`（`model.json`）、`effortPrefs.ts:104-112`（`effort.json`） | `writeFileSync(join(dir, file))`，无 temp、无 rename | best-effort：抛错即 `return false`，调用方忽略；坏文件读作 undefined → 回退默认值 |
+| temp + rename | `tuiSettingsFile.ts:73-83`（`settings.json`）、`sessionMounts.ts:504`、`sessionPins.ts:54`、`sessions/listSnapshot.ts:51` | 同目录 `.tmp`（`wx`）+ `renameSync` | 抛出（设置页显示） |
+| temp + rename + Windows 退避 | `backends/shared/atomic-file.ts:23-34`（ACP/Claude/Codex 后端共用）、`kernelPrefs.ts:86-97`、`acpBackendsStore.ts:294-305`、`updateMeta.ts:108` | 同上；rename 遇 win32 `EPERM`/`EBUSY` 时 `Atomics.wait` 2^attempt ms 重试，≤7 次（≈127ms），其它错误码立即抛 | `kernelPrefs` 只写 debug 日志；其余抛出 |
+
+- 第三档同一段代码复制了四份。归因注释：`kernelPrefs.ts:83-85`「Windows can refuse with a transient EPERM/EBUSY while another process reads the file」、`bin/dsh-tui.js:1474`「Windows indexers and AV hold directory handles briefly」——是**跨进程**场景（多终端 = 多进程共享 `~/.dsh-tui`）的垫片；同步 `Atomics.wait` 会阻塞事件循环。
+- 第一档没有 rename，所以 Windows 上不存在该问题：并发 `readFile`/`writeFile` 的打开从不互相拒绝（libuv 一律 `FILE_SHARE_READ|WRITE|DELETE`），只有 `rename` 覆盖带打开句柄的目标会被 `MoveFileEx(REPLACE_EXISTING)` 拒绝。代价是进程在截断后、写完前被杀会在磁盘上留下坏文件，之后持续读作默认值直到下次成功写；`modelPrefs.ts:4-6` 明示接受（"The file is best-effort"）。
+- DSH 宿主自己的 `@deepseek-ai/dsh-atomic-write`（`writeFileAtomic`）是第三档的异步版：`EACCES`/`EBUSY`/`EPERM`，20ms 起倍增封顶 200ms，≤8 次，用全局 `setTimeout`（`node:timers/promises` 只用于 `withFileLock`），不做 fsync（0.3.0-rc.4，`DSH/node_modules/@deepseek-ai/dsh-atomic-write/src/index.ts:20-45`）。
+
 ## 版本差异（DSH 0.3.0-rc.2 / dsh-tui 0.21.3）
 
 > 结论不变，正文不重写。

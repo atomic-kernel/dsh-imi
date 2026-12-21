@@ -524,3 +524,197 @@ Intent 见 §2.3。相关权限位（官方值）[S67]：
 - **应用（app）及其 bot 用户，按团队计**：官方明示 “Teams can have a maximum of 75 apps.”，即**每个开发者团队最多 75 个应用**。创建应用时在 *Team* 下拉框里选团队，应用归团队所有；选 `Personal` 则“keep the app under your own account's ownership”。来源：https://docs.discord.com/developers/topics/teams（*Managing Your Developer Team* → *Adding Apps to a Team* → *Creating an App*，访问日期 2026-12-18）。
 - **按用户个人计（`Personal` 归属）**：同一页只说归个人所有，**没有**给个人账号的应用数上限——**未确认**。查过的页面（访问日期均为 2026-12-18）：https://docs.discord.com/developers/quick-start/overview-of-apps（*Overview of Apps*）、https://docs.discord.com/developers/quick-start/getting-started（*Step 1: Creating an app*）、https://docs.discord.com/developers/platform/bots（*Discord Bots*）、https://docs.discord.com/developers/resources/application（*Application Object* / *Application Flags*）、https://docs.discord.com/developers/topics/teams（全文）以及站点索引 https://docs.discord.com/llms.txt；都没有个人上限的数字。
 - **能否提升**：文档**没有**提额、认证或付费提升的说明；https://docs.discord.com/developers/policies/developer-policy（*Developer Policy*）会跳转到 support-dev.discord.com，本次访问返回 403，**未能核对**其中是否有相关条款。
+
+## 9. 媒体与引用：开放平台事实与参考（2026-12-20 补查）
+
+> 目的：为「图片 / 文件 + 引用」的设计（[设计 §11](../design/discord.md#11-媒体与引用设计2026-12-20-追加)）核实平台事实。
+> 官方三页于 2026-12-20 重新抓取并逐段核对（[S82] 消息资源、[S83] API 参考、[S84] 贴纸资源；[S85] 变更日志），
+> 下文用「小节名」指页内标题。dsh-im 事实来自仓库 `https://github.com/xmanrui/dsh-im`（commit 与 §1.1 相同，`608e46c`）。
+> 新增出处编号从 [S82] 起，清单在 §9.9。本文只记事实与来源；实现决策在设计 §11。
+
+### 9.1 入站：`attachments[]` 的字段形状
+
+Message Structure 把 `attachments` 定义为 "any attached files that are not referenced in embeds or components"
+——被 embed / component 引用的文件不出现在这个数组里 [S82]。它受 `MESSAGE_CONTENT` 影响（没有该 intent 时为空值，
+§2.3 的例外仍适用）[S82]。
+
+Attachment Structure [S82]：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `id` | snowflake | 附件 id |
+| `filename` | string | 文件名（必填） |
+| `title?` / `description?` | string | 标题 / alt 文本（description ≤ 1024 字符） |
+| `content_type?` | string | 媒体类型（**可选**）；官方只写 "the attachment's media type"，没有列取值 |
+| `size` | integer | 文件字节数（必填） |
+| `url` | string | 源 URL（必填），即 §9.2 的签名 CDN URL |
+| `proxy_url` | string | 代理 URL；只支持图片 / 视频 / 音频，其它类型返回 `415 Unsupported Media Type` |
+| `height?` / `width?` | ?integer | 图片或视频的尺寸 |
+| `placeholder?` / `placeholder_version?` | — | thumbhash 缩略占位（图片或视频） |
+| `ephemeral?` | boolean | 临时附件（interaction 的跟随消息） |
+| `duration_secs?` | float | 音频或视频时长 |
+| `waveform?` | string | 语音消息的采样波形（base64） |
+| `flags?` | integer | 附件标志位：`IS_CLIP`、`IS_THUMBNAIL`、`IS_REMIX`（弃用）、`IS_SPOILER`、`CONTAINS_EXPLICIT_CONTENT` 等 |
+
+- **图片 / 视频 / 音频 / 语音都是 `attachments[]` 里的普通附件**，靠 `content_type` 区分，官方没有另设字段。
+  语音消息 = 消息级 `flags & IS_VOICE_MESSAGE (1 << 13)` + 唯一一个 `content_type` 以 `audio/` 开头的附件
+  （带 `duration_secs` / `waveform`），"No content, stickers, etc..."；客户端上传的是 OGG 容器里的 Opus 流（2023-04-14 起）
+  [S82 Voice Messages / Message Flags]。`content_type` 的具体取值（`image/png`、`video/mp4`、语音的 `audio/ogg` 之类）官方**未列**。
+  dsh-im 按前缀 `image/` / `audio/` / `video/` 分类（`discord-runtime.mjs:217-227`），正文侧另以文件扩展名兜底判图（`:168-177`）[S87]。
+- **sticker**：`sticker_items?` 是"渲染贴纸所需的最少数据" `{ id, name, format_type }`，`format_type` 为 PNG 1 / APNG 2 / LOTTIE 3 / GIF 4 [S84]；
+  完整的 `stickers?` 数组已弃用 [S82]。贴纸图片在 `https://cdn.discordapp.com/stickers/<id>.png`，GIF 走 `https://media.discordapp.net/stickers/<id>.gif`
+  [S83 Image Formatting]；本 backend 不取。
+- **embed**：`embeds[]`（链接预览、rich embed 等）[S82]；与附件一样受 `MESSAGE_CONTENT` 影响。
+- **数量**：一条消息最多 10 个附件（错误码 `30015`，§2.8 [S56]）。
+- **入站大小上限**：就是发送方的上传上限（§9.5）；官方没有单独的下载上限说明（**未查到**）。
+
+### 9.2 下载：签名 CDN URL
+
+- **URL 形态**：`https://cdn.discordapp.com/attachments/<channel_id>/<message_id>/<filename>?ex=…&is=…&hm=…`（官方示例）；
+  Image Base URL 是 `https://cdn.discordapp.com/` [S83 Signed Attachment CDN URLs / Image Formatting]。
+- **有效期**：官方原文 "Attachments uploaded to Discord's CDN … have signed URLs with a preset expiry time. Discord automatically
+  refreshes attachment CDN URLs that appear within the client, so when your app receives a payload with a signed URL (like when you
+  fetch a message), it will be valid." [S83]。**时长没有写明**：示例 URL 的 `ex − is` = `0x65d903de − 0x65c68ede` = 1 209 600 s
+  （恰为 14 天），但这只是示例，不是承诺（**未确认**）。参数含义：`ex` 过期时刻（十六进制时间戳）、`is` 签发时刻、`hm` 到过期前一直有效的签名 [S83]。
+  标准 CDN 端点（头像、图标等）不签名、不过期 [S83]。
+- **鉴权 / 重定向 / 并发 / 大小限制官方都没有写**（**未查到**）。dsh-im 的做法：裸 `GET` 不带任何请求头
+  （`file-download.mjs:37-42`、`image-prompt.mjs:72-77`），只认 `https:`，主机白名单 `['cdn.discordapp.com']`
+  （`discord-runtime.mjs:32`、`:190-193`、`:209-213`），`redirect: 'manual'` 并把 3xx 当错误（`file-download.mjs:41-48`）；
+  图片整读上限 5 MiB（`image-prompt.mjs:3`，按 `Content-Length` 与累计字节双重判断 `:94-120`）、超时 15 s（`:59`）；
+  文件流式，故意不设大小 / 时间限制（`file-download.mjs:20-24` 的注释）[S87]。
+- **`proxy_url` 不用**：它是代理地址，非图片 / 视频 / 音频类型返回 415 [S82]；源 `url` 对所有类型可用。
+
+### 9.3 引用：`message_reference` 与 `referenced_message`
+
+- **`message_reference`** [S82 Message Reference Structure]：`type?`（0 `DEFAULT` / 1 `FORWARD`，未设按 0）、`message_id?`、
+  `channel_id?`（创建回复时可选，**接收时总会有**；forward 必填）、`guild_id?`、`fail_if_not_exists?`（发送侧，默认 true）。
+  回复消息（type 19）的 `message_id` / `channel_id` / `guild_id` 指向被回复的消息，且 `channel_id` / `guild_id` 与回复消息本身相同
+  （Replies 小节）[S82]。
+- **`referenced_message?`**（类型 `?message`）[S82]：**只在消息 `type` 为 19（REPLY）、21（THREAD_STARTER_MESSAGE）、23（CONTEXT_MENU_COMMAND）
+  时返回**。三种状态：
+  1. 字段是 message 对象 → 被引用消息的快照，与普通消息同形（`content`、`attachments[]`、`sticker_items`、`author`、`member`…）；
+  2. 字段**缺失** → "the backend did not attempt to fetch the message that was being replied to, so its state is unknown"
+     （这里的 backend 指 Discord 服务端）；
+  3. 字段为 **`null`** → 被引用消息已删除，或（type 21）对请求者不可见。
+- **官方没有「客户端会缓存 `referenced_message`」之类的说明**（**未查到**）。Gateway 的 `MESSAGE_CREATE` 载荷就是 message 对象加几个额外字段
+  （§2.5 [S54]），`referenced_message` 随载荷附带，不需要客户端缓存。
+- **补取**：`GET /channels/{channel.id}/messages/{message.id}` 返回 message 对象；guild 频道需要 `VIEW_CHANNEL` 与 `READ_MESSAGE_HISTORY`
+  （语音频道另需 `CONNECT`）[S82 Get Channel Message]。本 backend 现在的最小权限是 View Channel + Send Messages（README §3 第 4 步，3072），
+  不含 `READ_MESSAGE_HISTORY`。
+- **转发（FORWARD）**：`message_reference.type = 1` 的消息（本身 type 0）带 `message_snapshots?[]`——被转发消息的最小字段副本
+  （不含 `author`，创建时冻结、不可变）[S82 Message Reference Types / Forwards]。它不是回复，`referenced_message` 不会附带。
+- **dsh-im 的做法**（`discord-runtime.mjs:255-300` `discordReplyReference`）[S87]：`message_reference.channel_id` 与本条不同 → `not-found`；
+  `referenced_message` 为 `null` → `deleted`；快照的 `id` / `channel_id` 与引用不符 → `not-found`；字段缺失但有 `message_reference.message_id`
+  → 返回带 `load()` 的引用，由 `loadReply` 调一次 `getMessage`（`:287-299`、`:390-391`）；没有 `loadReply` 则 `not-delivered`。
+  **被引用消息的附件不下载**：`discordReplySnapshot`（`:229-253`）只产出 `attachments: [{ kind: 'image' | 'audio' | 'video' | 'file', name? }]`
+  （`sticker_items` 记为 image），没有 `load`；`reply-reference.mjs:111-112` 只下载带 `load` 的 `files` / `images`，所以 Discord 的引用附件
+  只以「kind + 文件名」列进引用说明（`:49-67`、`:107-129`）。
+- **出站引用**：dsh-im 发送时 `message_reference` 带 `fail_if_not_exists: false`（`discord-api.mjs:173-179`、`:199-205`），
+  权限要求见 §6.7 第 11 条；本 backend 仍不做出站引用（设计 §3.5）。
+
+### 9.4 出站：multipart 形状
+
+- **请求体**：`multipart/form-data`；非文件参数 "can be sent as individual form fields or collectively as JSON in the `payload_json`
+  form field"；文件字段名 `files[n]`（本设计只用 `files[0]`），"All `files[n]` parameters must include a valid `Content-Disposition`
+  subpart header with a `filename` and unique `name` parameter"；`payload_json.attachments[].id` 对应 `files[n]` 的下标 `n` [S83 Uploading Files]。
+- **官方示例**（`payload_json` + 两个文件，略去 embed 细节）[S83]：
+
+  ```text
+  --boundary
+  Content-Disposition: form-data; name="payload_json"
+  Content-Type: application/json
+
+  { "content": "Hello, World!", "embeds": [...], "message_reference": { "message_id": "…" },
+    "attachments": [ { "id": 0, "description": "Image of a cute little cat", "filename": "myfilename.png" },
+                     { "id": 1, "description": "Rickroll gif", "filename": "mygif.gif" } ] }
+  --boundary
+  Content-Disposition: form-data; name="files[0]"; filename="myfilename.png"
+  Content-Type: image/png
+
+  [image bytes]
+  --boundary
+  Content-Disposition: form-data; name="files[1]"; filename="mygif.gif"
+  Content-Type: image/gif
+
+  [image bytes]
+  --boundary--
+  ```
+
+- **Attachment Request Structure**（`payload_json.attachments[]` 的每一项，Create / Edit 共用）[S82]：`id`（snowflake 或 number；新附件必须等于
+  `files[n]` 的 `n`）、`filename?`、`title?`、`description?`（≤ 1024）、`duration_secs?` / `waveform?`（语音消息必填）、`is_spoiler?`
+  （2026-06-24 新增 [S85]）。`filename` 可选，但官方示例与 dsh-im 都带（`discord-api.mjs:197`）；本设计带，并与 `files[0]` 的
+  `Content-Disposition` 文件名相同（两者是否必须一致——**未查到**）。
+- **`payload_json` 子部件的 `Content-Type: application/json`**：官方示例带；RFC 7578 对文本部件的 content-type 是可选的。dsh-im 用
+  `FormData.append('payload_json', <string>)`，undici 不给字符串字段加 content-type（telegram 研究 §9.4 的实测表格）。两种写法都在用；
+  shared `multipartBody` 不加（`backends/shared/src/multipart.ts:41`）。
+- **请求头**：`Content-Type: multipart/form-data; boundary=…`（boundary 由客户端自定，"client libraries will set their own form boundaries"）[S83]；
+  `Content-Type` 只能是 `application/json` / `application/x-www-form-urlencoded` / `multipart/form-data`，否则 `50035` [S83 Content Type]。
+  鉴权仍是 `Authorization: Bot <token>`。
+- **权限**：guild 频道需要 `SEND_MESSAGES`；上传文件需要 `ATTACH_FILES`（§3.2 [S67]）。作为回复发送另需 `READ_MESSAGE_HISTORY`——本设计不作回复发送。
+- **错误码**：`40005` Request entity too large；`50045` File uploaded exceeds the maximum size（§6.4 [S56]）。
+- **dsh-im**：`createFileMessage`（`discord-api.mjs:184-230`）[S87]——`FormData` 里放 `payload_json`（`allowed_mentions: { parse: [], replied_user: false }`、
+  `attachments: [{ id: 0, filename }]`、可选 `nonce` + `enforce_nonce: true`、可选 `message_reference`）和 `files[0]` =
+  `new Blob([file.bytes], { type: file.mediaType ?? 'application/octet-stream' }, fileName)`。**Blob 整读**（与合同 §1 的流式要求相反，只取思路）；
+  上传超时 120 s（`:5`、`:214-219`）；429 只重试一次（`:351-357`）。图片与文件走同一个方法——Discord 渠道没有 `sendImage`
+  （`discord-runtime.mjs:505-512` 只有 `sendFile`；`text-harness-bridge.mjs:1100-1105` 的 `sendImage` 对 Discord 为 `undefined`）。
+
+### 9.5 大小上限
+
+| 项 | 值 | 来源 |
+|---|---|---|
+| 单文件默认上限 | **20 MiB**，"The default limit is `20 MiB` for all users"；Nitro 用户或服务器的 Boost Tier 可以更高 | [S83 Uploading Files] |
+| 对 bot 的默认上限 | **20 MiB**——变更日志 2026-09-03："The default file upload limit has been increased from 10 MiB to 20 MiB for users, bots, webhooks, and interaction responses!" | [S85] |
+| 单个请求上限 | **25 MiB** | [S82 Create Message → Limitations] |
+| 附件数 | 10 个 / 消息（`30015`） | §2.8 [S56] |
+
+- **Nitro 对 bot 不适用**（Nitro 是用户订阅）；bot 在加成服务器里的上限随该服务器的 Boost Tier 提高，但 REST 发消息仍受"单个请求 25 MiB"约束 [S82]。
+  Interaction 载荷里有精确的 `attachment_size_limit`（"calculated as the maximum of these values" [S83]），REST 发消息没有对应字段——
+  **bot 在某频道实际能传多大，官方没有给出查询办法**（**未查到**）。
+- 官方写的是 MiB（1024²），不是 MB：20 MiB = 20 971 520 字节。
+- 入站附件的上限就是发送方的上限：普通服务器 / 私聊里最多 20 MiB，加成服务器里可以更大（各 Tier 的具体数值本节未逐一核对——**未查到**）。
+
+### 9.6 速率限制
+
+- 规则见 §4.1（按路由、按顶层资源 `channel_id` 分别计、`X-RateLimit-Bucket` 标识共享桶、数值不公布也不许写死）[S57]；429 的 `retry_after` 与
+  `Retry-After` 见 §4.2 [S58]。
+- **附件是否另计一个 `attachments` bucket：未查到**。查过的来源（均为 2026-12-20）：rate-limits 页全文 [S57][S58][S59]；change log 全文
+  （`rate.?limit|ratelimit|429` 零命中）[S85]；discord-api-docs 仓库 issue 的词法搜索（`attachments ratelimit bucket`、
+  `attachments separate ratelimit`、`attachments bucket in:title` 等多组关键词，没有命中相关条目）。唯一的官方表态是 Discord 员工 2026-01-30
+  在 issue #8073 下确认修复了「分开跟踪的消息端点返回相同 bucket id」的 bug [S86]——说明消息端点内部有多个桶、以响应头为准，
+  但没有说附件是其中之一。
+- 对本设计的影响：**没有**。本 backend 不预设、不解析 `X-RateLimit-*` 做预防（设计 §4.3）；带附件的消息与文字消息走同一条路由
+  `POST /channels/{id}/messages`，遇 429 一律按 `retry_after` 等待重发。附件若有独立桶，只表现为"文字没被限而媒体被限"，处理路径相同。
+
+### 9.7 chunked 与 `Content-Length`
+
+- **官方是否接受 `Transfer-Encoding: chunked` 的 multipart 请求：未查到**（reference.md 与 message.md 没有提请求体的传输编码；
+  discord-api-docs 仓库按 `chunked` / `content-length` 搜标题零命中）。issue #5250 里有人用 chunked 向 interaction callback 端点发
+  160 KB 失败、150 KB 成功，那是 interaction 应答的场景，与 `/channels/{id}/messages` 无关。
+- **dsh-im 不依赖 chunked**：`FormData` + `Blob` 由 undici 自动算 `Content-Length`（telegram 研究 §9.4 实测表格末行）。
+- **Node 侧可验证事实**（telegram 研究 §9.4，Node 24 undici 实测）：流式 body 必须 `duplex: 'half'`；不设 `content-length` 则 chunked；
+  显式 `content-length` 被原样发送、不用 chunked；实际字节数 ≠ `content-length` 时抛 `fetch failed`
+  （`Request body length does not match content-length header`）。shared `multipartBody` 返回精确的 `length`
+  （`backends/shared/src/multipart.ts:71-75`），本设计据此发显式 `Content-Length`，**不依赖 Discord 是否接受 chunked**。
+
+### 9.8 dsh-im 的 discord 媒体与引用做法要点
+
+- **入站分类**（`discord-runtime.mjs:302-344` `normalizeDiscordMessage`）[S87]：`images` = `attachments` 里 `content_type` ∈ {jpeg, png, webp, gif}
+  **或** `filename` 以 `.jpg/.jpeg/.png/.webp/.gif` 结尾的（`:168-177` `attachmentMediaType`）；`files` = 其余有 `url` 的（`:198-215`）——
+  所以音频 / 视频附件在 dsh-im 里是当作文件下载的；两者都是懒加载的 `load()`；`plainText` = 无附件、无贴纸、无投票（`:323-325`）。
+- **下载**：图片整读（5 MiB 上限、15 s、按 `Content-Length` 预判）；文件流式无上限；都经 `fetchFileStream` / `fetchImageBuffer`：
+  `https:` + 主机白名单 + `redirect: 'manual'`（§9.2）。
+- **引用**：快照优先，字段缺失时 `getMessage` 补取一次（§9.3）；**引用附件只列 kind + 文件名，不下载**。
+- **出站**：`createFileMessage`（FormData + Blob 整读，§9.4）；图片也当文件发（没有 `sendImage`）。dsh-im 的实测记录称图片附件会在客户端内联显示 [S81]
+  （官方文档对"哪些附件会内联显示"没有明文——**未查到**）。
+- 只取思路：Blob 整读、`nonce` 去重、一次性 429 重试、引用附件的 `getMessage` 补取与 kind 描述，都不照搬（见设计 §11.9 / §11.10）。
+
+### 9.9 本节新增来源
+
+| 编号 | 来源 |
+|---|---|
+| S82 | https://docs.discord.com/developers/resources/message（2026-12-20：Message Structure；Message Flags；Voice Messages；Attachment Structure；Attachment Request Structure；Attachment Flags；Message Reference Structure；Message Reference Types；Message Reference Content Attribution；Get Channel Message；Create Message → Limitations / JSON/Form Params） |
+| S83 | https://docs.discord.com/developers/reference（2026-12-20：HTTP API → Content Type；Image Formatting → Image Base URL / CDN Endpoints；Signed Attachment CDN URLs；Uploading Files） |
+| S84 | https://docs.discord.com/developers/resources/sticker（2026-12-20：Sticker Structure；Sticker Format Types；Sticker Item Structure） |
+| S85 | https://docs.discord.com/developers/change-log（2026-12-20：September 3, 2026 "Default File Upload Limit Increase"；June 24, 2026 "Attachment Editing and `is_spoiler` Param"；全文无 rate limit 相关条目） |
+| S86 | https://github.com/discord/discord-api-docs/issues/8073（2026-01-30 Discord 员工 advaith1 的评论：修复「分开跟踪的消息端点返回相同 bucket id」） |
+| S87 | dsh-im @ 608e46c：`src/channels/discord/discord-runtime.mjs:168-215`（`attachmentMediaType` / `discordImageSource` / `discordFileSource`）、`:217-253`（`discordReplyAttachment` / `discordReplySnapshot`）、`:255-300`（`discordReplyReference`）、`:302-344`（`normalizeDiscordMessage`）、`:390-391`（`loadReply`）、`:505-512`（`sendFile`）；`discord-api.mjs:5`、`:173-179`、`:184-230`（`createFileMessage`）、`:351-357`；`src/channels/shared/file-download.mjs:20-64`；`image-prompt.mjs:3`、`:54-132`；`semantic/reply-reference.mjs:49-67`、`:107-129`；`text-harness-bridge.mjs:1093-1105` |

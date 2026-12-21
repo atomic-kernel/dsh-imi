@@ -5,7 +5,7 @@ import {
   isConversation,
   isDirectMessage,
   isGroupMessage,
-  quoteBlock,
+  quotedText,
   stripMention,
 } from '../src/inbound.js'
 import { directEvent, groupMessage } from './helpers.js'
@@ -18,13 +18,13 @@ test('stripMention removes every real @bot token and nothing else', () => {
   assert.equal(stripMention('plain text', 'dshbot'), 'plain text')
 })
 
-test('quoteBlock prefixes every line and is empty without a quote', () => {
-  assert.equal(quoteBlock('one'), '> one\n')
-  assert.equal(quoteBlock('line 1\nline 2\n'), '> line 1\n> line 2\n> \n')
-  assert.equal(quoteBlock('a\r\nb'), '> a\n> b\n')
-  assert.equal(quoteBlock(''), '')
-  assert.equal(quoteBlock(null), '')
-  assert.equal(quoteBlock(undefined), '')
+test('quotedText normalises newlines and is empty without a quote (the core adds "> ")', () => {
+  assert.equal(quotedText('one'), 'one')
+  assert.equal(quotedText('line 1\nline 2\n'), 'line 1\nline 2\n')
+  assert.equal(quotedText('a\r\nb'), 'a\nb')
+  assert.equal(quotedText(''), '')
+  assert.equal(quotedText(null), '')
+  assert.equal(quotedText(undefined), '')
 })
 
 test('isAllowed: an empty list allows everyone', () => {

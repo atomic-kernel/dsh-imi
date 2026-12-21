@@ -199,5 +199,5 @@ ctx: 13k/64k (20%)
 
 - 一个窗口只维护一个当前会话；没有后台会话面板/后台状态栏。
 - `/new` 运行中拒绝；`/resume` 运行中会中断旧 turn。
-- 暂不支持线程、图片/文件/富文本。preset 名册与 `/preset` 见 [Agent presets](agent-presets.md)。
+- 暂不支持线程、富文本。图片 / 文件见 [媒体](media.md)；preset 名册与 `/preset` 见 [Agent presets](agent-presets.md)。
 - 共享 `DSH_HOME` 时 `/sessions` 会看到其他 bot 的会话。

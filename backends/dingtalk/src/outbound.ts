@@ -1,10 +1,24 @@
-// dingtalk backend 的出站纯函数（设计 §5.1、§5.2）：请求体、分段上限、sessionWebhook 地址校验、
-// 发送结果的分类。不做 I/O。
+// dingtalk backend 的出站纯函数（设计 §5.1、§5.2、§13.2、§13.6）：请求体、分段上限、sessionWebhook
+// 地址校验、发送结果的分类、媒体上限与类型、接口方式的请求体。不做 I/O。
 
+import { extname } from 'node:path'
 import { isRecord } from './util.js'
 
 /** 每个物理消息的上限（UTF-16 单元）；纯文本与 Markdown 共用（设计 §8.1）。 */
 export const CHUNK_MAX = 4000
+
+/** 出站上传上限：平台写「20MB」，按 1024² 解释（更宽；平台若按十进制卡，多出的部分由它拒绝 → 占位）。 */
+export const IMAGE_MAX_BYTES = 20 * 1024 * 1024
+export const FILE_MAX_BYTES = 20 * 1024 * 1024
+
+/** 三个小 JSON 请求（token、下载地址、接口方式发送）各自的上界；dsh-im 的默认值也是 15 s（研究 [S10]）。 */
+export const API_TIMEOUT_MS = 15_000
+
+/** 入站 GET downloadUrl「响应头 + 正文流」的总上界，每个媒体各自计时（设计 §13.4）。 */
+export const DOWNLOAD_TIMEOUT_MS = 60_000
+
+/** 每个出站媒体部件给本次 send 追加的预算：stat + token + multipart 上传 + 接口方式发送（设计 §13.6）。 */
+export const MEDIA_BUDGET_MS = 120_000
 
 /** Markdown 消息在会话列表里透出的标题。 */
 export const MARKDOWN_TITLE = 'DSH'
@@ -88,4 +102,57 @@ export function describeResult(result: SendResult, sendTimeoutMs: number): strin
   if (result.startsWith('http:')) return `平台返回 HTTP ${result.slice('http:'.length)}`
   if (result.startsWith('network:')) return `网络错误（${result.slice('network:'.length)}）`
   return result
+}
+
+const IMAGE_TYPES: Readonly<Record<string, string>> = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.gif': 'image/gif',
+  '.bmp': 'image/bmp',
+}
+
+/**
+ * 图片部件的 Content-Type，按文件名扩展名判定。平台只收 jpg / gif / png / bmp；其它（webp / svg）按
+ * 二进制流发出，由平台拒绝 → 占位（不转码，合同 §14）。
+ */
+export function imageContentType(name: string): string {
+  return IMAGE_TYPES[extname(name).toLowerCase()] ?? 'application/octet-stream'
+}
+
+/** `sampleFile` 的 `fileType`：扩展名小写（dsh-im 的做法）；没有扩展名时为 `file`。 */
+export function fileTypeOf(name: string): string {
+  return extname(name).toLowerCase().slice(1) || 'file'
+}
+
+/** 接口方式发送的目标：群聊带 openConversationId（= 回调的 conversationId），单聊带 userId（= senderStaffId）。 */
+export interface RobotTarget {
+  readonly robotCode: string
+  readonly group: boolean
+  readonly openConversationId?: string
+  readonly userId?: string
+}
+
+/** 接口方式发送的请求体（研究 §9.6）：msgParam 是 JSON 字符串；群与单聊的目标字段互斥。 */
+export function robotMessageBody(target: RobotTarget, msgKey: string, msgParam: Record<string, unknown>): Record<string, unknown> {
+  return {
+    robotCode: target.robotCode,
+    msgKey,
+    msgParam: JSON.stringify(msgParam),
+    ...(target.group ? { openConversationId: target.openConversationId } : { userIds: [target.userId] }),
+  }
+}
+
+/**
+ * 接口方式发送的响应分类：先按 classifyResponse；2xx 的单聊响应里 `invalidStaffIdList` /
+ * `flowControlledStaffIdList` 非空同样算拒绝（dsh-im `checkTextResponse` 的做法）。
+ */
+export function classifyRobotSend(status: number, body: unknown): 'ok' | `rejected:${string}` | `http:${number}` {
+  const result = classifyResponse(status, body)
+  if (result !== 'ok' || !isRecord(body)) return result
+  for (const key of ['invalidStaffIdList', 'flowControlledStaffIdList']) {
+    const list = body[key]
+    if (Array.isArray(list) && list.length > 0) return `rejected:${key}`
+  }
+  return 'ok'
 }

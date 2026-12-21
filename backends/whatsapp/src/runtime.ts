@@ -1,22 +1,43 @@
-// 运行时（设计 §3、§4）：生命周期与重连、入站处理顺序、窗口固定、回声与去重、
-// 分段发送、固定回执、停止。连接由注入的 openSession 建立，这里不接触 Baileys。
+// 运行时（设计 §3、§4、§14.4–§14.6）：生命周期与重连、入站处理顺序、窗口固定、回声与去重、
+// 入站媒体下载（到达序链）、分段发送、出站媒体上传、固定回执、停止。连接由注入的 openSession 建立，
+// 这里不接触 Baileys。运行时不写磁盘：入站文件经注入的 stage 由核心落盘，出站只用 createReadStream / stat 读。
 
 import { randomBytes } from 'node:crypto'
+import { createReadStream } from 'node:fs'
+import { stat } from 'node:fs/promises'
+import { basename, extname } from 'node:path'
+import type { Readable } from 'node:stream'
+import type { Bubble, BubblePart, StageFn } from '../../../src/backends.js'
+import { mediaPlaceholder } from '../../shared/src/bubble.js'
 import { segmentText } from '../../shared/src/segment.js'
 import type { AuthenticationState } from '@whiskeysockets/baileys'
 import type { BackendConfig } from './config.js'
 import { CREDENTIALS_ENV, LOGIN_COMMAND } from './config.js'
-import { buildAccount, isWindowCommand, normalizeInbound } from './inbound.js'
-import type { Account, InboundResult } from './inbound.js'
+import { buildAccount, isWindowCommand, normalizeInbound, normalizeJid } from './inbound.js'
+import type { Account, InboundResult, MediaRef, Quote } from './inbound.js'
 import { log } from './log.js'
 import type { RuntimeLogger } from './log.js'
-import type { OpenSessionDeps, Session } from './session.js'
+import type { OpenSessionDeps, SendContent, Session } from './session.js'
 import { defaultSleep, isRecord, reasonOf } from './util.js'
 
 /** 一段最多多少个 UTF-16 code unit（设计 §7.1）。 */
 export const TEXT_MAX = 4000
-/** 一次 send 或一条固定回执的总预算。 */
+/** 一次纯文字 send 或一条固定回执的总预算；带媒体时按媒体数追加 MEDIA_BUDGET_MS。 */
 export const SEND_DEADLINE_MS = 60_000
+/** 单个入站媒体「拿到流 + 读完」的总上界（设计 §14.2）。 */
+export const DOWNLOAD_TIMEOUT_MS = 60_000
+/**
+ * 出站图片 / 文件的本地上限：stat 超过即占位，不发请求、不读文件。文件 100 MiB 与文档站的数字一致；
+ * 图片 16 MiB 是社区常见值、没有官方证实，取得偏高一些——真超限时由平台拒绝 → 占位（README 注明真机验证）。
+ */
+export const IMAGE_MAX_BYTES = 16 * 1024 * 1024
+export const FILE_MAX_BYTES = 100 * 1024 * 1024
+/** 传给协议库的上传空闲超时（多久没有网络活动就换一个上传主机），不是总时长；总时长由 send 的截止时间约束。 */
+export const MEDIA_UPLOAD_TIMEOUT_MS = 120_000
+/** 每个媒体部件给本次 send 追加的截止时间。 */
+export const MEDIA_BUDGET_MS = 120_000
+/** 入站图片整读的护栏（= DSH 单图上限，合同 §16）；超过即中止流、留占位。 */
+export const INBOUND_IMAGE_MAX_BYTES = 50 * 1024 * 1024
 export const RECONNECT_MIN_MS = 1_000
 export const RECONNECT_MAX_MS = 30_000
 /** 判断补投的消息时，时间戳与断开时刻允许的偏差（设计 §3.2）。 */
@@ -35,14 +56,58 @@ export const MAX_IMMEDIATE_RESTARTS = 3
 /** 两条「无法解密」告警之间的最小间隔；第一条不受它限制。 */
 export const UNDECRYPTABLE_WARN_INTERVAL_MS = 60_000
 
+/** 出站媒体按扩展名给出的 MIME 类型；不认识的图片按 JPEG、文档按 octet-stream。 */
+const MIME_TYPES: Readonly<Record<string, string>> = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.pdf': 'application/pdf',
+  '.zip': 'application/zip',
+  '.gz': 'application/gzip',
+  '.tar': 'application/x-tar',
+  '.7z': 'application/x-7z-compressed',
+  '.txt': 'text/plain',
+  '.md': 'text/markdown',
+  '.csv': 'text/csv',
+  '.json': 'application/json',
+  '.xml': 'application/xml',
+  '.html': 'text/html',
+  '.htm': 'text/html',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.ogg': 'audio/ogg',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xls': 'application/vnd.ms-excel',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.ppt': 'application/vnd.ms-powerpoint',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+}
+
 type Outcome =
   | { readonly terminal: true; readonly message: string }
   | { readonly terminal: false; readonly code: number | null; readonly delay: number }
 
+type Accepted = Extract<InboundResult, { action: 'accept' }>
+
+/** 要下载的媒体（notice 不下载）。 */
+type Downloadable = Extract<MediaRef, { kind: 'image' | 'file' }>
+
+/** 出站的 image / file 部件只有 path 变体（合同 §16）。 */
+type MediaPart = Extract<BubblePart, { path: string }>
+
+/** 一个物理消息的结局：sent = 已发出；placeholder = 平台拒绝媒体，改发占位；gave-up = stop 或截止，整体放弃。 */
+type SendOutcome = 'sent' | 'placeholder' | 'gave-up'
+
 export interface Runtime {
   start(): Promise<void>
   stop(): Promise<void>
-  send(text: string): Promise<boolean>
+  /** 一条逻辑气泡按部件顺序发出；只有文字（含占位）最终失败、stop 或截止时返回 false。 */
+  send(bubble: Bubble): Promise<boolean>
 }
 
 export interface RuntimeDeps {
@@ -50,8 +115,10 @@ export interface RuntimeDeps {
   /** 登录状态（登录凭据和密钥存储）：每次连接都交给 openSession，运行期间只保存在内存里。 */
   auth: AuthenticationState
   logger: RuntimeLogger
-  /** 核心注入的入站回调。 */
-  input: (text: string) => unknown
+  /** 核心入站回调（合同 §2）：一次用户气泡 = 一次调用；quote 是被引用消息的气泡（不加 `> `）。 */
+  input: (bubble: Bubble, quote?: Bubble) => unknown
+  /** 核心注入的入站媒体暂存（合同 §16）：文件以流交进来，拿到临时路径放进气泡；本 backend 不写磁盘。 */
+  stage: StageFn
   /** 建立一次连接；测试注入替身。 */
   openSession: (deps: OpenSessionDeps) => Promise<Session>
   /** 测试注入点，默认真实时钟。 */
@@ -60,6 +127,10 @@ export interface RuntimeDeps {
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
   /** 测试注入点，默认 SEND_DEADLINE_MS。 */
   sendDeadlineMs?: number
+  /** 测试注入点，默认 DOWNLOAD_TIMEOUT_MS / MEDIA_BUDGET_MS / MEDIA_UPLOAD_TIMEOUT_MS。 */
+  downloadTimeoutMs?: number
+  mediaBudgetMs?: number
+  mediaUploadTimeoutMs?: number
 }
 
 /** 断开后的处置（设计 §3.1 的表）。 */
@@ -128,15 +199,30 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
   return { promise, resolve }
 }
 
+/** 文字（非空时）在前、媒体按序在后；占位文字与前面的文字合并（合同 §16：不出现连续 text 部件）。 */
+function toBubble(text: string, media: readonly BubblePart[]): Bubble {
+  const parts: BubblePart[] = text === '' ? [] : [{ type: 'text', text }]
+  for (const part of media) {
+    const last = parts.at(-1)
+    if (part.type === 'text' && last?.type === 'text') parts[parts.length - 1] = { type: 'text', text: `${last.text}\n${part.text}` }
+    else parts.push(part)
+  }
+  return parts
+}
+
 export function createRuntime({
   config,
   auth,
   logger,
   input,
+  stage,
   openSession,
   now = Date.now,
   sleep = defaultSleep,
   sendDeadlineMs = SEND_DEADLINE_MS,
+  downloadTimeoutMs = DOWNLOAD_TIMEOUT_MS,
+  mediaBudgetMs = MEDIA_BUDGET_MS,
+  mediaUploadTimeoutMs = MEDIA_UPLOAD_TIMEOUT_MS,
 }: RuntimeDeps): Runtime {
   const allowedUsers = config.allowedUsers
   const info = (message: string): void => log(logger, 'info', message)
@@ -164,6 +250,10 @@ export function createRuntime({
   /** 本次运行中无法解密的消息数，以及上一条告警的时刻。 */
   let undecryptable = 0
   let undecryptableWarnedAt = Number.NEGATIVE_INFINITY
+  /** stop() 时中止在途的入站下载。 */
+  const inboundAbort = new AbortController()
+  /** 已接受的消息在这条链上一个处理完（下载、stage、input）再处理下一个，所以异步下载不会打乱到达序；它永不 reject。 */
+  let inboundTail: Promise<void> = Promise.resolve()
 
   function handle(raw: unknown, appended: boolean, undecryptableMessage: boolean): void {
     if (stopped || !connected || account === null) return
@@ -196,7 +286,12 @@ export function createRuntime({
       remember(recentIds, result.id, RECENT_IDS_MAX)
       if (pin === null) pin = result.chat
       info(`已接受一条消息（${result.kind}）`)
-      callInput(`${result.quote}${result.body}`)
+      // 到这里全部过滤（名单、自聊 / 群 @、命令、窗口）都已同步完成，被忽略的消息不会留下下载或暂存文件。
+      // 下载绑定到接受时的连接，在链上按到达序进行（合同 §2）。
+      const sock = session
+      inboundTail = inboundTail
+        .then(() => processInput(sock, raw, result))
+        .catch((error: unknown) => warn(`处理入站消息失败（${reasonOf(error)}）`))
     } catch (error) {
       warn(`处理入站消息失败（${reasonOf(error)}）`)
     }
@@ -222,9 +317,79 @@ export function createRuntime({
     warn(`已忽略不在 allowedUsers 中的发送者${where}：${result.senderJids.join(', ')}`)
   }
 
-  function callInput(text: string): void {
+  /** 链上的一步：正文的媒体、引用的媒体各自下载，然后一次 input（合同 §2：一条气泡一次调用）。 */
+  async function processInput(sock: Session | null, raw: unknown, result: Accepted): Promise<void> {
+    if (sock === null) return
+    const media = await materialize(sock, raw, result.chat, result.media)
+    const quoteMedia = result.quote === null ? [] : await materialize(sock, raw, result.chat, result.quote.media, result.quote)
+    if (stopped) return // stop 之后不再 input
+    callInput(toBubble(result.body, media), result.quote === null ? undefined : toBubble(result.quote.text, quoteMedia))
+  }
+
+  /** 每个媒体逐个变成部件：notice 直接是文字；image / file 下载，任一失败只让该部件变成一行占位。 */
+  async function materialize(sock: Session, raw: unknown, chat: string, refs: readonly MediaRef[], quoted?: Quote): Promise<BubblePart[]> {
+    const parts: BubblePart[] = []
+    for (const ref of refs) {
+      if (stopped || inboundAbort.signal.aborted) break
+      if (ref.kind === 'notice') {
+        parts.push({ type: 'text', text: ref.text })
+        continue
+      }
+      const label = ref.kind === 'image' ? '图片' : `文件 ${ref.name}`
+      const placeholder = ref.kind === 'image' ? '[图片: 平台不支持下载]' : `[文件 ${ref.name}: 平台不支持下载]`
+      try {
+        parts.push(await load(sock, raw, chat, ref, quoted))
+      } catch (error) {
+        if (stopped || inboundAbort.signal.aborted) break // stop 打断的下载不算失败，不再取后面的
+        warn(`入站${label}下载失败（${reasonOf(error)}）`) // 原因只进日志
+        parts.push({ type: 'text', text: placeholder })
+      }
+    }
+    return parts
+  }
+
+  /**
+   * 下载目标：正文媒体就是整条原始消息（key 来自平台）；引用媒体拼一个 key，让协议库在媒体过期时能请求
+   * 发送方重传（设计 §14.5）。没有 stanzaId 时无法拼 key，按下载失败处理。
+   */
+  function downloadable(raw: unknown, chat: string, quoted: Quote | undefined): unknown {
+    if (quoted === undefined) return raw
+    if (quoted.stanzaId === undefined) throw new Error('quoted message has no stanzaId')
+    const participant = quoted.participant
+    // Private / self chats usually omit `participant`; a self-chat reply always quotes our own message.
+    const fromMe = account !== null && account.jids.has(normalizeJid(participant ?? chat) ?? '')
+    return { key: { remoteJid: chat, id: quoted.stanzaId, participant, fromMe }, message: quoted.content }
+  }
+
+  /**
+   * 下载一个媒体：signal 每个媒体各自计时，覆盖拿流和读流；协议库的 MAC 校验在流末尾，所以读流报错就是失败。
+   * 图片整读成字节（有本地护栏）；文件的原样把流交给核心的 stage，不聚合。
+   */
+  async function load(sock: Session, raw: unknown, chat: string, ref: Downloadable, quoted?: Quote): Promise<BubblePart> {
+    const signal = AbortSignal.any([inboundAbort.signal, AbortSignal.timeout(downloadTimeoutMs)])
+    const body = await sock.downloadMedia(downloadable(raw, chat, quoted), { signal })
+    signal.addEventListener('abort', () => body.destroy(new Error('download aborted')), { once: true })
+    if (ref.kind === 'image') {
+      const chunks: Buffer[] = []
+      let size = 0
+      for await (const chunk of body) {
+        const data = chunk as Buffer
+        size += data.length
+        if (size > INBOUND_IMAGE_MAX_BYTES) {
+          body.destroy()
+          return { type: 'text', text: '[图片: 超过 50 MB]' }
+        }
+        chunks.push(data)
+      }
+      return { type: 'image', data: new Uint8Array(Buffer.concat(chunks)), mediaType: ref.mediaType, ...(ref.name === undefined ? {} : { name: ref.name }) }
+    }
+    const path = await stage(ref.name, body)
+    return { type: 'file', path, name: ref.name }
+  }
+
+  function callInput(bubble: Bubble, quote?: Bubble): void {
     try {
-      const result = input(text)
+      const result = input(bubble, quote)
       if (result !== null && typeof result === 'object' && typeof (result as PromiseLike<unknown>).then === 'function') {
         void (result as PromiseLike<unknown>).then(undefined, (error: unknown) => {
           warn(`核心处理输入失败（${reasonOf(error)}）`)
@@ -299,13 +464,63 @@ export function createRuntime({
     }
   }
 
-  /** 发送一段：先登记消息 id（抑制回显），再发送，最后把平台返回的 id 也登记上。 */
-  async function sendChunk(sock: Session, target: string, text: string, signal: AbortSignal): Promise<void> {
+  /** 一个物理消息：先登记消息 id（抑制回声），再发送，最后把平台返回的 id 也登记上。失败时抛出，由调用方记日志。 */
+  async function deliverContent(sock: Session, target: string, content: SendContent, signal: AbortSignal, uploadTimeoutMs?: number): Promise<void> {
     const messageId = randomBytes(10).toString('hex').toUpperCase()
     remember(recentIds, messageId, RECENT_IDS_MAX)
-    const result = await sock.sendText(target, text, { messageId, signal })
+    const result = await sock.send(target, content, { messageId, signal, ...(uploadTimeoutMs === undefined ? {} : { mediaUploadTimeoutMs: uploadTimeoutMs }) })
     const returned = result?.key?.id
     if (typeof returned === 'string' && returned !== '') remember(recentIds, returned, RECENT_IDS_MAX)
+  }
+
+  /** 一段文字（或一行占位）：失败返回 false，不抛出。 */
+  async function sendChunk(sock: Session, target: string, text: string, signal: AbortSignal): Promise<boolean> {
+    try {
+      await deliverContent(sock, target, { text }, signal)
+      return true
+    } catch (error) {
+      if (!stopped) warn(`发送失败（${reasonOf(error)}）`)
+      return false
+    }
+  }
+
+  /** §4.2 的分段循环：segmentText + 逐段 sendChunk。 */
+  async function deliverText(sock: Session, target: string, text: string, signal: AbortSignal): Promise<boolean> {
+    for (const chunk of segmentText(text, TEXT_MAX)) {
+      if (signal.aborted) return false
+      if (!(await sendChunk(sock, target, chunk, signal))) return false
+    }
+    return true
+  }
+
+  /**
+   * 出站媒体（设计 §14.6）：stat 预检，再以流上传。读不到、空文件、超限时直接占位，不发请求也不读文件；
+   * 平台拒绝同样占位；只有 stop / 截止才放弃整体。stream 在 finally 里关闭，成功失败都不留 fd。
+   */
+  async function sendMedia(sock: Session, target: string, part: MediaPart, signal: AbortSignal): Promise<SendOutcome> {
+    let stream: Readable | undefined
+    try {
+      const { size } = await stat(part.path)
+      const max = part.type === 'image' ? IMAGE_MAX_BYTES : FILE_MAX_BYTES
+      if (size === 0 || size > max) throw new Error(size === 0 ? '文件是空的' : `文件 ${size} 字节，超过${part.type === 'image' ? '图片' : '文件'}上限 ${max} 字节`)
+      const name = part.name ?? basename(part.path)
+      const declared = MIME_TYPES[extname(name).toLowerCase()]
+      // An image part must carry an image/* type (a `![](/x.pdf)` would otherwise be sent as a pdf "image").
+      const mimetype = part.type === 'image'
+        ? (declared?.startsWith('image/') ? declared : 'image/jpeg')
+        : (declared ?? 'application/octet-stream')
+      stream = createReadStream(part.path) // 首个 pull 才打开；协议库逐 chunk 读取，不把文件读入内存
+      const content: SendContent =
+        part.type === 'image' ? { image: { stream }, mimetype } : { document: { stream }, mimetype, fileName: name }
+      await deliverContent(sock, target, content, signal, mediaUploadTimeoutMs)
+      return 'sent'
+    } catch (error) {
+      if (stopped || signal.aborted) return 'gave-up'
+      warn(`发送${part.type === 'image' ? '图片' : `文件 ${part.name ?? part.path}`}失败（${reasonOf(error)}）；改为发送占位`)
+      return 'placeholder'
+    } finally {
+      stream?.destroy()
+    }
   }
 
   function sendReceipt(chat: string): void {
@@ -318,7 +533,7 @@ export function createRuntime({
     active.add(controller)
     const timer = setTimeout(() => controller.abort(), sendDeadlineMs)
     timer.unref?.()
-    void sendChunk(sock, chat, WINDOW_RECEIPT, controller.signal)
+    void deliverContent(sock, chat, { text: WINDOW_RECEIPT }, controller.signal)
       .catch((error: unknown) => {
         if (!stopped) warn(`固定回执发送失败（${reasonOf(error)}）`)
       })
@@ -328,21 +543,29 @@ export function createRuntime({
       })
   }
 
-  async function send(text: string): Promise<boolean> {
-    if (!started || stopped || !connected || pin === null || typeof text !== 'string') return false
-    if (text === '') return true
+  async function send(bubble: Bubble): Promise<boolean> {
+    if (!started || stopped || !connected || pin === null || !Array.isArray(bubble)) return false
+    if (bubble.length === 0) return true
     // 输出点和连接都在开始执行时读取：之后窗口被重新固定或连接断开，本次发送都不改目标。
     const target = pin
     const sock = session
     if (sock === null) return false
+    const mediaCount = bubble.filter((part) => part.type !== 'text').length
     const controller = new AbortController()
     active.add(controller)
-    const timer = setTimeout(() => controller.abort(), sendDeadlineMs)
+    const timer = setTimeout(() => controller.abort(), sendDeadlineMs + mediaBudgetMs * mediaCount)
     timer.unref?.()
     try {
-      for (const chunk of segmentText(text, TEXT_MAX)) {
+      for (const part of bubble) {
         if (controller.signal.aborted) return false
-        await sendChunk(sock, target, chunk, controller.signal)
+        if (part.type === 'text') {
+          if (!(await deliverText(sock, target, part.text, controller.signal))) return false
+          continue
+        }
+        const outcome = await sendMedia(sock, target, part as MediaPart, controller.signal)
+        if (outcome === 'gave-up') return false
+        // 媒体失败 ≠ 逻辑消息失败（合同 §1）：原位换成占位文字继续；占位自身发不出去才算失败。
+        if (outcome === 'placeholder' && !(await sendChunk(sock, target, mediaPlaceholder(part as MediaPart), controller.signal))) return false
       }
       return true
     } catch (error) {
@@ -376,6 +599,7 @@ export function createRuntime({
     // 唤醒正在等待「连接已关闭」的循环和正在等待的重连延迟；它们看到 stopped 后退出。
     stopController.abort()
     resolveClosed()
+    inboundAbort.abort() // 在途的入站下载随之中止；链上还没 input 的消息在 processInput 里看到 stopped 后退出
     for (const controller of active) controller.abort()
     active.clear()
     await session?.end()

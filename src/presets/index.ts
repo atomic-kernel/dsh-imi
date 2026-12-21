@@ -179,10 +179,11 @@ export function readPresetPatch(path: string): PresetDefinition {
 /**
  * 宿主安装锚点（定位装在哪的 DSH），按命中概率排序：
  * profileContext.installAnchor → DSH_INSTALL_DIR → 插件 baseUrl → loader 行。
- * 插件经 `dsh plugin add` 装进 profile 树，profile pnpm 里没有 dsh-web-app，
- * 也不经 peerDependencies 拿到宿主树——所以第一锚点必须是宿主自己提供的
- * `profileContext`（profile boot 在 hostCtx 上 provide；`installAnchor` =
- * `<安装>/package.json`，dsh-shell-env 派生 DSH_INSTALL_DIR 用同一事实源）。
+ * 插件经 `dsh plugin add` 装进 profile 树，profile pnpm 里没有 dsh-web-app；dsh 进程内
+ * 宿主有解析拦截可补上（research/dsh-profile-resolution.md），但裸 node 的测试链没有——
+ * 所以第一锚点取宿主自己提供的 `profileContext`（profile boot 在 hostCtx 上 provide；
+ * `installAnchor` = `<安装>/package.json`，dsh-shell-env 派生 DSH_INSTALL_DIR 用同一事实源），
+ * 任何安装形态、进程内外都指向宿主自己的 yml。
  */
 function installAnchors(ctx: HostContext): string[] {
   const anchors: string[] = []

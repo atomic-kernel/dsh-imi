@@ -3,13 +3,20 @@
 //
 // The core loads this module by short name (`backend: manual`) and injects the
 // inbound `input` callback through the start context. The L4 harness plays the
-// platform on both sides: it submits user bubbles through `getInput()` and
-// receives every `imi_backend_send(text)` plus the window-fixed receipt
-// through the handler bound with `bindSink()`.
+// platform on both sides: it submits user bubbles (Bubble, contract §16) through
+// `getInput()` and receives every `imi_backend_send(bubble)` degraded to one text
+// plus the window-fixed receipt through the handler bound with `bindSink()`.
 //
 // Besides the three contract exports this module therefore exports
 // `bindSink`, `getInput` and `isStarted`. Their signatures and behaviour are
 // part of the L4 harness contract (design §0.4) and must not change.
+//
+// Media is not implemented here (test-only backend): `imi_backend_send` degrades a
+// bubble to one text with the shared helper (backends/README §5); the sink keeps
+// receiving strings.
+
+import type { Bubble, StageFn } from '../../../src/backends.js'
+import { bubbleToText } from '../../shared/src/bubble.js'
 
 const TAG = '[dsh-imi:backend:manual]'
 const SEND_TIMEOUT_MS = 30_000
@@ -29,7 +36,8 @@ interface BackendLogger {
 /** Runtime dependencies the core injects through `imi_backend_start`. */
 interface BackendContext {
   logger: BackendLogger
-  input: (text: unknown) => unknown
+  input: (bubble: Bubble, quote?: Bubble) => unknown
+  stage: StageFn
 }
 
 /** The flat plugin config; manual reads two optional test-only timing knobs. */
@@ -41,8 +49,8 @@ interface ManualConfig {
 /** One `imi_backend_start` … `imi_backend_stop` cycle; nothing survives a stop. */
 interface Runtime {
   logger: BackendLogger
-  /** Inbound wrapper returned by `getInput()`; any submitted value passes through. */
-  input: (text: unknown) => unknown
+  /** Inbound wrapper returned by `getInput()`; any submitted bubble passes through. */
+  input: BackendContext['input']
   /** Output point: whether the one implicit window is pinned. */
   pinned: boolean
   sendTimeoutMs: number
@@ -106,7 +114,7 @@ export function isStarted(): boolean {
  * The `input` callback the core injected, wrapped so `/set-window-here` is
  * intercepted. Null before start and after stop; otherwise still callable.
  */
-export function getInput(): ((text: unknown) => unknown) | null {
+export function getInput(): BackendContext['input'] | null {
   return runtime?.input ?? null
 }
 
@@ -150,25 +158,31 @@ async function deliver(rt: Runtime, label: string, text: string, timeoutMs: numb
   }
 }
 
+/** The command is matched on the bubble's first text part (the harness submits text-only bubbles). */
+function headText(bubble: Bubble): string | undefined {
+  const head = bubble[0]
+  return head !== undefined && head.type === 'text' ? head.text : undefined
+}
+
 /**
  * The inbound pipeline; the harness plays the platform, so this wrapper is
  * where a platform event enters. Everything is synchronous, so core arrival
  * order equals submission order.
  */
-function onInput(rt: Runtime, coreInput: (text: unknown) => unknown, text: unknown): unknown {
+function onInput(rt: Runtime, coreInput: BackendContext['input'], bubble: Bubble, quote?: Bubble): unknown {
   // Stop guard: a cached wrapper is inert once its runtime is gone.
   if (runtime !== rt) return undefined
-  if (typeof text === 'string' && text.trim() === SET_WINDOW_HERE) {
+  if (headText(bubble)?.trim() === SET_WINDOW_HERE) {
     // The command is consumed here: the core never sees it. A same-window
     // re-pin is a no-op for the pin but still acknowledges.
     rt.pinned = true
     void deliver(rt, 'window reply', WINDOW_REPLY_TEXT, rt.replyTimeoutMs)
     return undefined
   }
-  // Bootstrap: the first string input pins silently. '' counts as an input.
-  if (typeof text === 'string') rt.pinned = true
+  // Bootstrap: the first bubble pins silently. A text-only '' counts as an input.
+  rt.pinned = true
   try {
-    return coreInput(text)
+    return coreInput(bubble, quote)
   } catch (error) {
     warn(rt, `core input threw: ${reasonOf(error)}`)
     return undefined
@@ -177,7 +191,7 @@ function onInput(rt: Runtime, coreInput: (text: unknown) => unknown, text: unkno
 
 function createRuntime(
   logger: BackendLogger,
-  coreInput: (text: unknown) => unknown,
+  coreInput: BackendContext['input'],
   config: ManualConfig | null | undefined,
 ): Runtime {
   let stop!: () => void
@@ -188,7 +202,7 @@ function createRuntime(
   const rt: Runtime = {
     logger,
     // Created here so the core input is captured by the closure, not stored.
-    input: (text) => onInput(rt, coreInput, text),
+    input: (bubble, quote) => onInput(rt, coreInput, bubble, quote),
     pinned: false,
     sendTimeoutMs,
     replyTimeoutMs: positiveInteger(config?.replyTimeoutMs, sendTimeoutMs),
@@ -204,11 +218,13 @@ export async function imi_backend_start(
 ): Promise<void> {
   const logger = context?.logger
   const coreInput = context?.input
+  const stage = context?.stage
   // Fail fast (contract §1): no silent fallback, and no state is touched.
   if (!logger || typeof logger.warn !== 'function') {
     throw new Error('imi_backend_start: missing context.logger')
   }
   if (typeof coreInput !== 'function') throw new Error('imi_backend_start: missing context.input')
+  if (typeof stage !== 'function') throw new Error('imi_backend_start: missing context.stage')
   if (runtime !== null) throw new Error('imi_backend_start: backend already started')
   // A start is a fresh runtime: nothing persists across stop/start.
   runtime = createRuntime(logger, coreInput, config)
@@ -222,12 +238,14 @@ export async function imi_backend_stop(): Promise<void> {
   closing?.stop()
 }
 
-export async function imi_backend_send(text: string): Promise<boolean> {
+/** 媒体未实现：降级为一条文本交给 sink（一个逻辑气泡 = 一条物理气泡）。 */
+export async function imi_backend_send(bubble: Bubble): Promise<boolean> {
   // Snapshot: the output point is read when the send begins (backends/README §4).
   const rt = runtime
   // Not started, stopped, no output point, or no sink bound: a silent false.
   if (rt === null || !rt.pinned || sink === null) return false
-  if (typeof text !== 'string' || text.trim() === '') return false
+  const text = bubbleToText(bubble)
+  if (text.trim() === '') return false
   // One logical message is one physical bubble: manual has no length limit.
   return deliver(rt, 'send', text, rt.sendTimeoutMs)
 }

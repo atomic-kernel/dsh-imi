@@ -41,7 +41,7 @@ function fetchFor(script: Script): { fetchImpl: typeof fetch; calls: string[] } 
 }
 
 const healthy: Script = (url) => {
-  if (url.endsWith('/auth.test')) return json({ ok: true, user_id: 'U1BOT', team_id: 'T1' }, { 'x-oauth-scopes': 'app_mentions:read,chat:write,im:history' })
+  if (url.endsWith('/auth.test')) return json({ ok: true, user_id: 'U1BOT', team_id: 'T1' }, { 'x-oauth-scopes': 'app_mentions:read,chat:write,im:history,files:read,files:write' })
   return json({ ok: true, url: WSS_URL })
 }
 
@@ -102,6 +102,22 @@ test('check: missing or malformed tokens exit 1 before any request', async () =>
   assert.equal(fetch.calls.length, 0)
 })
 
+test('check: --json with missing scopes keeps stdout to one parseable line and warns on stderr', async () => {
+  const { deps, out, err } = outputs()
+  const partial: Script = (url) => {
+    if (url.endsWith('/auth.test')) return json({ ok: true, user_id: 'U1BOT', team_id: 'T1' }, { 'x-oauth-scopes': 'app_mentions:read,chat:write' })
+    return json({ ok: true, url: WSS_URL })
+  }
+  const code = await main(['--json'], FULL_ENV, { ...deps, ...fetchFor(partial), createWebSocket: helloSocket })
+  assert.equal(code, 0)
+  const line = out.join('')
+  const parsed = JSON.parse(line) as { ok: boolean; scopes: string }
+  assert.equal(parsed.ok, true)
+  assert.match(parsed.scopes, /files:read/)
+  assert.ok(!/^警告/m.test(line), 'the warning never goes to stdout in --json mode')
+  assert.ok(err.join('').includes('警告：Bot Token 缺少 scope'), 'the warning goes to stderr')
+})
+
 test('check: a rejected bot token exits 1 with the token hint', async () => {
   const { deps, err, out } = outputs()
   const fetch = fetchFor(() => json({ ok: false, error: 'invalid_auth' }))
@@ -151,8 +167,8 @@ test('check: missing scopes are reported as a warning but still exit 0', async (
     : json({ ok: true, url: WSS_URL })))
   const code = await main([], FULL_ENV, { ...deps, ...fetch, createWebSocket: helloSocket })
   assert.equal(code, 0)
-  assert.match(out.join('\n'), /Bot Token Scope：缺少 app_mentions:read, im:history/)
-  assert.match(out.join('\n'), /警告：Bot Token 缺少 scope app_mentions:read, im:history/)
+  assert.match(out.join('\n'), /Bot Token Scope：缺少 app_mentions:read, im:history, files:read, files:write/)
+  assert.match(out.join('\n'), /警告：Bot Token 缺少 scope app_mentions:read, im:history, files:read, files:write/)
 })
 
 test('check: --help exits 0; an unknown argument exits 1 with the usage', async () => {

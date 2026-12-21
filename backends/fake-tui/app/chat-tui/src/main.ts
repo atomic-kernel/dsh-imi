@@ -2,8 +2,8 @@
 // fake-tui chat client: a full-screen terminal client for the fake chat
 // server. Logs in as one account, then lets the user chat with the bot.
 //
-//   node backends/fake-tui/app/chat-tui/src/main.js --server 127.0.0.1:7474 --user alice --pass pass1234
-//   node backends/fake-tui/app/chat-tui/src/main.js --register --user bob --display 鲍勃 --pass pass5678
+//   node dist/backends/fake-tui/app/chat-tui/src/main.js --server 127.0.0.1:7474 --user alice --pass pass1234
+//   node dist/backends/fake-tui/app/chat-tui/src/main.js --register --user bob --display 鲍勃 --pass pass5678
 //
 // Keys: Tab focus · ↑/↓ select · Enter send/open · r reply · Esc cancel reply · Ctrl+U clear · Ctrl+C quit
 // Commands: /dm <username> · /create <group> · /invite <username> · /tui-help
@@ -37,8 +37,8 @@ interface Args {
 const USAGE = `fake-tui chat client
 
 Usage:
-  node backends/fake-tui/app/chat-tui/src/main.js --server 127.0.0.1:7474 --user alice --pass pass1234
-  node backends/fake-tui/app/chat-tui/src/main.js --register --user bob --display 鲍勃 --pass pass5678
+  node dist/backends/fake-tui/app/chat-tui/src/main.js --server 127.0.0.1:7474 --user alice --pass pass1234
+  node dist/backends/fake-tui/app/chat-tui/src/main.js --register --user bob --display 鲍勃 --pass pass5678
 
 Keys: Tab focus · ↑/↓ select · Enter send/open · r reply · Esc cancel reply · Ctrl+U clear · Ctrl+C quit
 Commands: /dm <username> · /create <group> · /invite <username> · /tui-help (the client's help; /help goes to the bot)`

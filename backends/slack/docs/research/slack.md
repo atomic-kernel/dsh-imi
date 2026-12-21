@@ -65,7 +65,7 @@ SDK 包的当前版本。URL 与小节名见 §7 的 [S23]–[S40]。
 | U8 | 任务中提到的 `conversation.usage` | 官方速率限制页与 `chat.postMessage` 页均无此名字 [S28][S29] |
 | U9 | `msg_too_long` 是否会由 `chat.postMessage` 返回：该方法页的错误表里没有，`chat.update` 页有 [S28][S36] | 来源不一致 |
 | U10 | 入站文本解码顺序（`&amp;` 先解还是后解）：`dsh-im` 先解 `&amp;` [S13]，调研时旧文档 `protocol.md`（已删除）后解 `&amp;` | 协议层面未确认 |
-| U11 | `message.channels` / `message.groups` 的 scope、文件上传三步接口的官方页 | 本次未抓取，只引用 `dsh-im` [S5][S10][S21] |
+| U11 | `message.channels` / `message.groups` 的 scope、文件上传三步接口的官方页 | 2026-12-17 未抓取；**2026-12-20 已补查 §9**（`files.getUploadURLExternal` [S56]、`files.completeUploadExternal` [S57]、`files.upload` 废弃 [S50]、`files.uploadV2` 不是 Web API [S54]）；`message.channels` / `groups` 仍只引用 [S21] |
 | U12 | `chat.startStream` 等流式接口的 scope 与速率档位 | 未确认 |
 
 ## 2. 连接与收发消息
@@ -606,3 +606,244 @@ token 当前 scope 的 `x-oauth-scopes` 头 [S35]。
 - **能否提升**：能。同一页的 Tip 写明 "Upgrading to a paid plan will remove message, file, and app limits"；两页都没有给付费版的工作区级应用数上限。
 - **未确认**：付费版是否仍有未公布的上限、单个用户最多能"创建"多少个应用，以下页面都没有数字：https://docs.slack.dev/app-management/（Overview，2026-12-18）、https://docs.slack.dev/apis/events-api/using-socket-mode/（小节 Setting up an app for Socket Mode；Using multiple connections，2026-12-18）、https://slack.com/help/articles/360000281563-Manage-apps-in-an-Enterprise-organization（小节 How it works；Install an app at the org level，2026-12-18）、Slack 帮助中心检索 "app limit workspace number of apps"（https://slack.com/help/search，2026-12-18）。
 - **来源**：https://slack.com/help/articles/115002422943-Usage-limits-for-free-workspaces（2026-12-18，小节 Usage limits › App installation limit；Tip）；https://slack.com/help/articles/27204752526611-Feature-limitations-on-the-free-version-of-Slack（2026-12-18，小节 Apps and integrations）。两页说法一致，无冲突。
+
+## 9. 媒体与引用：开放平台事实与参考（2026-12-20 补查）
+
+> 目的：为 [设计 §11「媒体与引用设计」](../design/slack.md#11-媒体与引用设计2026-12-20-追加) 提供「图片 / 文件 + 引用」的事实依据。
+> 官方页面访问日期均为 **2026-12-20**；新增出处编号从 [S41] 起，清单在 §9.10；`[S5]` / `[S10]` / `[S13]` / `[S14]`
+> / `[S28]` / `[S29]` / `[S31]` / `[S32]` 沿用 §7（`[S10]` 补了几处行号）。dsh-im 仓库 `https://github.com/xmanrui/dsh-im` @ `608e46cf`（与 §1.1 相同）。
+>
+> 与 §2.3「文件与图片」、§6.4「文件与图片」的关系：当时只记了「文件消息带 `files[]`，下载要 Bearer + `files:read`」和 dsh-im 的三步上传，
+> 官方文件接口页没有抓取（U11）。本节补齐四点：① **`files.uploadV2` 不是 Web API 方法**（只是 SDK 便捷方法），官方现行上传是
+> `files.getUploadURLExternal` → POST 字节 → `files.completeUploadExternal` 三步；② **`chat.postMessage` 没有 `files` 参数**，
+> 文件分享消息由 `completeUploadExternal` 直接创建；③ 上传第二步接受**原始字节流**，不强制 multipart；④ `file_share` 子类型已不再投递，
+> 文件分享是带 `files[]` 的普通消息。U11 据此关闭。
+
+### 9.1 新增来源
+
+| 简称 | 路径 / 版本 |
+|---|---|
+| `dsh-im` | `https://github.com/xmanrui/dsh-im` @ `608e46cf`：`src/channels/slack/slack-runtime.mjs`、`slack-api.mjs`、`manifest.mjs`、`src/channels/shared/file-download.mjs`、`image-prompt.mjs` |
+| `SDK` | `@slack/web-api@8.10.0`（npm latest，2026-12-20；`engines.node >= 20`），经 unpkg 读取 `dist/WebClient.js`、`dist/file-upload.js`、`dist/types/request/chat.d.ts`、`dist/types/request/files.d.ts` |
+
+### 9.2 入站：`files[]` 的字段与形状
+
+**file 对象**（[S43]，2026-12-20；与本 backend 有关的字段）：
+
+| 字段 | 类型 | 官方说明（译文） |
+|---|---|---|
+| `id` | String | 文件 ID（`F…`） |
+| `name` | String | 文件名；未命名文件可能为 `null` |
+| `title` | String | 文件标题 |
+| `mimetype` | String | MIME 类型；与 `filetype` 不是一一对应 |
+| `filetype` | String | Slack 的类型标识（`auto` / `text` / `png` / … ，见 File types 表） |
+| `pretty_type` | String | 人类可读的类型 |
+| `size` | Integer | 文件大小，字节；snippet 最大 1 MB |
+| `mode` | String | `hosted` / `external` / `snippet` / `post` 之一 |
+| `is_external` | Boolean | 主副本是否存放在 Slack 之外；为 `true` 时 `url_private` 指向外部地址，**不得向其发送 Slack 凭据** |
+| `subtype` | String | "File subtype"（官方未列取值） |
+| `file_access` | String | 文件访问级别，例 `"check_file_info"`（Slack Connect 文件） |
+| `url_private` | String (URL) | 文件内容的 URL（Access control / Sharing 小节） |
+| `url_private_download` | String (URL) | 带强制浏览器下载头的 URL（同上） |
+| `user` | String | 上传者 ID |
+| `editable` / `is_public` / `permalink` / `created` … | — | 本设计不用 |
+
+- **`file_share` 子类型已不再投递。** 官方 `file_share` 事件页写明 "This event is no longer served. File share events have been
+  phased out in favor of regular messages and threads"（[S44]），其示例载荷是一条**没有 `subtype`**、带 `"files": [...]` 与
+  `"upload": true` 的普通 `message` 事件（`channel_type: "im"`）。但 `message` 事件页的子类型表**仍列出** `file_share`
+  "A file was shared into a channel"（[S45]）——两页不一致。2018-05 的 changelog 解释了来龙去脉：「分享文件到频道现在会创建一条
+  真正的消息」「message 上的 `file` 属性被 `files` 数组取代」「`file_share` 不再发给 RTM，Events API 继续发**修改过的形式**」
+  （[S46]）。结论：实现要**两种形状都认**——`subtype` 缺失或等于 `file_share`，且 `files` 是数组；现有 `src/text.ts:23` 的
+  `ALLOWED_SUBTYPES = {file_share}` 加上「无 `subtype` 放行」已经覆盖，只需补 `files` 的解析。
+- **`app_mention` 是否带 `files[]`**：官方 `app_mention` 页的示例没有 `files`，但写明 "app_mention events are just like other
+  message events sent over the Events API, but their type indicates app_mention"（[S47]）；官方没有「@ 应用并附带文件」的示例，**未查到**
+  明文。dsh-im 对 `direct` / `mentioned` / `group` 三种事件统一从 `event.files` 取媒体（`slack-runtime.mjs:231-236`）[S41]，说明真机上
+  `app_mention` 带 `files[]`。本 backend 按同形处理，列为真机验证项。
+- **一条消息最多几个文件**：桌面端「一次拖拽最多 10 个文件到输入框」（[S48]）；API 侧没有单独的数字，**未查到**。
+- **语音 clip / 视频的形状**：官方 file 对象页没有给 Slack clip 的 `mimetype` / `subtype` 取值，**未查到**。dsh-im 的分类只看
+  `mimetype` 前缀：`image/` → image、`audio/` → audio、`video/` → video、其它 → file（`slack-runtime.mjs:66-75`）[S41]；
+  本 backend 用同一规则（`audio/` / `video/` 前缀不进输入）。
+- **Slack Connect 文件**：`file_access === "check_file_info"` 时事件里的 file 对象可能**没有** `url_private*`，要先 `files.info`
+  换地址（dsh-im `slackFileSource`，`slack-runtime.mjs:130-167`，经 `files.info` `slack-api.mjs:255-265`）[S41][S10]；`file_access`
+  字段官方有记载（[S43]）。本 backend 不做 `files.info`，按下载失败占位。
+- **外部文件**：`"mode": "external"`、`"is_external": true`、`"filetype": "remote"`，`url_private` 是应用提供的 `external_url`，
+  可以指向任意 host，`url_private_download` 通常没有（[S42] Downloading files 小节）。不得带 token 去取。
+- **图片内联预览的条件**（用户可见行为）：最长边 < 25 000 像素且总像素 < 4 500 万才内联显示；Office 文件 > 50 MB 不显示预览
+  （[S48]）。
+
+### 9.3 下载：`GET url_private_download`（回退 `url_private`）+ Bearer
+
+| 项 | 事实 | 来源 |
+|---|---|---|
+| HTTP | `GET` file 对象的 `url_private` 或 `url_private_download` | [S42] |
+| 鉴权 | 请求头 `Authorization: Bearer <token>`；token 至少带 **`files:read`** | [S42][S43] |
+| 两个 URL 的区别 | `url_private_download`「带强制浏览器下载的头」；file 对象页原文 "Editable-mode files will also have a `url_private_download` parameter"，而示例里的 hosted 图片也同时带两个 URL | [S43] |
+| 缺 `files:read` 的表现 | 被重定向到工作区登录页（dsh-im 据此报 `slack-file-access-required`，`slack-api.mjs:499-507`） | [S10] |
+| 安全要求 | ① remote file 不带凭据；② 解析 URL，确认 `https` 且 host **精确等于** Slack 文件 host（如 `files.slack.com`），不做前缀 / 子串匹配；③ 重定向要么关闭自动跟随，要么逐跳用同一规则检查并丢弃 `Authorization` | [S42] |
+| URL 有效期 | 官方 **未查到**（file 对象页、Working with files 页都没有「过期 / 永久」的说法） | — |
+| 大小上限 | 「成员和访客可以添加最大 **1GB** 的文件」（帮助中心，面向用户；API 侧的错误码是 `file_upload_size_restricted`「工作区限制了大文件上传」） | [S48][S56] |
+| 存储配额 | 免费团队上传满 5 GB 后 `storage_limit_reached`；`completeUploadExternal` 另有 `file_upload_quota_exceeded`「月度上传配额」；免费工作区只能看最近 90 天的文件 | [S56][S57][S49] |
+
+- **dsh-im 的下载实现**（只取思路）：`downloadFile` / `downloadFileStream`（`slack-api.mjs:483-519`）都先 `secureSlackFileUrl`
+  （`https` + 无用户名密码 + 端口空或 443 + host `files.slack.com` + 路径以 `/files-pri/` 开头；旧 host `slack.com` 的 `/files-pri/`
+  改写为 `files.slack.com`，`:75-89`），再以 `redirect: 'manual'` + `allowedHosts: ['files.slack.com']` 交给共享的
+  `fetchFileStream`（文件，流式；`file-download.mjs:25-46` 拦截重定向）或 `fetchImageBuffer`（图片，整读，默认上限 5 MiB，
+  `image-prompt.mjs:3,54-100`）[S10][S41]。URL 取法 `url_private_download` 优先、回退 `url_private`（`slack-runtime.mjs:61-64`）。
+  超时 15 s（`DEFAULT_TIMEOUT_MS`，`slack-api.mjs:525`）。
+- **本 backend 的取舍**（设计 §11.4）：只下载 `mode !== 'external' && !is_external && filetype !== 'remote'` 且 URL 为
+  `https` 、host 恰为 `files.slack.com`（拍板后收窄，原稿含 `slack.com`）、路径以 `/files-pri/` 开头的文件；`redirect: 'error'`（重定向到登录页 = 缺
+  `files:read`，表现为网络错误 → 占位 + warn，启动时的 scope 检查已经提示过）；拿到即下载，不缓存 URL（有效期未查到）。
+
+### 9.4 上传：官方现行是三步，`files.uploadV2` 不是 Web API
+
+**`files.upload` 已废弃。** 方法页横幅："This method was deprecated in April 2024. It was scheduled to be sunset on November 12, 2025.
+See Uploading files for the current process. Use `files.getUploadURLExternal` and `files.completeUploadExternal` instead."（[S50]）。
+changelog：2024-04-09 宣布下线（原定 2025-03-11），2024-05-16 起**新创建的应用不能再调用** `files.upload`，2025-03-17 把下线日推迟到
+**2025-11-12**（[S51][S52][S53]）。2025–2026 的 changelog 里关于文件上传只有这推迟的一条，**没有新的上传方法**（changelog 索引，2026-12-20）。
+
+**`files.uploadV2` / `uploads.write` 都不是 Web API 方法。** `https://docs.slack.dev/reference/methods/files.uploadV2/` 返回 HTTP 404，
+`files` 方法列表只有 `comments.delete` / `completeUploadExternal` / `delete` / `getUploadURLExternal` / `info` / `list` / `remote.*` /
+`revokePublicURL` / `sharedPublicURL` / `upload`（[S54]）。官方对 `uploadV2` 的定义是 **SDK 便捷方法**："there are helpful `uploadV2`
+methods available in our Node, Python, and Java libraries that wrap the above steps into a single method"（[S42]）；changelog 原文
+"The node.js `@slack/web-api` package exposes a `uploadV2` method"（[S51]）。SDK 源码证实：`filesUploadV2`（`WebClient.js:317-335`）
+依次调 `getUploadURLExternal` → `postFileUploadsToExternalURL`（`body: data` **原始字节** POST，`:367-385`）→ `completeUploadExternal`；
+`length` 必须在第一步给出，所以 SDK 把文件**整个读进内存**（`getFileDataAsStream` 收集所有 chunk 后 `Buffer.concat`，
+`file-upload.js:165-220`）（[S60]）。`slackapi/slack-api-specs` 仓库 2021-09 已归档（GitHub API `archived: true`，[S61]），不作依据。
+
+**官方三步**（[S42] Steps for uploading files；[S56][S57]）：
+
+| 步 | 方法 / 请求 | 关键参数 | 响应 |
+|---|---|---|---|
+| ① | `POST https://slack.com/api/files.getUploadURLExternal`，Bot Token，scope **`files:write`**，Content type **`application/x-www-form-urlencoded`**（只列了这一种），Tier 4（100+/分钟） | 必填 `filename`、`length`（字节数，最小 1）；可选 `alt_txt`（≤ 1000 字符）、`snippet_type` | `{ "ok": true, "upload_url": "https://files.slack.com/upload/v1/…", "file_id": "F…" }` |
+| ② | `POST <upload_url>`（**不带** Authorization——官方 curl 示例没有）；"Files can be sent as **raw bytes** or can be **multipart form encoded**"；文件由 job handler **异步**处理 | 请求体 = 文件字节；官方示例 `Content-Type: application/octet-stream` + `--data-binary` | HTTP **200** 即成功（示例正文 `OK - 12`）；非 200 即失败 |
+| ③ | `POST https://slack.com/api/files.completeUploadExternal`，Bot Token，`files:write`，`application/x-www-form-urlencoded` 或 `application/json`，Tier 4 | 必填 `files`：`[{ "id": file_id, "title"?: string, "highlight_type"?: string }]`；可选 `channel_id`（不给则文件保持私有）、`channels`（逗号分隔多个）、`thread_ts`（"make sure to provide only one channel when using thread_ts"）、`initial_comment`（介绍文字）、`blocks`（有 `initial_comment` 时忽略） | `{ "ok": true, "files": [ { "id": "F…", "title": "…" } ] }`（指南页的示例返回完整 file 对象，含 `url_private` / `shares` / `file_access: "visible"`） |
+
+- **第 ③ 步就是「发消息」**：官方 "call this endpoint to share the uploaded file in Slack"；"If `files.completeUploadExternal` is not
+  called, the upload will be aborted"；"**This method can only be called once**"（[S57]）。带 `channel_id` 时 Slack 在该会话创建一条
+  **文件分享消息**（file share message）；`initial_comment` 是这条消息的文字——不给就没有文字，满足 lead 第 3 条「不合并 content」。
+- **`chat.postMessage` 没有 `files` 参数。** 2026-12-20 重读方法页，参数表只有 `as_user` / `attachments` / `blocks` /
+  `current_draft_last_updated_ts` / `icon_*` / `link_names` / `markdown_text` / `metadata` / `mrkdwn` / `parse` / `reply_broadcast` /
+  `text` / `thread_ts` / `unfurl_*` / `username`（[S55] = §7 [S28] 的同一地址重读）；`@slack/web-api@8.10.0` 的 `ChatPostMessageArguments`
+  由 `MessageContents = ChannelAndText | ChannelAndBlocks | ChannelAndAttachments | ChannelAndMarkdownText` 组成，也没有 `files`
+  （`chat.d.ts:68,178`）[S60]。方法页错误表里有 `missing_file_data`「Attempted to share a file but some required data was missing」和
+  `posting_to_channel_denied`（提到 "Files and images … can't be posted to this channel"），但**没有任何参数说明**——是否存在未文档化的
+  `files` 参数**未查到**，不作为设计依据。
+- **`filetype` 参数不存在**于新流程：第 ① 步只有 `filename` / `length` / `alt_txt` / `snippet_type`，类型由 Slack 推断（推断规则官方
+  未写，**未查到**；`files.upload` 时代的说法是「从文件名和魔数推断」[S50]）。
+- **第 ② 步的响应码**：官方只写 200 / 非 200；dsh-im 把 413 归为过大、429 归为限流、其它归为平台拒绝（`slack-api.mjs:434-446`），
+  并校验 host 是 `files.slack.com` 且路径以 `/upload/` 开头（`secureSlackUploadUrl`，`:91-100`），120 s 超时
+  （`DEFAULT_FILE_UPLOAD_TIMEOUT_MS`，`:11`，三步共用，`:397`）[S10]。
+- **dsh-im 的第 ① 步用表单编码**：`formEncoded = method === 'files.getUploadURLExternal' || method === 'files.info'`，
+  请求体 `new URLSearchParams(body)`（`slack-api.mjs:530,543`）；第 ② 步 `content-type` 用文件的 mime 或 `application/octet-stream`，
+  `redirect: 'error'`（`:420-426`）；第 ③ 步校验响应 `files[]` 含自己的 `file_id`（`:471-474`），**不重试**（`retry: false`，`:468`）
+  [S10]。
+
+### 9.5 上传形态结论：整读 vs 流式
+
+| 问题 | 结论 | 依据 |
+|---|---|---|
+| 现行接口是什么 | 三步：`files.getUploadURLExternal` → `POST upload_url` → `files.completeUploadExternal`；`files.upload` 已废弃，`files.uploadV2` 只是 SDK 方法 | [S42][S50][S51][S54] |
+| 第 ② 步必须 multipart 吗 | **不必须**："raw bytes or … multipart form encoded"；官方 curl 示例是 `application/octet-stream` + `--data-binary` | [S56] |
+| 能流式吗 | **能**：`length` 来自 `stat`（不必读文件），请求体用 `createReadStream` 的 Web 流 + 显式 `Content-Length`；SDK 整读只是因为它要先算 `Buffer.byteLength` | [S60]；`backends/shared/src/multipart.ts` 头注释（同一机制） |
+| 平台上限 | 单文件 **1GB**（帮助中心，面向用户；十进制还是 1024³ **未说明**）；工作区可进一步限制（`file_upload_size_restricted`）；免费团队总存储 5 GB | [S48][S56][S49] |
+| 最简实现 | 第 ② 步直接发**原始字节流**（`content-type: application/octet-stream`、`content-length: <stat.size>`、`duplex: 'half'`），不需要 `multipartBody`；multipart 形态（`multipartBody([], { field: 'file', … })`）作为备选 | 设计 §11.10 拍板点 3 |
+| 整读例外需要吗 | **不需要**：三步都不要求整体载荷；只有 `stat` 预检（0 字节 / > 1 GiB → 占位，不发请求） | — |
+| 怎样让文件「单独一条」 | 第 ③ 步带 `channel_id`（线程窗口再带 `thread_ts`）、**不带 `initial_comment`**；`chat.postMessage` 没有 `files` 参数 | [S57][S55] |
+
+### 9.6 权限
+
+| scope | 官方说明 | 兼容方法 |
+|---|---|---|
+| `files:read` | "View files shared in channels and conversations that your Slack app has been added to"；"allows an app to retrieve both information about files … as well as **download** those files" | `files.info`、`files.list`（[S58]）；下载（[S42]） |
+| `files:write` | "Upload, edit, and delete files as your Slack app"；对 Slack 应用取代了 `files:write:user` / `files:write:bot` | `files.completeUploadExternal`、`files.getUploadURLExternal`、`files.upload`、`files.delete`、`files.comments.delete`、`files.revokePublicURL`、`files.sharedPublicURL`（[S59]） |
+
+- 两者都支持 Bot token。dsh-im 的 manifest 申请了 `files:read`、`files:write`，另有 `channels:history` / `groups:history` / `im:history` /
+  `mpim:history`（读线程父消息用，见 §9.7）与 `reactions:write`（`manifest.mjs:17-27`）[S5]。
+- 现有 backend 只要 `app_mentions:read` / `chat:write` / `im:history`（`src/api.ts:13`）；媒体阶段把 `files:read`、`files:write` 加进
+  `REQUIRED_BOT_SCOPES`（只用于启动时与检查脚本的 warn，不阻断）。
+
+### 9.7 引用：线程、`thread_ts` 与被引用消息
+
+- **事件里没有被引用消息的正文**：`app_mention`、`message.im` 的示例都只有 `text` / `files` / `user` / `ts` / `thread_ts`
+  （[S47][S32]）；`thread_ts` 是**线程根**的 `ts`，不一定是用户回复的那条（§2.3）。
+- **dsh-im 把线程根当引用**：`slackThreadReplyReference`（`slack-runtime.mjs:95-116`）在 `thread_ts` 存在且不等于本条 `ts` 时生成
+  `replyTo.load()`，调 `conversations.history`（`channel`、`oldest = latest = thread_ts`、`inclusive: true`、`limit: 1`，
+  `slack-api.mjs:267-283`）取回线程根消息，`slackReplySnapshot` 取其 `text`（解码）与 `files[]`（每项只记 `kind` + `name`，
+  `slack-runtime.mjs:77-93`），附件在真正需要时才经 `loadFile` / `loadFileStream` 下载（`:118-167`）；`slack-missing-scope`
+  时返回 `unavailableReason: 'permission-denied'`（`:109-111`）[S41][S10]。读线程根需要对应会话的 history scope
+  （`channels:history` / `groups:history` / `im:history`，2018 changelog [S46]）；`conversations.history` 是 Tier 3，未上架应用每次最多
+  15 条（[S29]）对 `limit: 1` 无影响。
+- **现有 dsh-imi slack backend 没有引用概念**：`index.ts:15-16`、`runtime.ts:60-61` 的注释写明「slack 线程回复不带引用，没有 quote」，
+  设计 §3.5 的决定是「线程回复只用来确定窗口」；README §1 / §8 写「不支持引用」。lead 第 2 条「若没有引用概念则维持现状」适用：
+  本阶段不拼引用，「引用带图」自然为空；是否顺手加线程父消息引用列为设计 §11.10 拍板点 2。
+- **出站引用**：`chat.postMessage` 没有指向被回复消息的字段（`thread_ts` 只是把消息放进线程，官方提醒填父消息的 ts，[S55]）；
+  `files.completeUploadExternal` 的 `thread_ts` 同理。不做。
+
+### 9.8 速率与配额
+
+- `files.getUploadURLExternal`、`files.completeUploadExternal` 都是 **Tier 4（100+/分钟）**（[S56][S57]）；第 ② 步的 `files.slack.com/upload/v1/…`
+  端点官方没有给数字，**未查到**。本 backend 一个文件各调一次，离限额很远；遇 429 按 `Retry-After` 等待（设计 §11.6）。
+- 文件分享消息是频道里的一条消息：`chat.postMessage` 的每频道约 1 条/秒（[S55]）与「不论通过 `chat.postMessage`、incoming webhook
+  还是其它途径」的每频道限制（[S29]）按同一口径处理——第 ③ 步也预约同一频道的发送时刻（推断：官方没有把 `completeUploadExternal`
+  点名纳入，按最保守处理）。
+- 工作区策略类错误（都出现在 [S56][S57] 的错误表）：`file_uploads_disabled`、`file_uploads_except_images_disabled`、
+  `file_type_not_allowed`、`blocked_file_type`、`file_upload_size_restricted`、`storage_limit_reached`、`file_upload_quota_exceeded`、
+  `posting_to_channel_denied`、`not_in_channel`、`slack_connect_*_blocked`、`user_is_external_guest`、`ekm_access_denied`。全部按
+  「平台拒绝 → 占位继续」处理。
+
+### 9.9 dsh-im 的 Slack 媒体与引用做法要点（只取思路）
+
+- **入站归一化** `normalizeSlackEvent`（`slack-runtime.mjs:169-251`）[S41]：`images = files.map(slackImageSource)` 只认
+  `mimetype ∈ {image/jpeg, image/png, image/webp, image/gif}`（`:21,118-128`），`files = files.map(slackFileSource)` 取其余
+  （`:130-167`）；两者都是**惰性源**（`load()` 才下载）；`replyTo` 是线程根的惰性引用（`:95-116`）；`content` 剔除 `<@bot>`；
+  bot 消息默认丢弃，需「频道 + 发送者」双白名单（`bot-message-access.mjs`，§2.3）。下载器经 `loadFile` / `loadFileStream` /
+  `loadFileInfo` / `loadReply` 四个回调注入（`:771-779`）。
+- **出站** `sendFile`（`:512-519`）→ `uploadFile`（`slack-api.mjs:390-481`）[S10]：要求 `{ fileName, bytes: Buffer, mediaType }`
+  （**整读**，`:393`）；三步各自 `slackArtifactPreparationError` 归类（`file_upload_size_restricted` → too-large、`missing_scope` →
+  permission）；第 ③ 步 `files: [{ id, title: fileName }]` + `channel_id` + 可选 `thread_ts`，校验响应含 `file_id`，失败归为
+  "delivery uncertain"（不重试）。文件走 `#deliverArtifacts`，与文字流分开投递。
+- **群聊 @ 判定先于下载**：惰性源 + `addressed` 标志，与本项目的「过滤全部通过后才下载」一致（合同 §16）。
+- **不照搬的部分**：整读上传、图片 5 MiB 上限、`files.info` 换地址、引用懒加载与 `conversations.history`、bot 消息白名单、
+  dsh-im 自己的 15 s / 120 s 超时与错误文案体系。
+
+### 9.10 新增引用清单
+
+### 网页来源（访问日期均为 2026-12-20）
+
+- **[S41]** `dsh-im @ 608e46cf:src/channels/slack/slack-runtime.mjs:21`（`IMAGE_MEDIA_TYPES`）、`:61-64`（`slackFileUrl`：`url_private_download` 优先）、`:66-75`（`slackReplyAttachment` 按 mimetype 前缀分类）、`:77-93`（`slackReplySnapshot`）、`:95-116`（`slackThreadReplyReference`）、`:118-128`（`slackImageSource`）、`:130-167`（`slackFileSource`，含 `file_access === 'check_file_info'` → `files.info`）、`:169-251`（`normalizeSlackEvent`）、`:512-519`（`sendFile`）、`:771-779`（下载 / 回读回调注入）
+- **[S10]** 补充行号：`dsh-im @ 608e46cf:src/channels/slack/slack-api.mjs:5-11`（常量、`DEFAULT_FILE_UPLOAD_TIMEOUT_MS = 120_000`）、`:75-89`（`secureSlackFileUrl`）、`:91-100`（`secureSlackUploadUrl`）、`:255-265`（`fileInfo`）、`:267-283`（`getMessage`：`conversations.history` `oldest = latest`）、`:393`（要求 `Buffer`）、`:420-426`（第 ② 步 POST 原始字节）、`:434-446`（413 / 429 归类）、`:464-475`（第 ③ 步与 `file_id` 校验、`retry: false`）、`:483-519`（`downloadFile` / `downloadFileStream`，重定向到登录页 = 缺 `files:read`）、`:525`（15 s 默认超时）、`:530,543`（`files.getUploadURLExternal` 用 `x-www-form-urlencoded`）；另 `src/channels/shared/file-download.mjs:25-46`（`fetchFileStream`，`redirect: 'manual'`）、`src/channels/shared/image-prompt.mjs:3,54-100`（`fetchImageBuffer`，默认 5 MiB）
+- **[S42]** <https://docs.slack.dev/messaging/working-with-files/>（小节：Uploading files — Scopes；Steps for uploading files（三步与 curl 示例，响应 `OK - 12`、完整 file 对象）；Slack SDKs（`uploadV2` 是 SDK 方法）；Downloading files（Bearer + `files:read`、remote file 的三条安全要求））
+- **[S43]** <https://docs.slack.dev/reference/objects/file-object/>（小节：File object 示例；Properties — `id` / `name` / `title` / `mimetype` / `filetype` / `size` / `mode` / `is_external` / `subtype` / `file_access` / `url_private` / `url_private_download`；Access control / Sharing；File types）
+- **[S44]** <https://docs.slack.dev/reference/events/message/file_share/>（小节 Usage info："This event is no longer served…"；示例载荷：无 `subtype`、`files[]`、`upload: true`）
+- **[S45]** <https://docs.slack.dev/reference/events/message/>（小节 Message subtypes：仍列出 `file_share`）
+- **[S46]** <https://docs.slack.dev/changelog/2018-05-file-threads-soon-tread/>（2026-12-20；文件线程：分享文件即创建消息、`file` → `files` 数组、`file_share` 不再发给 RTM、读线程要 history scope）
+- **[S47]** <https://docs.slack.dev/reference/events/app_mention/>（2026-12-20 重读，小节 Usage info："app_mention events are just like other message events…"；示例无 `files`）
+- **[S48]** <https://slack.com/help/articles/201330736-Add-files-to-Slack>（2026-12-20，小节 Add files：最大 1GB、一次拖拽最多 10 个、内联预览像素条件、Office > 50 MB 无预览）
+- **[S49]** <https://slack.com/help/articles/115002422943-Usage-limits-for-free-workspaces>（2026-12-20，小节 Message and file visibility limit（90 天）；High-volume message limit）
+- **[S50]** <https://docs.slack.dev/reference/methods/files.upload/>（小节：Deprecated 横幅；Facts；Arguments（`channels` / `content` / `file` / `filename` / `filetype` / `initial_comment` / `thread_ts` / `title`）；Usage info（从文件名与魔数推断类型）；Errors）
+- **[S51]** <https://docs.slack.dev/changelog/2024-04-a-better-way-to-upload-files-is-here-to-stay/>（小节 What's changing / How do I prepare（三个 SDK 的 v2 便捷方法）/ What if I do nothing）
+- **[S52]** <https://docs.slack.dev/changelog/2025/03/17/files-upload-extension>（推迟到 2025-11-12）
+- **[S53]** <https://docs.slack.dev/changelog/>（2026-12-20，索引；条目 "The files.upload method is now deprecated"，2024-05-16；2025–2026 无其它文件上传条目）
+- **[S54]** <https://docs.slack.dev/reference/methods/files.uploadV2/>（2026-12-20，HTTP 404；侧栏 `files` 方法列表）
+- **[S55]** `chat.postMessage` 方法页 2026-12-20 重读（= §7 [S28] 的同一地址）：Arguments（无 `files`）；Rate limiting；Errors（`missing_file_data`、`posting_to_channel_denied`、`no_text`、`too_many_attachments`）
+- **[S56]** <https://docs.slack.dev/reference/methods/files.getUploadURLExternal/>（小节：Facts；Arguments；Usage info（三步、"raw bytes or … multipart form encoded"、异步处理、不 complete 则 abort）；Response；Errors（`file_upload_size_restricted`、`storage_limit_reached`、`file_uploads_disabled`、`alt_txt_too_large` 等））
+- **[S57]** <https://docs.slack.dev/reference/methods/files.completeUploadExternal/>（小节：Facts；Arguments；Usage info（"can only be called once"）；Response；Errors（`file_upload_quota_exceeded`、`file_not_found`、`posting_to_channel_denied` 等））
+- **[S58]** <https://docs.slack.dev/reference/scopes/files.read/>（小节 Facts；Usage info）
+- **[S59]** <https://docs.slack.dev/reference/scopes/files.write/>（小节 Facts；Compatible API methods；Usage info）
+
+### 包与仓库来源
+
+格式：`包名@版本:路径:行号`。
+
+- **[S60]** `@slack/web-api@8.10.0:dist/WebClient.js:317-335`（`filesUploadV2` 三步）、`:367-385`（`postFileUploadsToExternalURL`：`body: data` 原始字节，可选 Bearer）；`dist/file-upload.js:165-220`（`getFileData` / `getFileDataAsStream` 整读，`length` 由 `Buffer.byteLength` 得出）；`dist/types/request/chat.d.ts:68,178`（`MessageContents` / `ChatPostMessageArguments` 无 `files`）；`dist/types/request/files.d.ts`（`FilesCompleteUploadExternalArguments`：`files: [FileUploadComplete, ...]`、`FileChannelDestinationArgument | FileThreadDestinationArgument`、`initial_comment`；`FileUploadV2`）
+- **[S61]** `api.github.com/repos/slackapi/slack-api-specs`（2026-12-20：`archived: true`，`pushed_at: 2021-09-07`；其 `web-api/slack_web_openapi_v2.json` 版本 1.7.0，不作 2025–2026 事实依据）
+
+### 本次仍未查到的事项
+
+- `url_private` / `url_private_download` 的有效期（是否过期、多久）。
+- `app_mention` 事件附带文件的官方示例与明文说明。
+- Slack clip（语音 / 视频录音）在 file 对象里的 `mimetype` / `subtype` 取值。
+- 第 ② 步 `files.slack.com/upload/v1/…` 的速率档位；`length` 与实际字节数不一致时的表现。
+- 「1GB」是十进制还是 1024³；第 ① 步从 `filename` 推断类型的规则。
+- `chat.postMessage` 错误码 `missing_file_data` 对应的（未文档化的）参数。
+- `thread_ts` 是否指向用户回复的那条而非线程根（官方只说线程根）。

@@ -1,8 +1,10 @@
-// Discord REST v10 HTTP client (docs/design/discord.md §2, §4.2, §5.2).
+// Discord REST v10 HTTP client (docs/design/discord.md §2, §4.2, §5.2, §11.6).
 //
 // Net-only module: no logging, no queue, no business filtering. The bot token
 // stays in the Authorization header; errors never carry the token, the request
 // body or the URL.
+
+import { multipartBody, type UploadFile } from '../../shared/src/multipart.js'
 
 const REST_BASE_URL = 'https://discord.com/api/v10/'
 const USER_AGENT = 'DiscordBot (https://github.com/atomic-kernel/dsh-imi, 0.2)'
@@ -22,8 +24,24 @@ export interface RequestParams {
 export interface DiscordApi {
   /** GET /users/@me */
   getMe(params?: RequestParams): Promise<DiscordUser>
-  /** POST /channels/{channel.id}/messages with `content` only; mentions never notify. */
+  /** POST /channels/{channel.id}/messages with `content` only (JSON); mentions never notify. */
   createMessage(params: RequestParams & { channelId: string; content: string }): Promise<void>
+  /**
+   * POST /channels/{channel.id}/messages as multipart/form-data: `payload_json`
+   * + `files[0]`, without `content`. Every call builds the body afresh and
+   * opens the file on the first pull, so a caller that re-calls after a 429
+   * streams the file again.
+   */
+  createMessageWithFile(params: RequestParams & { channelId: string; file: UploadFile }): Promise<void>
+}
+
+/** What a caller brings to one REST call; sendRequest adds the auth header, the User-Agent, the redirect policy and the signal. */
+interface RestInit {
+  method: 'GET' | 'POST'
+  headers?: Record<string, string>
+  body?: RequestInit['body']
+  /** Required by fetch for a streaming body. */
+  duplex?: 'half'
 }
 
 /** A failed REST call. `status` is the HTTP status; it is absent for network errors, timeouts and aborts. */
@@ -70,20 +88,18 @@ export interface DiscordApiOptions {
 }
 
 export function createDiscordApi({ token, fetchImpl = globalThis.fetch }: DiscordApiOptions): DiscordApi {
-  /** One REST call; resolves with the parsed JSON body, or rejects with a DiscordApiError. */
-  async function request(path: string, label: string, method: 'GET' | 'POST', body: unknown, params: RequestParams): Promise<unknown> {
+  /** Send one request; resolves with the raw response, whatever its status. */
+  async function sendRequest(path: string, label: string, init: RestInit, params: RequestParams): Promise<Response> {
     const timeout = AbortSignal.timeout(params.timeoutMs ?? DEFAULT_TIMEOUT_MS)
     const signal = params.signal ? AbortSignal.any([params.signal, timeout]) : timeout
-    let response: Response
     try {
-      response = await fetchImpl(new URL(path, REST_BASE_URL), {
-        method,
+      return await fetchImpl(new URL(path, REST_BASE_URL), {
+        ...init,
         headers: {
           authorization: `Bot ${token}`,
           'user-agent': USER_AGENT,
-          ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+          ...init.headers,
         },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         redirect: 'error',
         signal,
       })
@@ -92,7 +108,10 @@ export function createDiscordApi({ token, fetchImpl = globalThis.fetch }: Discor
       if (timeout.aborted) throw new DiscordApiError(`discord ${label} timed out`, { cause: error })
       throw new DiscordApiError(`discord ${label} network request failed`, { cause: error })
     }
+  }
 
+  /** Read a response: the parsed JSON body, or a DiscordApiError for a non-2xx status. */
+  async function readResult(label: string, response: Response): Promise<unknown> {
     let payload: unknown = null
     try {
       payload = await response.json()
@@ -110,16 +129,35 @@ export function createDiscordApi({ token, fetchImpl = globalThis.fetch }: Discor
     return payload
   }
 
+  /** One REST call: send, then read. */
+  function request(path: string, label: string, init: RestInit, params: RequestParams): Promise<unknown> {
+    return sendRequest(path, label, init, params).then((response) => readResult(label, response))
+  }
+
+  const messagesPath = (channelId: string): string => `channels/${encodeURIComponent(channelId)}/messages`
+
   return {
     async getMe(params = {}): Promise<DiscordUser> {
-      const payload = await request('users/@me', 'getMe', 'GET', undefined, params)
+      const payload = await request('users/@me', 'getMe', { method: 'GET' }, params)
       if (!isRecord(payload)) throw new DiscordApiError('discord getMe returned an invalid payload')
       return payload as unknown as DiscordUser
     },
     async createMessage({ channelId, content, ...params }): Promise<void> {
-      await request(`channels/${encodeURIComponent(channelId)}/messages`, 'createMessage', 'POST', {
-        content,
-        allowed_mentions: { parse: [] },
+      await request(messagesPath(channelId), 'createMessage', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ content, allowed_mentions: { parse: [] } }),
+      }, params)
+    },
+    async createMessageWithFile({ channelId, file, ...params }): Promise<void> {
+      // Built per call: a fresh boundary, and the file is opened on the first pull.
+      const payload = { allowed_mentions: { parse: [] }, attachments: [{ id: 0, filename: file.name }] }
+      const { body, contentType, length } = multipartBody([['payload_json', JSON.stringify(payload)]], { field: 'files[0]', ...file })
+      await request(messagesPath(channelId), 'createMessageWithFile', {
+        method: 'POST',
+        headers: { 'content-type': contentType, 'content-length': String(length) },
+        body,
+        duplex: 'half',
       }, params)
     },
   }

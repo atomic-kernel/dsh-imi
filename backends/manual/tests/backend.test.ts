@@ -14,6 +14,8 @@ import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 
 import * as backend from '../src/index.js'
+import { bubbleToText, textBubble } from '../../shared/src/bubble.js'
+import type { Bubble } from '../../../src/backends.js'
 import {
   bindSink,
   getInput,
@@ -65,7 +67,7 @@ interface SetupOptions {
   /** Bind a sink at all (default true). */
   bind?: boolean
   /** Scripted core input behaviour; the default only records the text. */
-  coreInput?: (text: unknown) => unknown
+  coreInput?: (bubble: Bubble) => unknown
   /** Replace the recording logger. */
   logger?: Logger
 }
@@ -90,9 +92,10 @@ async function setup(t: TestContext, options: SetupOptions = {}) {
   const coreInput = options.coreInput
   await imi_backend_start(options.config ?? {}, {
     logger,
-    input(text: unknown) {
-      core.push(text)
-      return coreInput ? coreInput(text) : undefined
+    stage: async () => '',
+    input(bubble: unknown) {
+      core.push(bubbleToText(bubble as Bubble))
+      return coreInput ? coreInput(bubble as Bubble) : undefined
     },
   })
   const warns = (): string[] => logger.entries.filter(([level]) => level === 'warn').map(([, message]) => message)
@@ -126,8 +129,8 @@ test('lifecycle: getInput() is null before start and after stop; isStarted() tra
   assert.equal(isStarted(), false)
 
   // A cached wrapper is inert after stop: no core call, no receipt.
-  cached('hello')
-  cached(COMMAND)
+  cached(textBubble('hello'))
+  cached(textBubble(COMMAND))
   await delay(10)
   assert.deepEqual(h.core, [])
   assert.deepEqual(h.sinkCalls, [])
@@ -139,17 +142,17 @@ test('lifecycle: stop before the first start is a no-op', async (t) => {
   await imi_backend_stop()
   assert.equal(isStarted(), false)
   assert.equal(getInput(), null)
-  assert.equal(await imi_backend_send('nobody started me'), false)
+  assert.equal(await imi_backend_send(textBubble('nobody started me')), false)
 
   const h = await setup(t)
   assert.equal(isStarted(), true)
-  getInput()?.('hello')
+  getInput()?.(textBubble('hello'))
   assert.deepEqual(h.core, ['hello'])
 })
 
 test('start: fails fast on a missing logger or input and on a second start; state is untouched', async (t) => {
   await assert.rejects(imi_backend_start({}, undefined), /imi_backend_start: missing context\.logger/)
-  await assert.rejects(imi_backend_start({}, { input() {} } as never), /imi_backend_start: missing context\.logger/)
+  await assert.rejects(imi_backend_start({}, { input() {}, stage: async () => '' } as never), /imi_backend_start: missing context\.logger/)
   await assert.rejects(
     imi_backend_start({}, { logger: { info() {} } } as never),
     /imi_backend_start: missing context\.logger/,
@@ -158,15 +161,19 @@ test('start: fails fast on a missing logger or input and on a second start; stat
     imi_backend_start({}, { logger: createLogger() } as never),
     /imi_backend_start: missing context\.input/,
   )
+  await assert.rejects(
+    imi_backend_start({}, { logger: createLogger(), input() {} } as never),
+    /imi_backend_start: missing context\.stage/,
+  )
   assert.equal(isStarted(), false, 'a failed start must not leave a runtime behind')
 
   const h = await setup(t)
   await assert.rejects(
-    imi_backend_start({}, { logger: h.logger, input() {} }),
+    imi_backend_start({}, { logger: h.logger, input() {}, stage: async () => '' }),
     /imi_backend_start: backend already started/,
   )
   // The first runtime is still the current one.
-  getInput()?.('still-first')
+  getInput()?.(textBubble('still-first'))
   assert.deepEqual(h.core, ['still-first'])
 })
 
@@ -188,84 +195,69 @@ test('bindSink: rejects a non-function handler; unbind is idempotent and a stale
   unbindA() // stale: must not clear the binding made after it
   unbindA() // idempotent
 
-  getInput()?.('seed')
-  assert.equal(await imi_backend_send('x'), true)
+  getInput()?.(textBubble('seed'))
+  assert.equal(await imi_backend_send(textBubble('x')), true)
   assert.deepEqual(calls, ['B:x'])
   unbindB() // clears the current binding
   unbindB() // idempotent
-  assert.equal(await imi_backend_send('y'), false)
+  assert.equal(await imi_backend_send(textBubble('y')), false)
   assert.deepEqual(calls, ['B:x'], 'nothing is delivered to an unbound sink')
 })
 
 test('inbound: every submission reaches the core once, verbatim, in order and before the call returns', async (t) => {
   const seen: unknown[] = []
   const h = await setup(t, {
-    coreInput(text) {
-      seen.push(text)
+    coreInput(bubble) {
+      seen.push(bubble)
       return Promise.resolve()
     },
   })
   const texts = ['a\nb', '  spaced  ', '> quoted', '', COMMAND + ' extra', '/Set-Window-Here', `> ${COMMAND}`]
   const submit = getInput()
   assert.ok(submit)
-  for (const text of texts) submit(text)
+  for (const text of texts) submit(textBubble(text))
   // Enqueued in the synchronous segment: all there before any await.
-  assert.deepEqual(seen, texts)
+  assert.deepEqual(seen, texts.map(textBubble))
   assert.deepEqual(h.core, texts)
   assert.deepEqual(h.sinkCalls, [], 'ordinary input produces no receipt')
   assert.deepEqual(h.warns(), [])
-})
-
-test('inbound: a non-string submission reaches the core as-is and does not pin the window', async (t) => {
-  const h = await setup(t)
-  const object = { text: 'hello' }
-  const submit = getInput()
-  assert.ok(submit)
-  // Trusted harness, but the core still decides: the backend forwards anything.
-  for (const value of [null, object, 42, undefined]) submit(value)
-  assert.deepEqual(h.core, [null, object, 42, undefined])
-  assert.equal(await imi_backend_send('no pin yet'), false)
-  assert.deepEqual(h.sinkCalls, [])
-  // The first string input pins as usual.
-  submit('hello')
-  assert.equal(await imi_backend_send('out'), true)
-  assert.deepEqual(h.sinkCalls, ['out'])
 })
 
 test('inbound: the wrapper returns exactly what the core input returns; a command returns undefined', async (t) => {
   const token = { settled: true }
   const pending = Promise.resolve()
   const h = await setup(t, {
-    coreInput(text) {
-      return text === 'token' ? token : pending
+    coreInput(bubble) {
+      return bubbleToText(bubble) === 'token' ? token : pending
     },
   })
   const submit = getInput()
   assert.ok(submit)
-  assert.equal(submit('token'), token, 'returned as-is, not awaited or wrapped')
-  assert.equal(submit('anything'), pending)
-  assert.equal(submit(COMMAND), undefined, 'a command never reaches the core')
+  assert.equal(submit(textBubble('token')), token, 'returned as-is, not awaited or wrapped')
+  assert.equal(submit(textBubble('anything')), pending)
+  assert.equal(submit(textBubble(COMMAND)), undefined, 'a command never reaches the core')
   assert.deepEqual(h.core, ['token', 'anything'])
 })
 
 test('window: the first input pins silently; send is false before and true after; text is verbatim', async (t) => {
   const h = await setup(t)
-  assert.equal(await imi_backend_send('before pin'), false)
+  assert.equal(await imi_backend_send(textBubble('before pin')), false)
   assert.deepEqual(h.warns(), [], 'no output point is a silent false')
 
   const big = `${'x'.repeat(200_000)}\n〰︎ last line 〰︎`
-  getInput()?.('hello')
+  getInput()?.(textBubble('hello'))
   assert.deepEqual(h.core, ['hello'])
   assert.deepEqual(h.sinkCalls, [], 'bootstrap has no receipt')
-  assert.equal(await imi_backend_send(big), true)
+  assert.equal(await imi_backend_send(textBubble(big)), true)
   assert.deepEqual(h.sinkCalls, [big], 'one physical bubble, zero transform, no segmentation')
   assert.deepEqual(h.warns(), [])
 
   for (const blank of ['', '   ', '\n\t']) {
-    assert.equal(await imi_backend_send(blank), false)
+    assert.equal(await imi_backend_send(textBubble(blank)), false)
   }
-  for (const bad of [42, null, undefined, { text: 'x' }]) {
-    assert.equal(await imi_backend_send(bad as never), false)
+  // 核心保证传入的是 Bubble（合同 §1）；这里只验证空气泡不是一条消息。
+  for (const empty of [[], [{ type: 'text' as const, text: ' ' }]]) {
+    assert.equal(await imi_backend_send(empty), false)
   }
   assert.deepEqual(h.sinkCalls, [big])
   assert.deepEqual(h.warns(), [])
@@ -273,11 +265,11 @@ test('window: the first input pins silently; send is false before and true after
 
 test('window: an empty first input pins the window too', async (t) => {
   const h = await setup(t)
-  assert.equal(await imi_backend_send('before'), false)
-  getInput()?.('')
+  assert.equal(await imi_backend_send(textBubble('before')), false)
+  getInput()?.(textBubble(''))
   assert.deepEqual(h.core, [''])
   assert.deepEqual(h.sinkCalls, [], 'still no receipt')
-  assert.equal(await imi_backend_send('after'), true)
+  assert.equal(await imi_backend_send(textBubble('after')), true)
   assert.deepEqual(h.sinkCalls, ['after'])
 })
 
@@ -286,21 +278,21 @@ test('command: consumed before the core, pins, and replies through the sink; tri
   const submit = getInput()
   assert.ok(submit)
 
-  assert.equal(submit(COMMAND), undefined)
-  assert.equal(await imi_backend_send('pinned by the command'), true)
+  assert.equal(submit(textBubble(COMMAND)), undefined)
+  assert.equal(await imi_backend_send(textBubble('pinned by the command')), true)
   await waitFor(() => h.sinkCalls.includes(REPLY))
   assert.deepEqual(h.core, [], 'the command never reaches the core')
 
   // Surrounding whitespace still matches, and a same-window re-pin still replies.
-  submit(`  ${COMMAND}  `)
+  submit(textBubble(`  ${COMMAND}  `))
   await waitFor(() => h.sinkCalls.filter((text) => text === REPLY).length === 2)
   assert.deepEqual(h.sinkCalls, [REPLY, 'pinned by the command', REPLY])
   assert.deepEqual(h.core, [])
   assert.deepEqual(h.warns(), [])
 
-  submit('hello')
+  submit(textBubble('hello'))
   assert.deepEqual(h.core, ['hello'])
-  assert.equal(await imi_backend_send('out'), true)
+  assert.equal(await imi_backend_send(textBubble('out')), true)
   assert.deepEqual(h.sinkCalls, [REPLY, 'pinned by the command', REPLY, 'out'])
 })
 
@@ -309,12 +301,12 @@ test('non-commands reach the core verbatim without a receipt', async (t) => {
   const texts = [`${COMMAND} now`, `${COMMAND}\nsecond line`, '/Set-Window-Here', `> ${COMMAND}`, `> quoted\n${COMMAND}`]
   const submit = getInput()
   assert.ok(submit)
-  for (const text of texts) submit(text)
+  for (const text of texts) submit(textBubble(text))
   await delay(10)
   assert.deepEqual(h.core, texts)
   assert.deepEqual(h.sinkCalls, [], 'no receipt for look-alikes')
   // The first of them bootstrapped the pin.
-  assert.equal(await imi_backend_send('out'), true)
+  assert.equal(await imi_backend_send(textBubble('out')), true)
   assert.deepEqual(h.sinkCalls, ['out'])
 })
 
@@ -328,11 +320,11 @@ test('receipt: not serialized with an in-flight send', async (t) => {
       })
     },
   })
-  getInput()?.('seed')
-  const slow = imi_backend_send('slow')
+  getInput()?.(textBubble('seed'))
+  const slow = imi_backend_send(textBubble('slow'))
   await waitFor(() => h.sinkCalls.length === 1)
 
-  getInput()?.(COMMAND)
+  getInput()?.(textBubble(COMMAND))
   // The receipt goes out while the send is still in flight.
   await waitFor(() => h.sinkCalls.length === 2)
   assert.deepEqual(h.sinkCalls, ['slow', REPLY])
@@ -344,7 +336,7 @@ test('receipt: not serialized with an in-flight send', async (t) => {
 
 test('receipt: an unbound, false, throwing or timing-out sink only logs; the pin is kept', async (t) => {
   const h = await setup(t, { bind: false, config: { replyTimeoutMs: 20 } })
-  getInput()?.(COMMAND) // the pin is written even though no sink is bound
+  getInput()?.(textBubble(COMMAND)) // the pin is written even though no sink is bound
   await waitFor(() => h.warns().length === 1)
   assert.deepEqual(h.warns(), [`${TAG} window reply failed (sink is not bound)`])
 
@@ -356,7 +348,7 @@ test('receipt: an unbound, false, throwing or timing-out sink only logs; the pin
     if (replies === 2) throw new Error('boom')
     return new Promise(() => {}) // the third never settles: hits the deadline
   })
-  for (let index = 0; index < 3; index += 1) getInput()?.(COMMAND)
+  for (let index = 0; index < 3; index += 1) getInput()?.(textBubble(COMMAND))
   await waitFor(() => h.warns().length >= 4)
   await delay(40)
 
@@ -372,13 +364,13 @@ test('receipt: an unbound, false, throwing or timing-out sink only logs; the pin
     h.sinkCalls.push(text)
     return true
   })
-  assert.equal(await imi_backend_send('out'), true)
+  assert.equal(await imi_backend_send(textBubble('out')), true)
   assert.deepEqual(h.sinkCalls, ['out'])
 })
 
 test('send: sink false, throw and timeout return false with one warn each; later sends keep working', async (t) => {
   const h = await setup(t, { config: { sendTimeoutMs: 20 } })
-  getInput()?.('seed')
+  getInput()?.(textBubble('seed'))
   let calls = 0
   bindSink((text) => {
     calls += 1
@@ -389,12 +381,12 @@ test('send: sink false, throw and timeout return false with one warn each; later
   })
 
   const startedAt = Date.now()
-  assert.equal(await imi_backend_send('no'), false)
-  assert.equal(await imi_backend_send('boom'), false)
-  assert.equal(await imi_backend_send('hang'), false)
+  assert.equal(await imi_backend_send(textBubble('no')), false)
+  assert.equal(await imi_backend_send(textBubble('boom')), false)
+  assert.equal(await imi_backend_send(textBubble('hang')), false)
   assert.ok(Date.now() - startedAt < 1000, 'a hung sink settles at its deadline')
-  assert.equal(await imi_backend_send('void-ok'), true)
-  assert.equal(await imi_backend_send('true-ok'), true)
+  assert.equal(await imi_backend_send(textBubble('void-ok')), true)
+  assert.equal(await imi_backend_send(textBubble('true-ok')), true)
   assert.equal(calls, 5)
   assert.deepEqual(h.warns(), [
     `${TAG} send failed (sink returned false)`,
@@ -405,17 +397,17 @@ test('send: sink false, throw and timeout return false with one warn each; later
 
 test('send: deliveries reach the sink in call order, one bubble per call', async (t) => {
   const h = await setup(t)
-  getInput()?.('seed')
-  assert.equal(await imi_backend_send('one'), true)
-  assert.equal(await imi_backend_send('two\nlines'), true)
-  assert.equal(await imi_backend_send('three'), true)
+  getInput()?.(textBubble('seed'))
+  assert.equal(await imi_backend_send(textBubble('one')), true)
+  assert.equal(await imi_backend_send(textBubble('two\nlines')), true)
+  assert.equal(await imi_backend_send(textBubble('three')), true)
   assert.deepEqual(h.sinkCalls, ['one', 'two\nlines', 'three'])
   assert.deepEqual(h.warns(), [])
 })
 
 test('send: any sink value other than an explicit false is a success', async (t) => {
   const h = await setup(t)
-  getInput()?.('seed')
+  getInput()?.(textBubble('seed'))
   const values: unknown[] = [
     0,
     null,
@@ -434,15 +426,15 @@ test('send: any sink value other than an explicit false is a success', async (t)
     return value as boolean | void | Promise<boolean | void> // the sink is plain JavaScript at runtime
   })
   for (const _ of values) {
-    assert.equal(await imi_backend_send('x'), true, `sink value #${index}`)
+    assert.equal(await imi_backend_send(textBubble('x')), true, `sink value #${index}`)
   }
   assert.deepEqual(h.warns(), [])
 
   // Only an explicit false, synchronous or promised, is a failure.
   bindSink(() => false)
-  assert.equal(await imi_backend_send('x'), false)
+  assert.equal(await imi_backend_send(textBubble('x')), false)
   bindSink(() => Promise.resolve(false))
-  assert.equal(await imi_backend_send('x'), false)
+  assert.equal(await imi_backend_send(textBubble('x')), false)
   assert.equal(h.warns().length, 2)
 })
 
@@ -458,8 +450,8 @@ test('errors: a value that cannot be stringified never breaks send, the receipt 
 
   const unprintable = Object.create(null) as object // no prototype: String() throws on it
   const h = await setup(t, {
-    coreInput(text) {
-      if (text === 'boom') throw unprintable
+    coreInput(bubble) {
+      if (bubbleToText(bubble) === 'boom') throw unprintable
       return undefined
     },
     onSink(text) {
@@ -470,13 +462,13 @@ test('errors: a value that cannot be stringified never breaks send, the receipt 
   })
 
   // send: resolves false instead of rejecting.
-  getInput()?.('seed') // pin the window first; otherwise send would be a silent false
-  assert.equal(await imi_backend_send('nope'), false)
+  getInput()?.(textBubble('seed')) // pin the window first; otherwise send would be a silent false
+  assert.equal(await imi_backend_send(textBubble('nope')), false)
   // receipt: the failure is logged and the rejection is observed.
-  getInput()?.(COMMAND)
+  getInput()?.(textBubble(COMMAND))
   await waitFor(() => h.warns().some((message) => message.startsWith(`${TAG} window reply failed`)))
   // wrapper: the core input throwing the same value is logged and swallowed.
-  assert.equal(getInput()?.('boom'), undefined)
+  assert.equal(getInput()?.(textBubble('boom')), undefined)
   await delay(20)
   assert.deepEqual(h.warns(), [
     `${TAG} send failed (unknown error)`,
@@ -487,19 +479,19 @@ test('errors: a value that cannot be stringified never breaks send, the receipt 
 })
 
 test('send: returns false without a log when not started, stopped, unpinned or unbound', async (t) => {
-  assert.equal(await imi_backend_send('not started'), false)
+  assert.equal(await imi_backend_send(textBubble('not started')), false)
 
   const h = await setup(t, { bind: false })
-  getInput()?.('seed')
-  assert.equal(await imi_backend_send('no sink'), false, 'pinned but no sink bound')
+  getInput()?.(textBubble('seed'))
+  assert.equal(await imi_backend_send(textBubble('no sink')), false, 'pinned but no sink bound')
 
   bindSink((text) => {
     h.sinkCalls.push(text)
     return true
   })
-  assert.equal(await imi_backend_send('bound'), true)
+  assert.equal(await imi_backend_send(textBubble('bound')), true)
   await imi_backend_stop()
-  assert.equal(await imi_backend_send('stopped'), false)
+  assert.equal(await imi_backend_send(textBubble('stopped')), false)
   assert.deepEqual(h.sinkCalls, ['bound'])
   assert.deepEqual(h.warns(), [], 'these are normal transient states')
 })
@@ -514,16 +506,16 @@ test('send: the sink is read once at entry; unbinding right after does not cance
     await imi_backend_stop()
     bindSink(null)
   })
-  await imi_backend_start({}, { logger: createLogger(), input() {} })
-  getInput()?.('seed')
+  await imi_backend_start({}, { logger: createLogger(), input() {}, stage: async () => '' })
+  getInput()?.(textBubble('seed'))
 
-  const pending = imi_backend_send('x') // entry check and sink snapshot happen synchronously
+  const pending = imi_backend_send(textBubble('x')) // entry check and sink snapshot happen synchronously
   bindSink(null) // before the microtask that invokes the sink
   assert.equal(await pending, true)
   assert.deepEqual(calls, ['x'])
 
   // Later sends see the unbound sink.
-  assert.equal(await imi_backend_send('y'), false)
+  assert.equal(await imi_backend_send(textBubble('y')), false)
   assert.deepEqual(calls, ['x'])
 })
 
@@ -548,9 +540,9 @@ test('send: a sink that rejects after losing the race does not raise an unhandle
     },
   })
   // Lost to the deadline …
-  assert.equal(await imi_backend_send('late-send'), false)
+  assert.equal(await imi_backend_send(textBubble('late-send')), false)
   // ... and lost to stop.
-  getInput()?.(COMMAND)
+  getInput()?.(textBubble(COMMAND))
   await waitFor(() => h.sinkCalls.includes(REPLY))
   await imi_backend_stop()
   await delay(150) // both rejections happen here
@@ -566,10 +558,10 @@ test('send: never calls the core input, and runs the sink off the synchronous st
     sinkInsideSyncStack ||= inSyncStack
     return true
   })
-  getInput()?.('seed')
+  getInput()?.(textBubble('seed'))
 
   inSyncStack = true
-  const pending = imi_backend_send('x')
+  const pending = imi_backend_send(textBubble('x'))
   inSyncStack = false
   assert.equal(await pending, true)
   assert.equal(sinkInsideSyncStack, false)
@@ -578,15 +570,15 @@ test('send: never calls the core input, and runs the sink off the synchronous st
 
 test('stop: an in-flight send whose sink never settles ends false promptly; nothing is delivered afterwards', async (t) => {
   const h = await setup(t, { onSink: () => new Promise(() => {}) })
-  getInput()?.('seed')
-  const inflight = imi_backend_send('hung')
+  getInput()?.(textBubble('seed'))
+  const inflight = imi_backend_send(textBubble('hung'))
   await waitFor(() => h.sinkCalls.length === 1)
 
   const startedAt = Date.now()
   await imi_backend_stop()
   assert.ok(Date.now() - startedAt < 1000, 'stop does not wait for the hung sink')
   assert.equal(await inflight, false)
-  assert.equal(await imi_backend_send('after'), false)
+  assert.equal(await imi_backend_send(textBubble('after')), false)
   assert.equal(h.sinkCalls.includes('after'), false)
   assert.equal(getInput(), null)
   assert.deepEqual(h.warns(), [], 'being interrupted by stop is not a failure')
@@ -597,7 +589,7 @@ test('stop: an in-flight receipt is abandoned without a log', async (t) => {
     config: { replyTimeoutMs: 60_000 },
     onSink: () => new Promise(() => {}),
   })
-  getInput()?.(COMMAND)
+  getInput()?.(textBubble(COMMAND))
   await waitFor(() => h.sinkCalls.length === 1)
 
   const startedAt = Date.now()
@@ -612,22 +604,22 @@ test('lifecycle: stop then start is fresh (unpinned); the old wrapper stays iner
   const h = await setup(t)
   const cached = getInput()
   assert.ok(cached)
-  cached(COMMAND)
+  cached(textBubble(COMMAND))
   await waitFor(() => h.sinkCalls.length === 1)
 
   await imi_backend_stop()
-  await imi_backend_start({}, { logger: h.logger, input: (text) => h.core.push(text) })
+  await imi_backend_start({}, { logger: h.logger, stage: async () => '', input: (bubble) => { h.core.push(bubbleToText(bubble)) } })
   assert.equal(isStarted(), true)
-  assert.equal(await imi_backend_send('before new pin'), false)
+  assert.equal(await imi_backend_send(textBubble('before new pin')), false)
 
-  cached('hello')
-  cached(COMMAND)
+  cached(textBubble('hello'))
+  cached(textBubble(COMMAND))
   await delay(10)
   assert.deepEqual(h.core, [], 'the wrapper of the stopped runtime does nothing')
   assert.deepEqual(h.sinkCalls, [REPLY])
 
-  getInput()?.('hello')
-  assert.equal(await imi_backend_send('after new pin'), true)
+  getInput()?.(textBubble('hello'))
+  assert.equal(await imi_backend_send(textBubble('after new pin')), true)
   assert.deepEqual(h.core, ['hello'])
   assert.deepEqual(h.sinkCalls, [REPLY, 'after new pin'])
 })
@@ -638,7 +630,7 @@ test('config: invalid timing knobs fall back to the defaults', async (t) => {
     config: { sendTimeoutMs: 20, replyTimeoutMs: 'soon' },
     onSink: (text) => (text === REPLY ? new Promise(() => {}) : true),
   })
-  getInput()?.(COMMAND)
+  getInput()?.(textBubble(COMMAND))
   await waitFor(() => h.warns().includes(`${TAG} window reply timeout`), 1000)
 
   // sendTimeoutMs invalid (not a positive integer, or above what Node's timers can hold, which
@@ -647,10 +639,10 @@ test('config: invalid timing knobs fall back to the defaults', async (t) => {
   for (const sendTimeoutMs of [0, 3e9]) {
     await imi_backend_stop()
     bindSink(() => new Promise(() => {}))
-    await imi_backend_start({ sendTimeoutMs }, { logger: h.logger, input() {} })
-    getInput()?.('seed')
+    await imi_backend_start({ sendTimeoutMs }, { logger: h.logger, input() {}, stage: async () => '' })
+    getInput()?.(textBubble('seed'))
     let settled = false
-    const hung = imi_backend_send('hung').then((ok) => {
+    const hung = imi_backend_send(textBubble('hung')).then((ok) => {
       settled = true
       return ok
     })
@@ -670,13 +662,13 @@ test('logging: a throwing logger.warn breaks neither send nor the pin', async (t
     },
   }
   const h = await setup(t, { logger, onSink: (text) => (text === 'no' ? false : true) })
-  getInput()?.('seed')
-  assert.equal(await imi_backend_send('no'), false)
+  getInput()?.(textBubble('seed'))
+  assert.equal(await imi_backend_send(textBubble('no')), false)
 
   // The receipt path only logs on failure, and the pin survives either way.
-  getInput()?.(COMMAND)
+  getInput()?.(textBubble(COMMAND))
   await waitFor(() => h.sinkCalls.includes(REPLY))
-  assert.equal(await imi_backend_send('still pinned'), true)
+  assert.equal(await imi_backend_send(textBubble('still pinned')), true)
   assert.deepEqual(h.sinkCalls, ['no', REPLY, 'still pinned'])
 })
 
@@ -686,8 +678,8 @@ test('inbound: a throwing core input is logged and does not break the wrapper', 
       throw new Error('core boom')
     },
   })
-  assert.equal(getInput()?.('x'), undefined)
+  assert.equal(getInput()?.(textBubble('x')), undefined)
   assert.deepEqual(h.warns(), [`${TAG} core input threw: core boom`])
   // The pin was written before the core was called.
-  assert.equal(await imi_backend_send('out'), true)
+  assert.equal(await imi_backend_send(textBubble('out')), true)
 })

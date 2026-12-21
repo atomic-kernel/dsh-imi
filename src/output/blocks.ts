@@ -6,8 +6,10 @@
 // tool/call、user/message、tool/result payload 形状在此声明（成员可选，
 // machine 侧一次收窄后按视图使用——与 .mjs 版同信任级别）。
 
+import type { Bubble } from '../backends.js'
+import { hasVisibleParts } from './format.js'
 import type { ExpandedRecord } from './stream.js'
-import type { RenderPrefs } from './render.js'
+import type { ReadableFn, RenderPrefs } from './render.js'
 
 /** message.content 的分段（text/reasoning）。 */
 export interface ContentPart {
@@ -156,10 +158,10 @@ export type CompleteBlock =
 /** render 的输入：完整块，或实时输出（压缩块 K、非预期工具事件；不入 FIFO、无 footer）。 */
 export type Block = CompleteBlock | CompactBlock | UnexpectedBlock
 
-/** FIFO 条目（finalize 产物：C/E/N/回合结束提示，创建时定稿的 sealed 项）。 */
+/** FIFO 条目（finalize 产物：C/E/N/回合结束提示，创建时定稿的 sealed 项；parts 是创建时的渲染结果，不可变）。 */
 export interface FifoItem {
   id: number
-  text: string
+  parts: Bubble
   metrics: BlockMetrics
 }
 
@@ -350,20 +352,20 @@ export function makeToolResult(data: ToolResultData): ToolResult {
   }
 }
 
-/** finalize 注入面：render 纯函数 + 当前展示偏好快照。 */
+/** finalize 注入面：render 纯函数 + 当前展示偏好快照 + 宿主路径可读判定（出文件部件用，可缺省）。 */
 export interface FinalizeDeps {
-  render: (block: Block, prefs: RenderPrefs) => string | null | undefined
+  render: (block: Block, prefs: RenderPrefs, readable?: ReadableFn) => Bubble
   prefsSnapshot: () => RenderPrefs
+  readable?: ReadableFn
 }
 
 /**
  * sealed 块（C/E/N/回合结束提示）进入 FIFO 的出口（fifo-restructure §3.2 规则 2）：
- * 创建时渲染定稿，render 为空 = 隐藏块（早退，不触发保序迁移）。
+ * 创建时渲染定稿，无可见部件（只有空白文字）= 隐藏块（早退，不触发保序迁移）。
  * A/B 不经此处——以 LiveItem 块引用入 FIFO，flush 时才渲染。
  */
 export function finalize(block: CompleteBlock, deps: FinalizeDeps): FifoItem | null {
-  const text = deps.render(block, deps.prefsSnapshot())
-  if (text === undefined || text === null) return null
-  if (String(text).trim() === '') return null
-  return { id: block.id, text, metrics: { ...block.metrics } }
+  const parts = deps.render(block, deps.prefsSnapshot(), deps.readable)
+  if (!hasVisibleParts(parts)) return null
+  return { id: block.id, parts, metrics: { ...block.metrics } }
 }
