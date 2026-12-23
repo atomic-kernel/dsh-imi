@@ -36,7 +36,7 @@ interface BackendLogger {
 /** Runtime dependencies the core injects through `imi_backend_start`. */
 interface BackendContext {
   logger: BackendLogger
-  input: (bubble: Bubble, quote?: Bubble) => unknown
+  input: (bubble: Bubble, quote: Bubble) => unknown
   stage: StageFn
 }
 
@@ -169,7 +169,7 @@ function headText(bubble: Bubble): string | undefined {
  * where a platform event enters. Everything is synchronous, so core arrival
  * order equals submission order.
  */
-function onInput(rt: Runtime, coreInput: BackendContext['input'], bubble: Bubble, quote?: Bubble): unknown {
+function onInput(rt: Runtime, coreInput: BackendContext['input'], bubble: Bubble, quote: Bubble): unknown {
   // Stop guard: a cached wrapper is inert once its runtime is gone.
   if (runtime !== rt) return undefined
   if (headText(bubble)?.trim() === SET_WINDOW_HERE) {

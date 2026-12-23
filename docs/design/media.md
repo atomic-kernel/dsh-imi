@@ -29,10 +29,11 @@
 
 **设计**
 
-- `input(bubble: Bubble, quote?: Bubble)`；`imi_backend_send(bubble: Bubble)`。
+- `input(bubble: Bubble, quote: Bubble)`（两参必填，`[]` 表示空，至少一个非空）；`imi_backend_send(bubble: Bubble)`。
 - `Bubble` = 有序的 text / image / file 部件，可多个、可交错；不出现连续 text（调用方保证，
   被调用方不检查）；一个 Bubble 对应一个逻辑气泡。
-- 核心把 quote + bubble 合并为一条 `UserMessage`：quote 在前，其 text 每行加 `> `，媒体一并入库。
+- 核心把 quote + bubble 合并为一条 `UserMessage`：quote 在前，正文非空时其 text 每行加 `> `，
+  正文为空（只 `@bot` + 引用）时不加 `> `、原样作为用户消息；媒体一并入库。
 - 平台不支持交错时 backend 自行拆分真实消息并保序——纯 backend 行为，不写进合同；语义仍是
   一个逻辑气泡。backend 不感知 footer。
 - 核心输出不变：仍是今天的逻辑气泡，只是把正文里的 `![]()` 原位换成图片部件、`present`
@@ -63,7 +64,7 @@ IM 平台事件（文字 + 图片 + 文件）
   │ backend：全部过滤通过后 → 图片下载成字节 data；文件 context.stage(name, 下载流) → 临时路径
   │ backend：剔 @bot；被引用消息的内容作为 quote（Bubble，不加 >；媒体与正文同一套约定）
   ▼
-input(bubble, quote?)                                  同步入队（合同 §2；保序义务在 backend）
+input(bubble, quote)                                     同步入队（合同 §2；保序义务在 backend）
   ▼
 事件队列 { type:'inbound', bubble, quote }             原始字节 / 临时路径随事件驻留（quote 缺省为 []）
   ▼ loop
@@ -76,7 +77,7 @@ handleInput(bubble, quote)                             核心不检查、不合�
   └ 投递 → admitBubble(attachments, quote, bubble, logger)
         image.data → 魔数嗅探 → saveImage（逐张，失败该张占位）
         file.path → createReadStream → saveFileStream（逐 chunk，不聚合）
-        quote 的 text 每行加 "> "；合并相邻 text；每个 path 部件入库后 unlink
+        quote 的 text 每行加 "> "（正文为空时不加、原样）；合并相邻 text；每个 path 部件入库后 unlink
   ▼
 deliverMessage(content)  →  agent.steer / followup 一次（三条投递路径与同步段不变）
   ▼
@@ -106,7 +107,7 @@ flushFifo：各块 parts 按序拼接，块间插 separator text 部件，追加
   ▼
 一次 enqueue(bubble) = 一次 imi_backend_send = 一个逻辑气泡
   ▼
-backend：逐部件按序发送；文本分段；媒体流式上传；平台不支持交错则拆多条真实消息
+backend：逐部件按序发送；文本分段；媒体上传与不支持交错时的拆分由 backend 决定（backends/README §5）
 ```
 
 ## 3. 接口
@@ -168,20 +169,21 @@ interface PendingMark {
 - 图片：下载成 `Uint8Array` → `{ type:'image', data, mediaType?, name? }`。受 DSH 单图 50 MiB
   上限约束（超限由 DSH 拒绝 → 占位），字节进内存可接受。
 - 文件：下载流原样交 `context.stage(name, stream)` → `{ type:'file', path, name? }`，任意大小。
-  `stage` 只在全部过滤通过后调用；reject 时 backend 按平台下载失败处理（留一行文字占位，
-  或不放进气泡），核心保证不留半写文件。
+  `stage` 只在全部过滤通过后调用；reject 时 backend 按自己的下载失败策略处理（backends/README §5.3，留一行文字占位），
+  核心保证不留半写文件。
 - `input()` 必须在下载 / `stage` 完成后调用；保序义务在 backend（按到达序串行）。
 
 ### 4.2 核心路由（`src/input/index.ts`）
 
 - `handleInput(bubble, quote)` 替代 `handleInput(text)`；空判从 `text.trim()===''` 改为
-  "bubble 没有非空 text 部件且没有媒体部件"（quote 不参与空判）。
+  "bubble 与 quote 都没有非空 text 部件且没有媒体部件"才丢弃（暂存文件一并删）；正文没有
+  可见部件时规范化为 `[]` 交给下游，下游用 `bubble.length === 0` 判定「正文为空」。
 - 核心假定两个 Bubble 都满足「不连续 text」不变量（合同 §16，backend 保证），不做检查、
   不做合并；下面的「恰好一个 text 部件」就是字面的 `length === 1 && [0].type === 'text'`。
-- **交互模态**（审批 / 问卷）：只看 `bubble`，**无视 `quote`**；`bubble` 必须恰好一个 text
-  部件且没有媒体，否则按无效答案处理（审批重发提示 / 问卷回指导气泡，与今天的无效输入
-  路径相同）；合法时答案 = `bubble[0].text`，不再剥 `> ` 行。两个气泡的媒体都不入库，
-  `discardStaged(bubble, quote)`。
+- **交互模态**（审批 / 问卷）：只看 `bubble`，**无视 `quote`**；正文为空（只 `@bot` + 引用）
+  时静默丢弃、不按无效答案处理；否则 `bubble` 必须恰好一个 text 部件且没有媒体，不满足
+  按无效答案处理（审批重发提示 / 问卷回指导气泡，与今天的无效输入路径相同）；合法时
+  答案 = `bubble[0].text`，不再剥 `> ` 行。两个气泡的媒体都不入库，`discardStaged(bubble, quote)`。
 - **命令**：只有 `bubble[0]` 是 text 且 `parseSlash` 命中已注册命令才算命令（`[{image},
   {text:'/status'}]` 是普通消息）；命令**无视 `quote`**（引用着提示消息发 `/status` 照常
   执行）；`bubble` 必须恰好一个 text 部件，否则回 `[错误] 命令不接受附件。` 不执行；
@@ -215,7 +217,7 @@ queuedMeta(attachments: AttachmentService, text: string, content: UserContent): 
 - 占位文案：`[图片 #k: 未入库]`，`k` 是该图在合并后序列里 image 部件的 1-based 序号；
   `[文件 <name>: 未入库]`，`name` 缺省取 `basename(path)`。原因只记日志，`failed++`。
 - 每个 `path` 部件在入库成功或失败后 `unlink`（删不掉只记日志，残留随 shutdown 的 cleanup 消失）。
-- 最后把来自 quote 的 text 部件 `trimEnd` 后每行加 `> `（backend 的旧 quote 可能带尾换行），合并相邻的
+- 最后把来自 quote 的 text 部件 `trimEnd` 后每行加 `> `（正文为空时不加、原样；backend 的旧 quote 可能带尾换行），合并相邻的
   text 块（引用只有文字、正文也只有文字时 `'> 引用\n正文'` 是一个块；引用带图时是
   `[text('> 引用'), image, text('正文')]`；两张都失败时占位与前后文字也合并成一块）。
 
@@ -291,7 +293,7 @@ queuedMeta(attachments: AttachmentService, text: string, content: UserContent): 
 ### 5.4 backend 物理拆分
 
 拆分是 backend 的事（合同 §1 只要求按顺序发出；细节在 `backends/README` §5）；媒体上传
-失败降级为占位继续发、返回 `true`。核心只保证产出的 `Bubble` 顺序正确、不变量成立。
+发不出去时降级继续发、返回 `true`（降级方式是 backend 自己的事，backends/README §5.2）。核心只保证产出的 `Bubble` 顺序正确、不变量成立。
 
 ## 6. 失败语义
 
@@ -318,7 +320,7 @@ queuedMeta(attachments: AttachmentService, text: string, content: UserContent): 
 | admission 放核心（backend 只给字节 / 临时路径） | 放各 backend；放 `backends/shared` helper | 9 个真实 backend 零 DSH 词汇、零磁盘代码；失败有现成 `reply()` 回路；与 DSH 官方 IM 包"平台层只给引用、宿主层入库"同构；总代码最少 |
 | `Bubble = BubblePart[]` 有序数组；入站图片 `data`、文件 `path`，出站只有 `path` | `{text, media[]}` 两段式；DSH `PromptContentPart` 线格式；入站 `data｜path` 双变体 | 与 `UserMessage.content` 同形（admit = 逐部件 map）；保留交错顺序；线格式为 RPC 设计；入站每种媒体只有一种载荷，admit / discard 少一半分支 |
 | 图片逐张 `saveImage`，失败该张占位 | 整批 `saveImages` + `validateImage` 分拣重入库；整批直接占位 | 一个 for + try/catch 最少代码，同样满足"该附件占位、其它照常"；分拣要解码 2–3 次；逐张时声明错只拖累自己 |
-| `quote?: Bubble`，backend 不加 `> `；命令 / 答案无视 quote | `quote?: string`（backend 拼 `> ` 行，核心剥行取答案） | 引用可带图（"这张图是什么"直接问）；backend 不需要知道 `> ` 惯例；模态解析不再依赖剥行，正文以 `>` 开头也不会被误剥 |
+| `quote: Bubble`（无引用传 `[]`），backend 不加 `> `；命令 / 答案无视 quote | `quote?: string`（backend 拼 `> ` 行，核心剥行取答案） | 引用可带图（"这张图是什么"直接问）；backend 不需要知道 `> ` 惯例；模态解析不再依赖剥行，正文以 `>` 开头也不会被误剥 |
 | Bubble 不变量：不出现连续 text 部件，调用方保证（入站 backend、出站核心）、被调用方不检查 | 允许连续 text；消费方合并兜底 | "第一个部件是不是 text""是否恰好一个 text"要有确定含义；调用方保证、被调用方不检查，不做防御性代码 |
 | `stage` 由核心注入，目录 `~/.dsh-imi/inbound/<进程 uuid>/` 不带会话 id | backend 直接写临时文件；带上会话 id；`os.tmpdir()`；DSH `attachments/v1/tmp` | §8 不改、backend 零 fs 代码；backend 不知道会话 id 且暂存早于会话创建；`~/.dsh-imi` 已是核心的目录；多个 bot 进程共用 `~/.dsh-imi`，进程子目录互不干扰 |
 | 进程目录运行时建、`shutdown` 整目录删；不做启动清扫 / TTL | 启动清空整个 `inbound/`（会误删同机其它 bot 进程的在途文件）；dsh-im 式 TTL 清扫器 | AGENTS.md 不做恢复 / 清理类可靠性功能；崩溃残留与 DSH 自己的 `attachments/v1/tmp` 同性质，不清 |

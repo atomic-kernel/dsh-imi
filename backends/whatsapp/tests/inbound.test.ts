@@ -298,3 +298,25 @@ test('inbound: 引用作为独立的 quote 字段；引用里的 @ 不剔除', (
   )
   assert.equal((inbound(quoted) as { quote: { text: string } }).quote.text, 'earlier note')
 })
+
+test('inbound: 只 @ 登录账号 + 引用是输入（两道闸都放行）；引用空白仍忽略，引用纯图也算', () => {
+  const allowed = [CONTACT]
+  const group = inbound(groupMessage(CONTACT, '@8613800138000', { quoted: 'q' }), allowed) // 闸 2
+  assert.equal(group.action, 'accept')
+  assert.equal((group as { body: string }).body, '')
+  assert.equal((group as { quote: { text: string } }).quote.text, 'q')
+  // 闸 1：自聊里回复某消息、正文只有空白——以前在读 contextInfo 之前就被丢掉。
+  const self = inbound(selfMessage('', { message: { extendedTextMessage: { text: '   ', contextInfo: { quotedMessage: { conversation: 'q' } } } } }))
+  assert.equal(self.action, 'accept')
+  assert.equal((self as { body: string }).body, '')
+  assert.equal((self as { quote: { text: string } }).quote.text, 'q')
+  // 引用空白：没有内容，仍忽略。
+  assert.equal(inbound(groupMessage(CONTACT, '@8613800138000', { quoted: '   ' }), allowed).action, 'ignore')
+  // 引用纯图：媒体算内容。
+  const image = inbound(
+    message({ remoteJid: GROUP, fromMe: false, participant: CONTACT }, { extendedTextMessage: { text: '@8613800138000', contextInfo: { mentionedJid: [OWNER_JID], quotedMessage: { imageMessage: { mimetype: 'image/jpeg' } } } } }),
+    allowed,
+  )
+  assert.equal(image.action, 'accept')
+  assert.equal((image as { quote: { media: readonly unknown[] } }).quote.media.length, 1)
+})

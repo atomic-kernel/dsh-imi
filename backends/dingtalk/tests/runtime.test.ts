@@ -108,6 +108,15 @@ test('with a bot name, a group message that says nothing but @bot is dropped and
   assert.deepEqual(h.inputs, ['from dm'])
 })
 
+test('with a bot name, a group message that says nothing but @bot while quoting a message is input as [] plus the quote, and pins', async (t) => {
+  const h = startHarness(t, { config: { botName: 'bot' } })
+  latest(h.fake).emit(groupPayload({ text: { content: '@bot', isReplyMsg: true, repliedMsg: { msgType: 'text', content: { text: 'q' } } } }))
+  await flush()
+  assert.deepEqual(h.bubbles, [[]])
+  assert.deepEqual(h.quotes, ['q'])
+  assert.equal(await h.runtime.send(textBubble('reply')), true, 'the quoted message alone pins the window')
+})
+
 test('with a bot name, "@bot /set-window-here" in a group is the command: a receipt, the window moves, no input', async (t) => {
   const h = startHarness(t, { config: { botName: 'bot' } })
   const client = latest(h.fake)

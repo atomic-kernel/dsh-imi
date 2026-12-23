@@ -302,6 +302,16 @@ test('voice and video become a line of text (also on their own); stickers and em
   assert.equal(await fixture.runtime.send(textBubble('ok')), true, 'a pure voice message is input and pins the window')
 })
 
+test('a bare @bot quoting a message is input: an empty bubble plus the quote, and it pins the window', async (t) => {
+  const fixture = await startFixture(t)
+  fixture.gateway.message(guildMessage({ id: '1', content: MENTION, message: { referenced_message: { content: 'q' } } }))
+  await settle()
+  assert.deepEqual(fixture.bubbles, [[]])
+  assert.deepEqual(fixture.quotes, ['q'])
+  assert.equal(await fixture.runtime.send(textBubble('reply')), true, 'the quoted message alone is a valid input')
+  assert.deepEqual(fixture.api.state.sendCalls.map((call) => call.channelId), ['guild-channel'])
+})
+
 test('a non-https URL is a download failure: placeholder, no request', async (t) => {
   const fixture = await startFixture(t)
   fixture.gateway.message(attachmentMessage({ content: 'look', attachments: [attachment({ url: 'http://cdn.example/x.png' })] }))
@@ -408,7 +418,7 @@ test('a reply without a snapshot, to a deleted message, or to a text-only messag
   fixture.gateway.message(replyMessage({ id: '2', content: 'b', message: { referenced_message: undefined } }))
   fixture.gateway.message(replyMessage({ id: '3', content: 'c', quoted: 'just text' }))
   await settle()
-  assert.deepEqual(fixture.quotes, [undefined, undefined, 'just text'])
+  assert.deepEqual(fixture.quotes, ['', '', 'just text'])
   assert.deepEqual(fixture.fetchCalls, [])
 })
 
@@ -425,7 +435,7 @@ test('a forwarded message has no quote; its own text and attachments are process
     },
   }))
   await settle()
-  assert.deepEqual(fixture.quoteBubbles, [undefined])
+  assert.deepEqual(fixture.quoteBubbles, [[]])
   assert.deepEqual(fixture.bubbles, [[{ type: 'text', text: 'fw' }, { type: 'image', data: PNG, mediaType: 'image/png', name: 'x.png' }]])
   assert.deepEqual(fixture.fetchCalls.map((call) => call.url), [CDN_URL], 'the snapshot is not expanded')
 })

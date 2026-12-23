@@ -59,6 +59,17 @@ test('inbound: a mixed image item without usable fields is still media (a placeh
   assert.deepEqual((parsed as { media: unknown }).media, [{ kind: 'image', url: null, aesKey: null }])
 })
 
+test('inbound: a group message with only the mention but a quote is input; a blank quote does not count, a quoted image does', () => {
+  const quoted = parseInbound(groupChat({ text: { content: '@RobotA' }, quote: textQuote('q') }), [], 'RobotA')
+  assert.equal(quoted.kind, 'input')
+  assert.equal((quoted as { text: string }).text, '')
+  assert.deepEqual((quoted as { quote: unknown }).quote, { text: 'q', media: [] })
+  assert.deepEqual(parseInbound(groupChat({ text: { content: '@RobotA' }, quote: textQuote('   ') }), [], 'RobotA'), { kind: 'ignore', reason: 'unsupported', senderId: 'user-1' })
+  const image = parseInbound(groupChat({ text: { content: '@RobotA' }, quote: { msgtype: 'image', image: imageBody } }), [], 'RobotA')
+  assert.equal(image.kind, 'input')
+  assert.equal((image as { quote: { media: readonly unknown[] } }).quote.media.length, 1)
+})
+
 test('inbound: images, files and voice transcripts are input; video is not', () => {
   const image = parseInbound(singleChat({ msgtype: 'image', text: undefined, image: imageBody }), [], null)
   assert.deepEqual(image, { kind: 'input', target: singleTarget, senderId: 'user-1', text: '', media: [{ kind: 'image', url: imageBody.url, aesKey: 'k' }], quote: null })

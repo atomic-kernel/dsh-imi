@@ -106,9 +106,15 @@ npm run test:backends  # 只跑 backend 的测试
 - 重新固定时，正在发送中的 `send` 仍发往旧窗口，之后的 `send` 发往新窗口。
 - 输出点只保存在内存里，进程重启后为空，等下一次固定。
 
-## 5. 共享分段模块
+## 5. 共享模块与媒体惯例
 
-`backends/shared/src/segment.ts` 把一条逻辑消息按平台上限拆成多条物理消息：
+合同（[backend-contract](../docs/design/backend-contract.md)）只规定核心能感知的接口义务——`send`
+的返回值、`input` 的气泡形状、`stage` 的调用时机。平台不支持什么、发不出去怎么降级，核心一概不感知，全由 backend
+决定；本节是仓内 backend 的共享工具与统一惯例，新 backend 照做即可，不必重新拍板。
+
+### 5.1 文本分段：`backends/shared/src/segment.ts`
+
+把一条逻辑消息按平台上限拆成多条物理消息：
 
 ```ts
 import { segmentText, utf8ByteLength } from '../../shared/src/segment.js'
@@ -130,19 +136,42 @@ segmentText(text, maxBytes, utf8ByteLength)  // 平台按 UTF-8 字节限制时
   不支持交错，拆成多条按原顺序发。拆分方式是 backend 自己的事，核心只保证给出的部件顺序
   （见 [backend 合同 §16](../docs/design/backend-contract.md)）。
 - 单行超长时退化为硬切，但保证每次都有进展。
+- 参数约束：`max` 必须是正整数，否则抛 `TypeError`；它还必须能容纳单个字符或一个 CRLF，
+  否则抛 `RangeError`。各 backend 的上限都远大于这个下限，正常使用不会遇到。
+- 只要最后一行本身不超过上限，它就只出现在最后一段。
 
-`backends/shared/src/bubble.ts` 是气泡（Bubble）的最小文本形态，供尚未实现媒体上传的 backend 过渡：
-`textBubble(text)` 把一段文字包成气泡（入站只发文字时用）；`bubbleToText(bubble)` 把核心给的逻辑气泡
-降级成一条文本——text 部件原样，图片 / 文件部件换成合同 §1 的占位文本（`[图片 未发送]` /
-`[文件 <name> 未发送]`），按 `\n` 连接。`imi_backend_send(bubble)` 直接 `runtime.send(bubbleToText(bubble))`
-即可；这个降级不记日志。实现媒体上传后各 backend 改为逐部件发送，不再经过它。
+### 5.2 出站媒体：降级与上传
 
-参数约束：`max` 必须是正整数，否则抛 `TypeError`；它还必须能容纳单个字符或一个 CRLF，
-否则抛 `RangeError`。各 backend 的上限都远大于这个下限，正常使用不会遇到。
+- **媒体部件发不出去不是逻辑消息失败**（合同 §1 对媒体部件只要求这一点）：读不到文件、超过平台
+  上限、平台不支持该类型时，该部件原位换成文本占位再发，后续部件继续，`send` 仍返回 `true`；
+  只有文字（含占位）发不出去才返回 `false`——否则核心会对一张图误发「发送失败」提示。
+- 占位文案用 `backends/shared/src/bubble.ts` 的 `mediaPlaceholder(part)`：`[图片 未发送]` /
+  `[文件 <name> 未发送]`（可附原因），原因只记日志。
+- 尚未实现上传的 backend 用同一文件的 `bubbleToText(bubble)` 整条降级：text 部件原样、媒体换成
+  上面占位、按 `\n` 连成一条文本，`imi_backend_send(bubble)` 直接 `runtime.send(bubbleToText(bubble))`；
+  这个阶段不记日志（占位本身就是用户可见的信号），实现上传后改为逐部件发送并自己记原因。
+  `textBubble(text)` 是入站只发文字时的最小气泡。
+- 上传实现：流式优先——如 `createReadStream(path)` 接 5.4 的 `multipartBody`，不把整个文件读进内存；
+  平台 API 只接受整体载荷时允许整读，受平台上限约束，上限写在该 backend 的文档里
+  （如 QQ 二进制直传 < 5 MB 整读、≥ 5 MB 走平台分片；wechat 整读 ≤ 100 MiB；wecom 图片整读 ≤ 10 MiB、文件 ≤ 20 MiB）。
+  核心不设大小上限。
+- 物理拆分（哪些部件并成 caption、哪些各成一条、不支持交错的平台拆多条）是 backend 自己的事，
+  核心只保证给出的部件顺序（合同 §16）。
 
-只要最后一行本身不超过上限，它就只出现在最后一段。
+### 5.3 入站媒体：支持范围与下载失败
 
-`backends/shared/src/multipart.ts` 是手工拼的 `multipart/form-data` 请求体（`multipartBody(fields, file)`，
+- 支持哪些媒体类型由各 backend 定义、写在自己的文档里；核心只看气泡里有什么部件。
+- 不支持的类型（语音、视频、贴纸等）不进气泡；可以留一行文字占位（`[语音]`、`[视频]`、
+  `[语音转写 …]`）让模型知道用户发过什么——留不留是各 backend 的产品决定。
+- 支持的类型下载失败（HTTP 错误、超过平台下载上限、`stage` reject）：**必须**在该部件的位置
+  留一行占位（`[图片: 平台不支持下载]` / `[文件 <name>: 平台不支持下载]`），不另发提示。不留的话
+  纯媒体消息就成了空气泡，被核心丢弃，用户得不到任何反馈。
+- 入站图片字节受 DSH 单图 50 MiB 上限约束，超限由核心 admission 占位（`[图片 #k: 未入库]`），
+  backend 不用管。
+
+### 5.4 multipart：`backends/shared/src/multipart.ts`
+
+手工拼的 `multipart/form-data` 请求体（`multipartBody(fields, file)`，
 文件部分由 `UploadFile` 描述），供需要流式上传的平台使用：字节来自 `file.open()`，首个 `pull` 才打开文件；
 `length` 给出请求体的精确字节数，用来发送显式 `Content-Length` 而不是 chunked。telegram 的 Bot API 上传与
 dingtalk 的 `/media/upload` 共用它，不各自复制。
@@ -151,9 +180,10 @@ dingtalk 的 `/media/upload` 共用它，不各自复制。
 
 至少覆盖：
 
-- 入站过滤：私聊、群里真正 `@bot`、bot 自己的消息、非白名单用户、既没有正文也没有媒体的消息；
-  剔除 `@bot` 后正文为空且没有媒体时不调用 `input`；纯图片 / 纯文件照常调用。
-- 引用：被引用消息的内容作为一个 Bubble 作为 `input` 第二个参数交给核心，不加 `> `；正文在前剔除 `@bot`。
+- 入站过滤：私聊、群里真正 `@bot`、bot 自己的消息、非白名单用户、既没有正文也没有媒体、引用也没有内容的消息；
+  剔除 `@bot` 后正文为空且没有媒体时，引用也没有内容才不调用 `input`；引用有内容则 `input([], quote)`
+  （核心不给这种引用加 `> `）；纯图片 / 纯文件照常调用。
+- 引用：被引用消息的内容作为一个 Bubble 作为 `input` 第二个参数交给核心（两参必填，无引用传 `[]`），不加 `> `；正文在前剔除 `@bot`。
 - 入站媒体：`input` 收到的 Bubble 形状（文字与媒体顺序；图片 `data`、文件 `path`）；媒体下载是异步的，仍按到达序调用。
 - **签名断言**：`input` 收到的必须是数组（Bubble）——string 入参会被核心 warn + 忽略，签名变更漏改会让该 backend 的所有输入静默失效。
 - 窗口固定：首条有效消息自动固定；固定后其它聊天的消息不调用 `input`；
@@ -161,8 +191,11 @@ dingtalk 的 `/media/upload` 共用它，不各自复制。
 - 回执：文本与目标正确；发送失败只记日志，不影响固定结果。
 - 发送：按调用顺序逐条发送；超长消息分段后顺序不变、拼接无损；没有输出点、
   未 start、已 stop 时返回 `false`；平台发送失败或超时返回 `false` 且不抛异常。
-- 发送媒体：部件顺序不变、媒体各成一条或作 caption；
-  媒体读不到 / 超平台上限时降级为文本占位且返回 `true`；大文件用流式上传（不断言整读）。
+- 发送媒体：部件顺序不变、媒体各成一条或作 caption；媒体读不到 / 超平台上限 / 平台不支持时
+  原位换成占位文本、后续部件照发、`send` 返回 `true`；大文件用流式上传（不断言整读；整读例外
+  的 backend 断言超限时不发请求）。
+- 入站媒体降级：不支持的类型按该 backend 的文档留占位或不进气泡；下载失败（HTTP 错误 / 超上限 /
+  `stage` reject）在原位留占位，仍调用 `input`。
 - `stop` 之后不再调用 `input`；在途的 `send` 在有限时间内以 `false` 结束。
 - `send` 的调用栈内不调用 `input`。
 - 凭据只从环境变量读取：环境变量缺失或内容无效时，`start` 以带变量名的错误让插件加载失败。
@@ -173,7 +206,8 @@ dingtalk 的 `/media/upload` 共用它，不各自复制。
 
 `README.md` 面向用户，必须能让一个新用户从零跑起来，按这个顺序写：
 
-1. 简介与能力：私聊 / 群聊、引用、话题等支持情况。
+1. 简介与能力：私聊 / 群聊、引用、话题等支持情况；媒体支持哪些入站类型、下载上限，上传是
+   流式还是整读（整读写明上限，§5.2）。
 2. 前置条件：需要的账号类型、Node 版本、是否要额外安装依赖。
 3. 注册与登录：在平台哪里创建应用或机器人、要哪些权限、凭据怎么拿到、
    需要扫码的给出扫码步骤和 `login/` 下脚本的使用方法，以及怎样把登录输出的凭据
@@ -201,8 +235,7 @@ dingtalk 的 `/media/upload` 共用它，不各自复制。
   第三方库内部的行为不在此列，但 backend 不得调用会写磁盘的第三方接口。`~/.dsh-imi`
   下的偏好文件由核心维护，与 backend 无关。入站媒体经 `start` context 注入的 `stage()`
   由核心暂存到 `~/.dsh-imi/inbound/`，backend 不写、不删。backend 为出站上传**读取**核心
-  给出的路径不受上条限制，但应流式读取（`createReadStream` → multipart），不得把整个
-  文件读入内存。
+  给出的路径不受上条限制；上传流式优先，整读例外见 §5.2。
 - **一个凭据对应一个账号对应一个窗口。** 同一个 backend 需要多个账号时，用不同的
   环境变量值启动多个 dsh 进程，这些进程可以共用同一个 profile。一份凭据同一时间只能
   给一个进程使用。

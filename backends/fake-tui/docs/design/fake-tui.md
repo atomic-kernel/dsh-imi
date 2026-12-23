@@ -1,6 +1,6 @@
 # fake-tui backend 设计
 
-> **媒体切换（2026-12）**：本 backend 已按 [backend 合同 §16](../../../../docs/design/backend-contract.md) 切为 Bubble——`input(bubble, quote?)`，入站引用作为独立 quote 气泡交给核心（不加 `> `）；`imi_backend_send(bubble)` 经 `backends/shared/src/bubble.ts` 的 `bubbleToText` 降级发送（媒体暂以占位文本代替，不记日志）。文中 `quoteBlock` / `buildQuote` / `input(quote + body)` / `send(text)` / “非字符串入参”的描述为切换前写法；真实媒体收发在本 backend 的媒体阶段实现时更新。
+> **媒体切换（2026-12）**：本 backend 已按 [backend 合同 §16](../../../../docs/design/backend-contract.md) 切为 Bubble——`input(bubble, quote)`，入站引用作为独立 quote 气泡交给核心（不加 `> `）；`imi_backend_send(bubble)` 经 `backends/shared/src/bubble.ts` 的 `bubbleToText` 降级发送（媒体暂以占位文本代替，不记日志）。文中 `quoteBlock` / `buildQuote` / `input(quote + body)` / `send(text)` / “非字符串入参”的描述为切换前写法；真实媒体收发在本 backend 的媒体阶段实现时更新。
 
 > 状态：设计稿第 2 版，已按审核意见修订并实现（实现中的小调整已同步进来）。依据：[backend 合同](../../../../docs/design/backend-contract.md)、
 > [backends/README.md](../../../README.md)、[现状梳理](../research/fake-tui.md)（下文「梳理 §n」指它）。
@@ -253,7 +253,7 @@ function onGroupMessage(account: Account, message: GroupMessage): void {
   if (!isAllowed(config.allowedUsers, message.senderUsername)) return // 记 info
   if (!message.mentions.includes(account.id)) return                 // 只认服务器解析出的 mention 列表
   const body = stripMention(message.text, account.username).trim()
-  if (body === '') return                                            // 只 @bot 不说话
+  if (body === '' && quotedText(message.replyTo?.text) === '') return // 只 @bot 不说话、也没有引用
   dispatch({ kind: 'group', groupId: message.groupId }, body, message.replyTo)
 }
 
@@ -263,7 +263,7 @@ function onDirectMessage(account: Account, data: { conversation: DirectConversat
   if (message.senderId === account.id) return
   if (!isAllowed(config.allowedUsers, message.senderUsername)) return
   const body = message.text                                          // 私聊不剔除、不 trim
-  if (body.trim() === '') return
+  if (body.trim() === '' && quotedText(message.replyTo?.text) === '') return // 空白私聊且没有引用
   dispatch({ kind: 'dm', conversationId: conversation.id }, body, message.replyTo)
 }
 
@@ -275,7 +275,8 @@ function dispatch(target: Target, body: string, replyTo: { id: string; text: str
   }
   if (pin !== null && !sameTarget(pin, target)) return   // 其它聊天：静默忽略
   pin ??= target                                   // 首条有效输入自动固定，不发回执
-  void input(quoteBlock(replyTo?.text) + body)
+  const quote = quotedText(replyTo?.text)          // 引用是独立的 quote 气泡（合同 §6），核心加 `> `；'' 时传 []
+  callInput(body.trim() === '' ? [] : textBubble(body), quote === '' ? [] : textBubble(quote))
 }
 ```
 
@@ -591,8 +592,8 @@ interface ViewState {
 
 | 要求 | 测法 |
 |---|---|
-| 入站过滤：私聊、群里真正 @bot、bot 自己的消息、非白名单用户、没有正文的消息；剔除 @bot 后为空 | 逐类 `emit`，断言 fake `input` 收到的文本列表。私聊文本原样进入；群消息 `mentions` 含 bot id 才进入，不含或只引用 bot 不进入；`senderId` 等于 bot 的不进入；非白名单用户不进入且记 info；只 `@dshbot` 不说话、空白私聊不进入；`@dshbot2 foo@dshbot @dshbot ok` 进入后为 `@dshbot2 foo@dshbot  ok`；其它人的 `@` 保留 |
-| 引用拼装 | 带 `replyTo` 的消息进入 `input` 时以 `> 引用\n` 开头，多行引用每行都有 `> `；引用里的 `@dshbot` 保留；先剔除正文里的 @bot 再拼引用 |
+| 入站过滤：私聊、群里真正 @bot、bot 自己的消息、非白名单用户、没有正文的消息；剔除 @bot 后为空 | 逐类 `emit`，断言 fake `input` 收到的文本列表。私聊文本原样进入；群消息 `mentions` 含 bot id 才进入，不含或只引用 bot 不进入；`senderId` 等于 bot 的不进入；非白名单用户不进入且记 info；只 `@dshbot` 不说话且没有回复、空白私聊不进入，只 `@dshbot` 回复一条消息 → `input([], quote)`；`@dshbot2 foo@dshbot @dshbot ok` 进入后为 `@dshbot2 foo@dshbot  ok`；其它人的 `@` 保留 |
+| 引用拼装 | 带 `replyTo` 的消息进入 `input` 时以 `> 引用\n` 开头（只 `@dshbot` 回复一条消息时正文为空，`input([], quote)`），多行引用每行都有 `> `；引用里的 `@dshbot` 保留；先剔除正文里的 @bot 再拼引用 |
 | 窗口固定 | 首条有效消息后，另一个群或私聊的消息不再产生 `input`；被过滤掉的消息不固定窗口；`/set-window-here` 从群、私聊、另一个群发来时都重新固定；带参数、多行、大小写不同、手打 `> ` 行的都原样进入 `input`；引用另一条消息而正文是命令的算命令；非白名单用户的命令被忽略且窗口不变 |
 | 回执 | 文本为 `[窗口] 已固定在此处。`，请求发到命令所在的群或私聊，不带 `replyTo`；fake 返回失败或挂起时只发一次、只记 warn，窗口仍已固定，随后的 `send` 发往新窗口；**在途 `send` 挂起时发来命令，回执请求立即发出，不排在它后面**；`stop` 后不再发出回执 |
 | 发送 | 两次 `send` 的请求按调用顺序排列，上一条完成前不发起下一条；4000 单元一条请求，4001 单元两条且拼接后与原文相同，最后一行完整落在最后一段；没有输出点、未 `start`、已 `stop`、非字符串时返回 `false`；未登录（`NOT_READY`）、服务器拒绝、超时都返回 `false` 且不抛异常；第一条分段失败后不再发后面的分段；空白文本返回 `true` 且不发请求 |

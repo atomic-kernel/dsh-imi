@@ -2,7 +2,7 @@
 // promise，无轮询、无 sleep；无上限、无优先级、无背压、无过滤（过滤在各 handler 做）。
 //
 // 事件形状（discriminated by `type`，见 docs/impl/m1-event-queue.md §3）：
-//   { type: 'inbound', bubble, quote }            backend input 回调（quote 缺省归一为 []，部件不做任何加工）
+//   { type: 'inbound', bubble, quote }            backend input 回调（两参必填，[] = 空；部件不做任何加工）
 //   { type: 'host', name, args, wake? }           宿主监听（M3 生产：machine.wire；
 //                                                 wake 为 agent/status 的 directWake 入队快照）
 //   { type: 'tick', kind, id? }                   timer 到点（M3 生产：machine 工具窗/flush）

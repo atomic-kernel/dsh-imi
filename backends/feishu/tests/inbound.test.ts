@@ -115,6 +115,15 @@ test('parseInbound: image and file messages are valid input on their own', () =>
   assert.deepEqual(parseInbound(receiveEvent({ messageType: 'image', content: '{bad' }), BOT, []), { ok: false, reason: 'empty', senderId: 'ou_user' })
 })
 
+test('parseInbound: only @bot plus a reply is accepted with empty segments and the quote id; without a quote it stays empty', () => {
+  const quoted = parseInbound(groupEvent({ mentions: [mention()], text: '@_user_1', parentId: 'om_q' }), BOT, [])
+  assert.ok(quoted.ok)
+  assert.deepEqual(quoted.inbound.segments, [])
+  assert.equal(quoted.inbound.text, '')
+  assert.equal(quoted.inbound.quoteId, 'om_q')
+  assert.deepEqual(parseInbound(groupEvent({ mentions: [mention()], text: '@_user_1' }), BOT, []), { ok: false, reason: 'empty', senderId: 'ou_user' })
+})
+
 test('parseInbound: image and file messages in a group never count as addressed (they carry no mentions)', () => {
   assert.deepEqual(parseInbound(imageEvent({ chatType: 'group' }), BOT, []), { ok: false, reason: 'not-addressed', senderId: 'ou_user' })
   assert.deepEqual(parseInbound(fileEvent({ chatType: 'group' }), BOT, []), { ok: false, reason: 'not-addressed', senderId: 'ou_user' })

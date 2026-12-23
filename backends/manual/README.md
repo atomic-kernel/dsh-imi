@@ -1,6 +1,6 @@
 # manual backend
 
-> **媒体切换（2026-12）**：本 backend 已按 [backend 合同 §16](../../docs/design/backend-contract.md) 切为 Bubble——`input(bubble, quote?)`，入站引用作为独立 quote 气泡交给核心（不加 `> `）；`imi_backend_send(bubble)` 经 `backends/shared/src/bubble.ts` 的 `bubbleToText` 降级发送（媒体暂以占位文本代替，不记日志）。文中 `quoteBlock` / `buildQuote` / `input(quote + body)` / `send(text)` / “非字符串入参”的描述为切换前写法；真实媒体收发在本 backend 的媒体阶段实现时更新。
+> **媒体切换（2026-12）**：本 backend 已按 [backend 合同 §16](../../docs/design/backend-contract.md) 切为 Bubble——`input(bubble, quote)`，入站引用作为独立 quote 气泡交给核心（不加 `> `）；`imi_backend_send(bubble)` 经 `backends/shared/src/bubble.ts` 的 `bubbleToText` 降级发送（媒体暂以占位文本代替，不记日志）。文中 `quoteBlock` / `buildQuote` / `input(quote + body)` / `send(text)` / “非字符串入参”的描述为切换前写法；真实媒体收发在本 backend 的媒体阶段实现时更新。
 
 > `manual` 是只供测试使用的 dsh-imi backend：**测试进程本身就是 backend**。它没有平台连接、账号和消息协议，
 > 唯一的用途是让核心的 L4 测试（`tests/l4`）在同一个进程里驱动整个核心。不要在面向用户的 profile 里使用它。

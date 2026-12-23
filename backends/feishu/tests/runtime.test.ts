@@ -214,6 +214,53 @@ test('ordering: a quoted message is delivered before a later plain one', async (
   assert.deepEqual(h.inputs, ['A', 'B'])
 })
 
+// ---- 引用即输入（合同 §5 / §6：正文空 + 引用有内容）----
+
+test('quote-only: an empty body whose quote reads back as text is input as [] plus the quote, and pins; the quote is read exactly once', async (t) => {
+  const h = startHarness(t, { fake: { onGet: () => quoted(JSON.stringify({ text: 'quoted' })) } })
+  emit(h.fake, groupEvent({ messageId: 'om_q', parentId: 'om_src', text: '@_user_1' }))
+  await flush()
+  assert.deepEqual(h.bubbles, [[]])
+  assert.deepEqual(h.quotes, [[{ type: 'text', text: 'quoted' }]])
+  assert.equal(h.fake.gets.length, 1)
+  assert.equal(await h.runtime.send(textBubble('reply')), true, 'the quoted message alone pins the window')
+})
+
+test('quote-only: an empty body whose quote is deleted, a card or unreadable is ignored and does not pin', async (t) => {
+  const h = startHarness(t, {
+    fake: {
+      onGet: (call) => {
+        if (call === 1) return { code: 0, msg: 'ok', data: { items: [{ msg_type: 'text', deleted: true }] } }
+        if (call === 2) return quoted(JSON.stringify({ title: 'card', elements: [] }), { msg_type: 'interactive' })
+        return { code: 99991672, msg: 'no permission' }
+      },
+    },
+  })
+  for (const messageId of ['om_1', 'om_2', 'om_3']) emit(h.fake, receiveEvent({ messageId, parentId: 'om_src', text: '' }))
+  await flush()
+  assert.deepEqual(h.bubbles, [])
+  assert.equal(await h.runtime.send(textBubble('nobody pinned')), false)
+  // 窗口没有被固定：另一个聊天的消息仍然可以成为第一条输入。
+  emit(h.fake, receiveEvent({ messageId: 'om_4', chatId: 'oc_b', text: 'first' }))
+  await flush()
+  assert.deepEqual(h.inputs, ['first'])
+  assert.equal(await h.runtime.send(textBubble('reply')), true)
+})
+
+test('quote-only: in another window the quote is never read; with a body the quote is read exactly once', async (t) => {
+  const h = startHarness(t, { fake: { onGet: () => quoted(JSON.stringify({ text: 'quoted' })) } })
+  await pinWindow(h, 'oc_home')
+  emit(h.fake, groupEvent({ messageId: 'om_1', chatId: 'oc_other', parentId: 'om_src', text: '@_user_1' }))
+  await flush()
+  assert.equal(h.fake.gets.length, 0, 'another window: the quote is not even read')
+  assert.deepEqual(h.bubbles, [])
+  emit(h.fake, receiveEvent({ messageId: 'om_2', chatId: 'oc_home', parentId: 'om_src', text: 'body' }))
+  await flush()
+  assert.equal(h.fake.gets.length, 1)
+  assert.deepEqual(h.inputs, ['body'])
+  assert.deepEqual(h.quoteTexts, ['quoted'])
+})
+
 // ---- 入站媒体（设计 §13.3、§13.4、§13.5）----
 
 test('inbound image: downloaded into bytes, mediaType from the response header, nothing staged', async (t) => {
@@ -320,7 +367,7 @@ test('inbound quote with media: a quoted post gives [text, image]; deleted or ca
   })
   for (const messageId of ['om_1', 'om_2', 'om_3']) emit(h.fake, receiveEvent({ messageId, parentId: 'om_src' }))
   await flush()
-  assert.deepEqual(h.quoteTexts, ['看这个\n[图片 未发送]', undefined, undefined], 'the quote bubble is [text, image]')
+  assert.deepEqual(h.quoteTexts, ['看这个\n[图片 未发送]', '', ''], 'the quote bubble is [text, image]; a missing quote is []')
   assert.equal(h.quotes[0]?.[0]?.type, 'text')
   imageOf(h.quotes[0]?.[1])
   assert.deepEqual(warnings(h.logger), [], 'a missing quote is normal, not an anomaly')

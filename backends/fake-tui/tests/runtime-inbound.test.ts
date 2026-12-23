@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import type { Bubble } from '../../../src/backends.js'
 import { directEvent, emitDirect, emitGroup, groupMessage, sentTo, setupRuntime } from './helpers.js'
 
 test('group: only a real @bot is input; the mention is stripped and the quote rides as its own bubble', async () => {
@@ -42,6 +43,27 @@ test('group: a quote keeps @bot inside the quoted content', async () => {
   emitGroup(fake, { text: '@dshbot answer', replyTo: { id: 'q', text: '@dshbot 原来的问题' } })
   assert.deepEqual(core, ['answer'])
   assert.deepEqual(quotes, ['@dshbot 原来的问题'])
+})
+
+test('quote-only: only @bot with a quote is input as an empty bubble plus the quote, and pins; a blank quote is still ignored', async () => {
+  const bubbles: Bubble[] = []
+  const quotes: Bubble[] = []
+  const { runtime, fake } = await setupRuntime({ input: (bubble, quote) => { bubbles.push(bubble); quotes.push(quote) } })
+  emitGroup(fake, { id: 'm1', text: '@dshbot', replyTo: { id: 'q', text: 'x' } })
+  emitGroup(fake, { id: 'm2', text: '@dshbot', replyTo: { id: 'q', text: '  ' } })
+  assert.deepEqual(bubbles, [[]])
+  assert.deepEqual(quotes, [[{ type: 'text', text: 'x' }]])
+  assert.equal(await runtime.send('out'), true, 'the quoted message alone pins the window')
+})
+
+test('quote-only: a blank DM with a quote is input as an empty bubble plus the quote; a blank quote is still ignored', async () => {
+  const bubbles: Bubble[] = []
+  const quotes: Bubble[] = []
+  const { fake } = await setupRuntime({ input: (bubble, quote) => { bubbles.push(bubble); quotes.push(quote) } })
+  emitDirect(fake, { message: { id: 'd1', text: '   ', replyTo: { id: 'q', text: 'y' } } })
+  emitDirect(fake, { message: { id: 'd2', text: '   ', replyTo: { id: 'q', text: '  ' } } })
+  assert.deepEqual(bubbles, [[]])
+  assert.deepEqual(quotes, [[{ type: 'text', text: 'y' }]])
 })
 
 test('quote: a multi-line quoted message is one quote bubble with its line breaks kept', async () => {

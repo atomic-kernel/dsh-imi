@@ -150,9 +150,10 @@ export function parseInbound(msg: QqMessage, allowedUsers: readonly string[]): P
 
   const body = (typeof msg.content === 'string' ? msg.content : '').trim()
   const attachments = mediaRefs(msg.attachments)
-  if (body === '' && attachments.length === 0) return { action: 'ignore', reason: 'empty' }
+  const quote = quoteOf(msg)
+  if (body === '' && attachments.length === 0 && quote === null) return { action: 'ignore', reason: 'empty' }
 
   const chat: Chat = { scope, targetId }
   if (body === SET_WINDOW_HERE) return { action: 'command', chat, msgId }
-  return { action: 'input', chat, msgId, sender, text: body, attachments, quote: quoteOf(msg) }
+  return { action: 'input', chat, msgId, sender, text: body, attachments, quote }
 }

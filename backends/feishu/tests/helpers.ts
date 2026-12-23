@@ -314,12 +314,12 @@ export interface Harness {
   readonly runtime: Runtime
   readonly fake: FakeState
   readonly logger: MemoryLogger
-  /** 核心收到的原始气泡（合同 §16）与每条气泡的引用气泡（没有引用时 undefined）。 */
+  /** 核心收到的原始气泡（合同 §16）与每条气泡的引用气泡（quote 恒为数组，没有引用时 []）。 */
   readonly bubbles: Bubble[]
-  readonly quotes: Array<Bubble | undefined>
+  readonly quotes: Bubble[]
   /** 它们的文本形式（经 bubbleToText 派生），便于断言。 */
   readonly inputs: string[]
-  readonly quoteTexts: Array<string | undefined>
+  readonly quoteTexts: string[]
   /** fake stage 收到的每次暂存。 */
   readonly stageCalls: StageCall[]
   /** 在 emit 之后、flush 之前调用：下一次 input 被调用时 resolve。 */
@@ -334,16 +334,16 @@ export function startHarness(
   const { sdk, state } = createFakeSdk(options.fake)
   const logger = createLogger()
   const bubbles: Bubble[] = []
-  const quotes: Array<Bubble | undefined> = []
+  const quotes: Bubble[] = []
   const inputs: string[] = []
-  const quoteTexts: Array<string | undefined> = []
+  const quoteTexts: string[] = []
   const stageCalls: StageCall[] = []
   const waiters: Array<() => void> = []
   const input: Input = options.input ?? ((bubble, quote) => {
     bubbles.push(bubble)
     quotes.push(quote)
     inputs.push(bubbleToText(bubble))
-    quoteTexts.push(quote === undefined ? undefined : bubbleToText(quote))
+    quoteTexts.push(bubbleToText(quote))
     waiters.shift()?.()
   })
   const stage: StageFn = options.stage ?? (async (name, data) => {

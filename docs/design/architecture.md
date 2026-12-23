@@ -106,7 +106,7 @@ IM 客户端 ── IM 协议 ── IM 服务器/网关
 | 层 | 负责 |
 |---|---|
 | 核心 | 单事件队列与处理循环、单窗口、窗口设置、偏好、命令、审批/问答、会话创建/恢复、preset 选择/持久化、Computer Use（cua）行的挂载与开关、DSH Host 调用、输出流控、send actor、入站媒体 admission 与暂存文件、出站正文抽图与 `present` 文件 |
-| backend | IM 连接/登录/重连、消息过滤、剔除 `@bot`、引用拼装、平台媒体下载（流交 `stage`）与上传（流式）、带媒体气泡的物理拆分、输出点与窗口固定（`/set-window-here` 截获 + 固定窗口过滤 + 固定回执）、长文本分段、顺序发送（串行合同）、平台限长/重试、可选的输入联想（只读核心命令目录） |
+| backend | IM 连接/登录/重连、消息过滤、剔除 `@bot`、引用拼装、平台媒体下载（流交 `stage`）与上传（流式优先，整读例外见 backends/README §5.2）、带媒体气泡的物理拆分、输出点与窗口固定（`/set-window-here` 截获 + 固定窗口过滤 + 固定回执）、长文本分段、顺序发送（串行合同）、平台限长/重试、可选的输入联想（只读核心命令目录） |
 | DSH Host | agent、工具、会话、命令、permission、working directory、审批/问答 waterfall、agent preset 注册/挂载、Computer Use 的工具/应用授权/系统键鼠确认 |
 
 核心不负责：判断是否 `@`/私聊/引用、记录 sender/message id、维护输出点、平台分段、重放 `send`、媒体转码 / 压缩 / 持久化（DSH 附件服务负责）。

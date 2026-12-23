@@ -149,6 +149,16 @@ test('入站过滤: 群里只 @ 登录账号、没有其它文字时不调用 in
   assert.deepEqual(inputs, [])
 })
 
+test('入站过滤: 群里只 @ 登录账号 + 引用 → input([], quote)，并固定窗口', async () => {
+  const { factory, inputs, quotes, bubbles, runtime } = await connectedRuntime({ allowedUsers: [CONTACT] })
+  factory.sessions[0]!.emitMessage(groupMessage(CONTACT, '@8613800138000', { quoted: 'q' }))
+  await flush()
+  assert.deepEqual(bubbles, [[]])
+  assert.deepEqual(quotes, ['q'])
+  assert.equal(await runtime.send(textBubble('reply')), true, 'the quoted message alone is a valid input')
+  assert.deepEqual(inputs, [''])
+})
+
 test('入站过滤: 消息按到达顺序各调用一次 input；input 抛出或拒绝只记日志', async () => {
   const factory = createFakeSessionFactory()
   const clock = createClock()

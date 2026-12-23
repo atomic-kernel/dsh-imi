@@ -335,12 +335,12 @@ export interface Fixture {
   logger: ReturnType<typeof silentLogger>
   /** Every bubble handed to input, raw. */
   bubbles: Bubble[]
-  /** The quote bubble of each input; undefined when there was none. */
-  quoteBubbles: Array<Bubble | undefined>
+  /** The quote bubble of each input; `[]` when there was none (quote is always an array). */
+  quoteBubbles: Bubble[]
   /** The text form of `bubbles` (media as placeholders). */
   inputs: string[]
-  /** The text form of `quoteBubbles`; undefined when there was no quote. */
-  quotes: Array<string | undefined>
+  /** The text form of `quoteBubbles`; '' when there was no quote. */
+  quotes: string[]
   stageCalls: StageCall[]
   fetchCalls: FetchCall[]
 }
@@ -350,7 +350,7 @@ export function makeFixture(options: {
   apiOptions?: Parameters<typeof createFakeApi>[0]
   clock?: FakeClock
   logger?: ReturnType<typeof silentLogger>
-  input?: (bubble: Bubble, quote?: Bubble) => unknown
+  input?: (bubble: Bubble, quote: Bubble) => unknown
   /** Replaces the recording fake stage. */
   stage?: StageFn
   /** Replaces the fake fetch that serves `downloads`. */
@@ -359,7 +359,7 @@ export function makeFixture(options: {
   downloadTimeoutMs?: number
 } = {}): Fixture {
   const bubbles: Bubble[] = []
-  const quoteBubbles: Array<Bubble | undefined> = []
+  const quoteBubbles: Bubble[] = []
   const stageCalls: StageCall[] = []
   const fetchCalls: FetchCall[] = []
   const recordFetch = (impl: FetchLike): FetchLike => async (url, init) => {
@@ -373,7 +373,7 @@ export function makeFixture(options: {
   const runtime = createRuntime({
     config: baseConfig(options.config),
     logger,
-    input: (bubble: Bubble, quote?: Bubble) => {
+    input: (bubble: Bubble, quote: Bubble) => {
       bubbles.push(bubble)
       quoteBubbles.push(quote)
       options.input?.(bubble, quote)
@@ -398,8 +398,8 @@ export function makeFixture(options: {
     get inputs(): string[] {
       return bubbles.map(bubbleToText)
     },
-    get quotes(): Array<string | undefined> {
-      return quoteBubbles.map((quote) => (quote === undefined ? undefined : bubbleToText(quote)))
+    get quotes(): string[] {
+      return quoteBubbles.map(bubbleToText)
     },
   }
 }

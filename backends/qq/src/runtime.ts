@@ -45,7 +45,7 @@ export interface RuntimeOptions {
   config: QqConfig
   logger: QqLogger
   /** The core's inbound callback; called in arrival order, after the message's media is in place. */
-  input: (bubble: Bubble, quote?: Bubble) => unknown
+  input: (bubble: Bubble, quote: Bubble) => unknown
   /** The core's staging of inbound files (contract §16); the backend never writes files itself. */
   stage: StageFn
   createBot: CreateBot
@@ -131,7 +131,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     anchor = null
   }
 
-  function callInput(bubble: Bubble, quote?: Bubble): void {
+  function callInput(bubble: Bubble, quote: Bubble): void {
     let result: unknown
     try {
       result = input(bubble, quote)
@@ -251,7 +251,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     if (!pinned) pinWindow(parsed.chat) // bootstrap: the first valid input pins its chat
     anchor = { chat: parsed.chat, msgId: parsed.msgId }
 
-    const quote = parsed.quote === null ? undefined : await bubbleOf(parsed.quote.text, parsed.quote.attachments)
+    const quote = parsed.quote === null ? [] : await bubbleOf(parsed.quote.text, parsed.quote.attachments)
     const bubble = await bubbleOf(parsed.text, parsed.attachments)
     if (stopped) return // after stop nothing reaches the core
     callInput(bubble, quote)

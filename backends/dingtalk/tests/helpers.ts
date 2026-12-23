@@ -393,11 +393,11 @@ export interface Harness {
   readonly logger: MemoryLogger
   /** 每条气泡的文本形态（媒体部件为占位文本）；由 bubbles 派生，方便沿用纯文字断言。 */
   readonly inputs: string[]
-  /** 每条气泡的引用文本；没有引用时 undefined。 */
-  readonly quotes: Array<string | undefined>
+  /** 每条气泡的引用文本；没有引用时 ''（quote 恒为数组，空为 []）。 */
+  readonly quotes: string[]
   /** 原始气泡。 */
   readonly bubbles: Bubble[]
-  readonly quoteBubbles: Array<Bubble | undefined>
+  readonly quoteBubbles: Bubble[]
   readonly stageCalls: StageCall[]
   /** 等到下一次 input 被调用（emit 之后用它等链上的那条消息处理完）。 */
   nextInput(): Promise<void>
@@ -420,15 +420,15 @@ export function startHarness(t: TestContext, options: HarnessOptions = {}): Harn
   const fetch = createFakeFetch(options.fetch)
   const logger = createLogger()
   const inputs: string[] = []
-  const quotes: Array<string | undefined> = []
+  const quotes: string[] = []
   const bubbles: Bubble[] = []
-  const quoteBubbles: Array<Bubble | undefined> = []
+  const quoteBubbles: Bubble[] = []
   const waiting: Array<() => void> = []
   const input: Input = (bubble, quote) => {
     bubbles.push(bubble)
     quoteBubbles.push(quote)
     inputs.push(bubbleToText(bubble))
-    quotes.push(quote === undefined ? undefined : bubbleToText(quote))
+    quotes.push(bubbleToText(quote))
     for (const wake of waiting.splice(0)) wake()
     return options.input?.(bubble, quote)
   }

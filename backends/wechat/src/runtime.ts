@@ -98,7 +98,7 @@ export interface RuntimeDeps {
   credentials: Credentials
   logger: RuntimeLogger
   /** The core's inbound callback: sync enqueue, never rejects. */
-  input: (bubble: Bubble, quote?: Bubble) => void | Promise<void>
+  input: (bubble: Bubble, quote: Bubble) => void | Promise<void>
   /** The core's staging of inbound files (contract §16): the download stream goes in, a temp path comes out. */
   stage: StageFn
   /** The platform calls the runtime makes; tests inject a fake with the same shape. */
@@ -232,7 +232,7 @@ export function createRuntime(deps: RuntimeDeps): Runtime {
     }
   }
 
-  function callInput(bubble: Bubble, quote?: Bubble): void {
+  function callInput(bubble: Bubble, quote: Bubble): void {
     try {
       const result = input(bubble, quote)
       if (result !== null && typeof result === 'object' && typeof (result as Promise<void>).then === 'function') {
@@ -364,15 +364,16 @@ export function createRuntime(deps: RuntimeDeps): Runtime {
     }
     if (pin !== null && pin !== from) return // another chat: silently ignored
     const media = mediaRefs(message.item_list)
-    if (body.trim() === '' && media.length === 0) return // no text and no media: no input, and no pin
+    // The quote is its own text bubble (contract §6); the core adds `> ` only when the body has content. Quoted media is not downloaded (lead decision 6).
+    const quote = quoteText(message, sentTexts)
+    if (body.trim() === '' && media.length === 0 && quote === '') return // no text, no media and no quote: no input, and no pin
     acceptFrom(from, message) // pins the window when nothing is pinned yet
     flushPendingNotice()
     log('info', `accepted message from user ${from}`)
-    // The quote is its own text bubble (contract §6); the core adds `> `. Quoted media is not downloaded (lead decision 6).
-    const quote = quoteText(message, sentTexts)
     const bubble = await bubbleOf(body, media)
-    if (stopped || bubble.length === 0) return // after stop nothing reaches the core
-    callInput(bubble, quote === '' ? undefined : textBubble(quote))
+    // after stop nothing reaches the core; an empty body is fine when the quote carries the message
+    if (stopped || (bubble.length === 0 && quote === '')) return
+    callInput(bubble, quote === '' ? [] : textBubble(quote))
   }
 
   async function runLoop(): Promise<void> {

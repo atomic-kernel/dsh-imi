@@ -361,8 +361,8 @@ test('assembly order: load -> machine/session.init -> interactions/input -> wire
 test('inbound arriving during backend.start is processed in arrival order', async () => {
   const h = createHarness({
     onStart: (input) => {
-      input(textBubble('first'))
-      input(textBubble('second'))
+      input(textBubble('first'), [])
+      input(textBubble('second'), [])
     },
   })
   const runtime = await createRuntime({ ctx: h.ctx, raw: RAW, core: CORE, modules: h.modules })
@@ -390,9 +390,12 @@ test('input callback: a non-bubble or a non-bubble quote is discarded and ignore
     // 未知部件类型的 bubble 同样忽略。
     // @ts-expect-error 故意传未知部件
     h.state.inputCallback([{ type: 'text', text: 'x' }, { type: 'bogus' }])
+    // 合法 bubble 但缺 quote（合同：两参必填）同样忽略。
+    // @ts-expect-error 故意缺 quote
+    h.state.inputCallback([{ type: 'text', text: 'x' }])
     await settle()
-    assert.deepEqual(h.calls, ['stage.discardStaged:2', 'stage.discardStaged:2', 'stage.discardStaged:2', 'stage.discardStaged:2'])
-    assert.equal(h.warnings.filter((warning) => /input callback expects a bubble; ignored/u.test(warning)).length, 4)
+    assert.deepEqual(h.calls, ['stage.discardStaged:2', 'stage.discardStaged:2', 'stage.discardStaged:2', 'stage.discardStaged:2', 'stage.discardStaged:2'])
+    assert.equal(h.warnings.filter((warning) => /input callback expects a bubble; ignored/u.test(warning)).length, 5)
   } finally {
     await runtime.shutdown()
   }
@@ -417,7 +420,7 @@ test('late inbound after shutdown is ignored and its staged files are discarded'
   await runtime.shutdown()
   h.calls.length = 0
   assert.ok(h.state.inputCallback) // backend.start 已注入 input 回调
-  h.state.inputCallback([{ type: 'file', path: '/tmp/late.pdf' }])
+  h.state.inputCallback([{ type: 'file', path: '/tmp/late.pdf' }], [])
   await settle()
   assert.deepEqual(h.calls, ['stage.discardStaged:2'])
   assert.deepEqual(h.warnings, [])
@@ -426,9 +429,9 @@ test('late inbound after shutdown is ignored and its staged files are discarded'
 test('unprocessed events at shutdown are dropped and counted in one warning', async () => {
   const h = createHarness({
     onStart: (input) => {
-      input(textBubble('one'))
-      input(textBubble('two'))
-      input(textBubble('three'))
+      input(textBubble('one'), [])
+      input(textBubble('two'), [])
+      input(textBubble('three'), [])
     },
   })
   let release: ((value?: unknown) => void) | undefined
@@ -453,7 +456,7 @@ test('backend.start failure cleans up without stop and rethrows the original err
   const original = new Error('start failed')
   const h = createHarness({
     startError: original,
-    onStart: (input) => input(textBubble('queued-before-failure')),
+    onStart: (input) => input(textBubble('queued-before-failure'), []),
   })
   await assert.rejects(
     createRuntime({ ctx: h.ctx, raw: RAW, core: CORE, modules: h.modules }),

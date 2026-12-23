@@ -44,7 +44,7 @@ test('审批提示排在更早入队的输出块之后（请求路径全序回�
   const interactions = {
     pump() { promoted = true; log.push('prompt:[审批] bash') },
   }
-  const input = { handleInput: async (bubble: Bubble, _quote?: Bubble) => { log.push(`input:${bubbleToText(bubble)}`) } }
+  const input = { handleInput: async (bubble: Bubble, _quote: Bubble) => { log.push(`input:${bubbleToText(bubble)}`) } }
 
   const loop = createEventLoop({
     queue: events,

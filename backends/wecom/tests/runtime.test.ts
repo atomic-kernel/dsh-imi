@@ -119,6 +119,15 @@ test('runtime: bot messages, non-user sources and messages without text or media
   assert.deepEqual(logger.entries, [])
 })
 
+test('runtime: a group message with only the mention but a quote is input as [] plus the quote, and pins', async (t) => {
+  const { runtime, client, bubbles, quotes } = await startRuntime(t)
+  pushMessage(client, groupFrame({ msgid: 'g-q', text: { content: '@RobotA' }, quote: { msgtype: 'text', text: { content: 'q' } } }))
+  await until(() => bubbles.length === 1)
+  assert.deepEqual(bubbles, [[]])
+  assert.deepEqual(quotes, ['q'])
+  assert.equal(await runtime.send(textBubble('answer')), true, 'the quoted message alone pins the window')
+})
+
 test('runtime: a mixed message delivers its text items once, joined with newlines', async (t) => {
   const { client, core } = await startRuntime(t)
   pushMessage(client, mixedFrame([textItem('first'), textItem('second'), { msgtype: 'text' }]))
@@ -143,7 +152,7 @@ test('runtime: one bubble is one input, in arrival order; a frame pushed twice i
   pushMessage(client, singleFrame({ msgid: 'm-2', text: { content: 'changed' } }))
   await until(() => core.length >= 3)
   assert.deepEqual(core, ['first\nmessage', 'second', 'third'])
-  assert.deepEqual(quotes, ['quoted\nlines', undefined, undefined]) // 引用是独立气泡，不加 > 
+  assert.deepEqual(quotes, ['quoted\nlines', '', '']) // 引用是独立气泡，不加 > ；没有引用时是 []
 })
 
 test('runtime: input throwing or rejecting is logged, not propagated', async (t) => {

@@ -55,8 +55,9 @@ export type StageFn = (name: string, data: AsyncIterable<Uint8Array>) => Promise
 /** imi_backend_start 的注入 context（backend-contract §1/§2）。 */
 export interface BackendContext {
   logger: BackendLogger
-  /** 核心入站回调：同步入队、永不 reject；非气泡（非数组 / 未知部件类型）先删暂存文件再 warn + 忽略。 */
-  input: (bubble: Bubble, quote?: Bubble) => void | Promise<void>
+  /** 核心入站回调：两参必填，`[]` 表示空（无引用传 `[]`）；bubble 与 quote 至少一个有可见部件，两者都空核心 warn + 丢弃。
+   *  同步入队、永不 reject；非气泡（非数组 / 未知部件类型）先删暂存文件再 warn + 忽略。 */
+  input: (bubble: Bubble, quote: Bubble) => void | Promise<void>
   /** 入站媒体暂存（§16）。 */
   stage: StageFn
 }

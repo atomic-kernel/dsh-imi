@@ -73,8 +73,8 @@ export interface Clock {
 export interface RuntimeDeps {
   config: BackendConfig
   logger: RuntimeLogger
-  /** 核心入站回调（合同 §2）：一次用户气泡 = 一次调用，按到达序、在该条媒体下载完之后；slack 线程回复不带引用，没有 quote。 */
-  input: (bubble: Bubble, quote?: Bubble) => unknown
+  /** 核心入站回调（合同 §2）：一次用户气泡 = 一次调用，按到达序、在该条媒体下载完之后；slack 线程回复不带引用，quote 恒为 []。 */
+  input: (bubble: Bubble, quote: Bubble) => unknown
   /** 核心的入站媒体暂存（合同 §16）：文件下载流原样交进来，拿到临时路径。 */
   stage: StageFn
   api: SlackApi
@@ -356,7 +356,7 @@ export function createRuntime(deps: RuntimeDeps): Runtime {
   async function processInput(inbound: Inbound): Promise<void> {
     const bubble = await bubbleOf(inbound.body, inbound.files)
     if (stopped) return // after stop nothing reaches the core
-    void input(bubble)
+    void input(bubble, [])
   }
 
   /** The text (when non-empty) first, the files in order after; a line of text merges with the text before it (contract §16: no two adjacent text parts). */

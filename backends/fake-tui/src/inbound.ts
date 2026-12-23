@@ -21,7 +21,9 @@ export function stripMention(text: string, username: string): string {
 
 /** Text of a replied-to message as the core expects a quote bubble (newlines normalised, no `> ` prefix). Empty when there is nothing to quote. */
 export function quotedText(text: string | null | undefined): string {
-  return text ? text.replace(/\r\n/g, '\n') : ''
+  const normalised = text ? text.replace(/\r\n/g, '\n') : ''
+  // Blank is '' too: the quote is judged like the body (contract §5), so a blank quote is omitted.
+  return normalised.trim() === '' ? '' : normalised
 }
 
 export function isAllowed(allowedUsers: readonly string[], username: unknown): boolean {

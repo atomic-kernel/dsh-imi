@@ -399,7 +399,7 @@ export function makeFixture(options: {
   apiOptions?: Parameters<typeof createFakeApi>[0]
   clock?: FakeClock
   logger?: ReturnType<typeof silentLogger>
-  input?: (bubble: Bubble, quote?: Bubble) => unknown
+  input?: (bubble: Bubble, quote: Bubble) => unknown
   /** The core's staging; the default collects `{ name, chunks }` into `stageCalls` and returns `/fake/inbound/<n>-<name>`. */
   stage?: StageFn
   createWebSocket?: (url: string) => WebSocketLike
@@ -426,7 +426,7 @@ export function makeFixture(options: {
   const runtime = createRuntime({
     config: baseConfig(options.config),
     logger,
-    input: (bubble: Bubble, quote?: Bubble) => {
+    input: (bubble: Bubble, quote: Bubble) => {
       inputs.push(bubbleToText(bubble))
       bubbles.push(bubble)
       waiters.shift()?.()

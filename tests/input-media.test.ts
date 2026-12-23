@@ -159,6 +159,14 @@ test('admitBubble: quote text gets "> " per line (trailing newline trimmed) and 
   assert.deepEqual(blank.content[0], text('> a\n>\n> b'))
 })
 
+test('admitBubble: an empty body delivers the quote as the user message itself — no "> ", trailing newline trimmed, media kept in order', async () => {
+  const { attachments, logger } = harness()
+  const textOnly = await admitBubble(attachments, [text('引用\n第二行\n')], [], logger)
+  assert.deepEqual(textOnly.content, [text('引用\n第二行')])
+  const withImage = await admitBubble(attachments, [text('引用'), image(PNG)], [], logger)
+  assert.deepEqual(withImage.content, [text('引用'), { type: 'image', attachment: { attachmentId: 'sha256:image/png', mediaType: 'image/png', bytes: 10, width: 1, height: 1 } }])
+})
+
 // ---------------------------------------------------------------- 排队摘要
 
 test('queuedMeta: resolves image refs through imageHostPath (undefined / throw → skipped) and lists file names', async (t) => {

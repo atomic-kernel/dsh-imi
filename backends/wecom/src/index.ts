@@ -13,7 +13,7 @@ import { createRuntime, type Runtime } from './runtime.js'
 export interface BackendContext {
   logger: WecomLogger
   /** 入站回调（合同 §2）：一次用户气泡 = 一次调用；quote 是被引用消息的气泡，不加 `> `。 */
-  input: (bubble: Bubble, quote?: Bubble) => unknown
+  input: (bubble: Bubble, quote: Bubble) => unknown
   /** 入站文件暂存（合同 §16）：解密后的下载流原样交给核心落盘。 */
   stage: StageFn
 }

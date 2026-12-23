@@ -100,6 +100,16 @@ test('inbound: only the exact /set-window-here body is the command; its attachme
   }
 })
 
+test('inbound: a group @-message with an empty body but a quote is input; a blank quote does not count', () => {
+  const parsed = parseInbound(group({ content: '', refMsgIdx: 'REF-a', msgElements: quoted('q') }), [])
+  assert.equal(parsed.action, 'input')
+  if (parsed.action !== 'input') return
+  assert.equal(parsed.text, '')
+  assert.equal(parsed.chat.scope, 'group')
+  assert.deepEqual(parsed.quote, { text: 'q', attachments: [] })
+  assert.deepEqual(parseInbound(group({ content: '', refMsgIdx: 'REF-a', msgElements: quoted('  ') }), []), { action: 'ignore', reason: 'empty' })
+})
+
 test('inbound: mediaRefs maps attachments in order: image/* → image, file / unknown → file, video/* → video, voice → voice', () => {
   const url = 'https://example.test/dl'
   assert.deepEqual(mediaRefs([{ content_type: 'image/jpeg', url, filename: 'photo.jpg' }]), [

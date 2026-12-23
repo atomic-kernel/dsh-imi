@@ -171,11 +171,11 @@ export interface Started {
   bot: FakeBot
   /** Text form of every bubble `input` received (media parts become `[图片 未发送]` / `[文件 … 未发送]`). */
   core: string[]
-  /** Text form of every quote `input` received; `undefined` when there was none. */
-  quotes: Array<string | undefined>
+  /** Text form of every quote `input` received; '' when there was none (quote is always an array). */
+  quotes: string[]
   /** The raw bubbles and quotes `input` received. */
   bubbles: Bubble[]
-  quoteBubbles: Array<Bubble | undefined>
+  quoteBubbles: Bubble[]
   /** Resolves once `input` is called again (create it before emitting). */
   nextInput(): Promise<void>
   logger: FakeLogger
@@ -193,7 +193,7 @@ export async function startRuntime(
   options: {
     config?: Partial<QqConfig>
     bot?: FakeBotOptions
-    input?: (bubble: Bubble, quote?: Bubble) => unknown
+    input?: (bubble: Bubble, quote: Bubble) => unknown
     stage?: StageFn
     fetch?: FetchLike
     restartDelayMs?: number
@@ -202,9 +202,9 @@ export async function startRuntime(
   } = {},
 ): Promise<Started> {
   const core: string[] = []
-  const quotes: Array<string | undefined> = []
+  const quotes: string[] = []
   const bubbles: Bubble[] = []
-  const quoteBubbles: Array<Bubble | undefined> = []
+  const quoteBubbles: Bubble[] = []
   const inputWaiters: Array<() => void> = []
   const logger = makeLogger()
   const bot = createFakeBot(options.bot)
@@ -245,7 +245,7 @@ export async function startRuntime(
         bubbles.push(bubble)
         quoteBubbles.push(quote)
         core.push(bubbleToText(bubble))
-        quotes.push(quote === undefined ? undefined : bubbleToText(quote))
+        quotes.push(bubbleToText(quote))
         for (const resolve of inputWaiters.splice(0)) resolve()
       }),
     stage: options.stage ?? defaultStage,

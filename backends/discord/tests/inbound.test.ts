@@ -66,6 +66,16 @@ test('thread starter messages (type 21) and replies (type 19) are accepted', () 
   assert.equal(normalizeInbound(replyMessage(), BOT_ID)?.body, 'answer')
 })
 
+test('a bare @bot with a quote is input with an empty body; a blank quote does not count, quoted media does', () => {
+  const quoted = normalizeInbound(guildMessage({ content: MENTION, message: { referenced_message: { content: 'q' } } }), BOT_ID)
+  assert.equal(quoted?.body, '')
+  assert.equal(quoted?.quote?.text, 'q')
+  assert.equal(normalizeInbound(guildMessage({ content: MENTION, message: { referenced_message: { content: ' \n\u2005' } } }), BOT_ID), null)
+  const media = normalizeInbound(guildMessage({ content: MENTION, message: { referenced_message: { content: '', attachments: [attachment()] } } }), BOT_ID)
+  assert.equal(media?.body, '')
+  assert.equal(media?.quote?.media.length, 1)
+})
+
 test('stripBotMention removes every bot mention and keeps other users and spacing', () => {
   assert.equal(stripBotMention(`${MENTION} hi`, BOT_ID), ' hi')
   assert.equal(stripBotMention(`hey ${MENTION} please`, BOT_ID), 'hey  please')

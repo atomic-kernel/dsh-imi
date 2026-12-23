@@ -226,15 +226,15 @@ export interface Harness {
   runtime: Runtime
   fake: FakeClient
   core: string[]
-  /** 每条气泡的引用文本；没有引用时 undefined。 */
-  quotes: Array<string | undefined>
+  /** 每条气泡的引用文本；没有引用时 ''（quote 恒为数组，空为 []）。 */
+  quotes: string[]
   logger: TestLogger
 }
 
 export interface HarnessOptions {
   config?: Partial<BackendConfig>
   script?: RequestScript
-  input?: (bubble: Bubble, quote?: Bubble) => unknown
+  input?: (bubble: Bubble, quote: Bubble) => unknown
   sendTimeoutMs?: number
   /** Log the bot in right away (default true). */
   login?: boolean
@@ -244,13 +244,13 @@ export async function setupRuntime(options: HarnessOptions = {}): Promise<Harnes
   const fake = createFakeClient(options.script)
   const logger = silentLogger()
   const core: string[] = []
-  const quotes: Array<string | undefined> = []
+  const quotes: string[] = []
   const runtime = createRuntime({
     config: { host: '127.0.0.1', port: 7474, username: 'dshbot', password: 'botpass1234', allowedUsers: [], ...options.config },
     logger,
-    input: options.input ?? ((bubble: Bubble, quote?: Bubble) => {
+    input: options.input ?? ((bubble: Bubble, quote: Bubble) => {
       core.push(bubbleToText(bubble))
-      quotes.push(quote === undefined ? undefined : bubbleToText(quote))
+      quotes.push(bubbleToText(quote))
     }),
     createClient: fake.createClient,
     sendTimeoutMs: options.sendTimeoutMs,

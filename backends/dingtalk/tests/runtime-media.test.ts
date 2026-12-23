@@ -350,7 +350,7 @@ test('a quoted picture that cannot be downloaded leaves a placeholder line in th
     text: { content: '这段视频', isReplyMsg: true, repliedMsg: { msgType: 'video', content: { downloadCode: 'q_v' } } },
   }))
   await h.nextInput()
-  assert.equal(h.quoteBubbles[1], undefined)
+  assert.deepEqual(h.quoteBubbles[1], [])
   assert.equal(h.fetch.calls.length, requests, 'nothing is requested for a quoted video')
 })
 

@@ -55,7 +55,7 @@ export interface RuntimeDeps {
   config: BackendConfig
   logger: RuntimeLogger
   /** The core's inbound callback; called synchronously, never awaited. */
-  input: (bubble: Bubble, quote?: Bubble) => unknown
+  input: (bubble: Bubble, quote: Bubble) => unknown
   /** The core's staging of inbound files (backend contract §16). */
   stage: StageFn
   api: BotApi
@@ -246,7 +246,7 @@ export function createRuntime({ config, logger, input, stage, api, clock = realC
     lastInput = { target: inbound.target, messageId: inbound.messageId }
     info(`accepted ${inbound.target.chatType} message from user ${inbound.senderId}`)
     const quote = toBubble(inbound.quote, quoteMedia)
-    input(toBubble(inbound.body, media), quote.length === 0 ? undefined : quote)
+    input(toBubble(inbound.body, media), quote)
   }
 
   async function runLoop(signal: AbortSignal): Promise<void> {

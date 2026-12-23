@@ -12,7 +12,7 @@ import { createRuntime, type Runtime } from './runtime.js'
 export interface BackendContext {
   logger: Logger
   /** 入站回调（合同 §2）：一次用户气泡 = 一次调用；quote 是被引用消息的气泡，不加 `> `。 */
-  input: (bubble: Bubble, quote?: Bubble) => unknown
+  input: (bubble: Bubble, quote: Bubble) => unknown
   /** 入站媒体暂存（合同 §16）；本 backend 尚未接入媒体，但合同要求注入。 */
   stage: StageFn
 }

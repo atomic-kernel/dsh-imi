@@ -206,7 +206,7 @@ export interface HostOverrides {
 }
 
 export interface FakeHost {
-  /** 真实 controller 的测试壳：string 入参自动包 textBubble（生产签名只收 Bubble）。 */
+  /** 真实 controller 的测试壳：string 入参自动包 textBubble，省略的 quote 归一为 []（生产签名两参必填、只收 Bubble）。 */
   controller: Omit<InputController, 'handleInput'> & {
     handleInput(input: Bubble | string, quote?: Bubble | string): Promise<void>
   }
@@ -559,7 +559,7 @@ export function createHost(overrides: HostOverrides = {}): FakeHost {
     controller: {
       handleInput: (input, quote) => controller.handleInput(
         typeof input === 'string' ? textBubble(input) : input,
-        quote === undefined ? undefined : typeof quote === 'string' ? textBubble(quote) : quote,
+        quote === undefined ? [] : typeof quote === 'string' ? textBubble(quote) : quote,
       ),
       close: () => controller.close(),
     },

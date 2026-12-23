@@ -40,8 +40,8 @@ export interface Logger {
   warn(message: string, ...args: unknown[]): void
 }
 
-/** 核心入站回调（合同 §2）：一次用户气泡 = 一次调用；quote 是被引用消息的气泡（不加 `> `）。 */
-export type Input = (bubble: Bubble, quote?: Bubble) => void | Promise<void>
+/** 核心入站回调（合同 §2）：一次用户气泡 = 一次调用；quote 是被引用消息的气泡（不加 `> `），两参必填、`[]` 表示空。 */
+export type Input = (bubble: Bubble, quote: Bubble) => void | Promise<void>
 
 export interface Runtime {
   /** 启动后台连接循环；不等待任何网络结果。 */
@@ -289,7 +289,7 @@ export function createRuntime(params: {
     return true
   }
 
-  function callCore(bubble: Bubble, quote?: Bubble): void {
+  function callCore(bubble: Bubble, quote: Bubble): void {
     try {
       const result = input(bubble, quote)
       if (result instanceof Promise) void result.catch((error: unknown) => log('warn', `核心 input 失败：${reasonOf(error)}`))
@@ -392,10 +392,11 @@ export function createRuntime(params: {
 
   /** 被接受的一条消息：引用媒体 → 正文媒体 → 一次 input。 */
   async function processInput(inbound: Inbound): Promise<void> {
-    const quote = inbound.quote === null ? undefined : await bubbleOf(inbound.quote.text, inbound.quote.media, inbound.robotCode)
+    const quote = inbound.quote === null ? [] : await bubbleOf(inbound.quote.text, inbound.quote.media, inbound.robotCode)
     const bubble = await bubbleOf(inbound.body, inbound.media, inbound.robotCode)
-    if (stopped || bubble.length === 0) return // stop 之后不再 input；占位保证非空
-    callCore(bubble, quote === undefined || quote.length === 0 ? undefined : quote)
+    // 正文为空时引用就是用户要说的话：两个都空才不 input（占位保证有媒体时非空）。
+    if (stopped || (bubble.length === 0 && quote.length === 0)) return // stop 之后不再 input
+    callCore(bubble, quote)
   }
 
   /** 文字（非空时）在前、媒体按序在后；任一媒体失败只让它变成一行占位文字，与前面的文字合并。 */

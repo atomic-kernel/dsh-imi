@@ -274,11 +274,11 @@ export interface Started {
   client: FakeClient
   /** Texts handed to `input`, in order. */
   core: string[]
-  /** 每条气泡的引用文本；没有引用时 undefined。 */
-  quotes: Array<string | undefined>
+  /** 每条气泡的引用文本；没有引用时 ''（quote 恒为数组，空为 []）。 */
+  quotes: string[]
   /** The raw bubbles handed to `input`, and their quote bubbles. */
   bubbles: Bubble[]
-  quoteBubbles: Array<Bubble | undefined>
+  quoteBubbles: Bubble[]
   stageCalls: StageCall[]
   fetchCalls: Array<{ url: string; init: RequestInit | undefined }>
   uploads: UploadCall[]
@@ -290,7 +290,7 @@ export interface Started {
 export interface StartOptions {
   config?: Partial<WecomConfig>
   client?: FakeClientOptions
-  input?: (bubble: Bubble, quote?: Bubble) => unknown
+  input?: (bubble: Bubble, quote: Bubble) => unknown
   stage?: StageFn
   fetch?: FakeFetch
   /** Plain bytes to serve per URL through the default fake `fetch`. */
@@ -302,9 +302,9 @@ export interface StartOptions {
 
 export async function startRuntime(t: TestContext, options: StartOptions = {}): Promise<Started> {
   const core: string[] = []
-  const quotes: Array<string | undefined> = []
+  const quotes: string[] = []
   const bubbles: Bubble[] = []
-  const quoteBubbles: Array<Bubble | undefined> = []
+  const quoteBubbles: Bubble[] = []
   const stageCalls: StageCall[] = []
   const fetchCalls: Array<{ url: string; init: RequestInit | undefined }> = []
   const logger = makeLogger()
@@ -322,11 +322,11 @@ export async function startRuntime(t: TestContext, options: StartOptions = {}): 
     if (download instanceof Error) throw download
     return download instanceof Response ? download : chunkedResponse(download)
   })
-  const record = options.input ?? ((bubble: Bubble, quote?: Bubble): void => {
+  const record = options.input ?? ((bubble: Bubble, quote: Bubble): void => {
     bubbles.push(bubble)
     quoteBubbles.push(quote)
     core.push(bubbleToText(bubble))
-    quotes.push(quote === undefined ? undefined : bubbleToText(quote))
+    quotes.push(bubbleToText(quote))
   })
   const runtime = createRuntime({
     config: baseConfig(options.config),

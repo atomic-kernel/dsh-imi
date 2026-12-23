@@ -1,6 +1,6 @@
 # WhatsApp backend 设计（`whatsapp`）
 
-> **媒体切换（2026-12）**：本 backend 已按 [backend 合同 §16](../../../../docs/design/backend-contract.md) 切为 Bubble——`input(bubble, quote?)`，入站引用作为独立 quote 气泡交给核心（不加 `> `）；`imi_backend_send(bubble)` 逐部件发送（图片 / 文件各成一条消息）。文中 `quoteBlock` / `buildQuote` / `input(quote + body)` / `send(text)` / “非字符串入参”的描述为切换前写法。**图片 / 文件 + 引用带图的设计见 [§14](#14-媒体与引用设计2026-12-20-追加)**（2026-12-20 追加并实现，实现偏离记在 §14.11；事实依据是调研 [§9](../research/whatsapp.md#9-媒体与引用baileys-事实与参考2026-12-20-补查)）。
+> **媒体切换（2026-12）**：本 backend 已按 [backend 合同 §16](../../../../docs/design/backend-contract.md) 切为 Bubble——`input(bubble, quote)`，入站引用作为独立 quote 气泡交给核心（不加 `> `）；`imi_backend_send(bubble)` 逐部件发送（图片 / 文件各成一条消息）。文中 `quoteBlock` / `buildQuote` / `input(quote + body)` / `send(text)` / “非字符串入参”的描述为切换前写法。**图片 / 文件 + 引用带图的设计见 [§14](#14-媒体与引用设计2026-12-20-追加)**（2026-12-20 追加并实现，实现偏离记在 §14.11；事实依据是调研 [§9](../research/whatsapp.md#9-媒体与引用baileys-事实与参考2026-12-20-补查)）。
 
 > 状态：已审核，按审核意见修订（2026-12-18）。依据：合同 `docs/design/backend-contract.md`、公共约定
 > `backends/README.md`、平台调研 `docs/research/whatsapp.md`（下文用 [S*n*] 指它的出处编号）、共享分段
@@ -52,7 +52,7 @@ Cloud API 还按条计费 [S44]，其商家平台条款对通用 AI 助手有限
 - **群聊**：`allowedUsers` 里列出的成员（含所有者本人）在群里真正 `@` 登录账号的消息；回复发到群里，
   全群可见。
 - **引用**：用户回复另一条消息时，被引用的文字拼成 `> ` 引用块放在正文前（§3.5）。
-- **文字加附件**：图片、视频、文件的说明文字（caption）当作正文；只有附件、没有文字的消息不进入核心。
+- **文字加附件**：图片、视频、文件的说明文字（caption）当作正文；只有附件、没有文字的消息也进入核心（图片 / 文件原样，视频、语音各留一行占位，§14.3）。
 - **断线期间到达的消息**：重连后补处理（§3.2）。dsh 没有运行时到达的消息不处理；dsh 重启后，离线期间到达的
   消息可能无法解密，日志会告警（见变更设计 §4、§6）。
 - **窗口固定**：首条有效输入自动固定；`/set-window-here` 在任何允许的聊天里重新固定并发回执。
@@ -288,9 +288,9 @@ socket），所以同样终止。
 | 2 | `key` 不是对象，或 `key.id` 不是字符串，或 `key.id` 在 `recentIds` 里 | 忽略：后者是本 backend 自己发出的消息的回显，或重复投递的消息（§3.6） |
 | 3 | `key.remoteJid` 不是群 JID，也不是用户 JID（如 `status@broadcast`、频道） | 忽略 |
 | 4 | `messageStubType` 是非 0 的整数（入群、撤回等系统事件） | 忽略。其中无法解密的占位消息（CIPHERTEXT）在更前面一步就计数并节流告警，见变更设计 §6 |
-| 5 | 拆掉包装后取不到正文 | 忽略：纯图片、文件、语音、贴纸、协议消息、表情回应、投票 |
+| 5 | 拆掉包装后取不到正文、媒体，引用也没有内容 | 忽略：协议消息、表情回应、投票 |
 | 6 | 是群消息，但 `contextInfo.mentionedJid` 不含登录账号 | 忽略 |
-| 7 | 剔除 `@` 后的正文去首尾空白后为空 | 忽略（只 `@` 了一条，或只有空白） |
+| 7 | 剔除 `@` 后的正文去首尾空白后为空，没有媒体，引用也没有内容 | 忽略（只 `@` 了一条，或只有空白）；引用有内容则 `input([], quote)` |
 | 8 | 发送者不允许（§3.3） | 忽略；不是所有者的发送者记一条 warn，每个发送者只记一次 |
 | 9 | 剔除 `@` 后、去首尾空白的正文恰好是 `/set-window-here` | 截获：把这条消息的 id 记入 `recentIds`，把窗口固定到这个聊天，发送回执，不调用 `input`（§3.7） |
 | 10 | 窗口已固定，且不是这个聊天 | 静默忽略：不调用 `input`、不回复、不记日志 |
@@ -354,7 +354,7 @@ socket），所以同样终止。
   ```
 
   前后不能紧挨字母、数字、下划线或另一个 `@`，这样不会误删 `foo@1234567890.com` 这样的文字。登录账号
-  的数字部分可能有两个（手机号和 `lid`），都算。删完后去首尾空白；结果为空时不调用 `input`。
+  的数字部分可能有两个（手机号和 `lid`），都算。删完后去首尾空白；结果为空且没有媒体、引用也没有内容时不调用 `input`。
 - **引用内容里的 `@` 不剔除**：剔除发生在拼引用块之前，只作用于正文（合同 §6）。
 
 ### 3.5 引用拼装
@@ -713,8 +713,8 @@ WhatsApp 客户端的文字格式语法没有官方说明；调研只找到一�
 
 | §6 条目 | 用例 | 替身 |
 |---|---|---|
-| 入站过滤 | 自聊的消息（手机号形态、`lid` 形态、通过 `remoteJidAlt` 识别）各调用一次 `input`；名单里的联系人私聊进入；不在名单里的私聊不进入，同一个发送者只记一次 warn；`fromMe` 且不是自聊的私聊不进入；群里 `mentionedJid` 含登录账号才进入，不含时不进入；只引用登录账号的消息不进入；所有者从手机上在群里 `@` 进入；id 已登记的消息不进入；`status@broadcast`、频道不进入；`messageStubType` 非 0 不进入；纯图片不进入，带说明文字的图片以说明文字为正文；只 `@` 登录账号时不进入；五种类包装都能解出正文。**`allowedUsers` 为空时，不是所有者的私聊和群聊 `@` 都不进入核心，所有者的都会进入；无法解密的占位消息不进入核心并告警** | 假 session 推送构造的消息 |
-| 引用拼装 | 得到 `> 引用\n正文`；多行、CRLF、末尾空行、超过 1000 单元的截断；被引用的是纯图片时没有引用块；引用里的 `@` 保留；群里先剔除 `@` 再拼引用 | 同上 |
+| 入站过滤 | 自聊的消息（手机号形态、`lid` 形态、通过 `remoteJidAlt` 识别）各调用一次 `input`；名单里的联系人私聊进入；不在名单里的私聊不进入，同一个发送者只记一次 warn；`fromMe` 且不是自聊的私聊不进入；群里 `mentionedJid` 含登录账号才进入，不含时不进入；只引用登录账号的消息不进入；所有者从手机上在群里 `@` 进入；id 已登记的消息不进入；`status@broadcast`、频道不进入；`messageStubType` 非 0 不进入；纯图片进入，带说明文字的图片以说明文字为正文；只 `@` 登录账号且没有引用时不进入，带引用时 `input([], quote)`；五种类包装都能解出正文。**`allowedUsers` 为空时，不是所有者的私聊和群聊 `@` 都不进入核心，所有者的都会进入；无法解密的占位消息不进入核心并告警** | 假 session 推送构造的消息 |
+| 引用拼装 | 得到 `> 引用\n正文`，只 `@` 登录账号回复时 `input([], quote)`；多行、CRLF、末尾空行、超过 1000 单元的截断；被引用的是纯图片时没有引用块；引用里的 `@` 保留；群里先剔除 `@` 再拼引用 | 同上 |
 | 窗口固定 | 首条有效消息之后 `send` 发往该聊天；固定后其它聊天的消息不进入 `input`，也不改变 `send` 的目标；`/set-window-here` 在另一个聊天里重新固定并把回执发到新聊天，之后的 `send` 发往新聊天；带参数的 `/set-window-here now` 进入 `input`；引用回复时的命令也算；同一窗口重复执行也发回执；同一条命令被重复投递时只发一次回执；不在名单里的发送者发的命令被忽略；在途的 `send` 期间重新固定：旧目标收到剩余分段 | 假 session；检查 `sendText` 的目标 |
 | 回执 | 文本是 `[窗口] 已固定在此处。`，目标是命令所在的聊天；发送失败只记 warn，之后的 `send` 仍发往新窗口；回执不调用 `input`；`stop` 时在途的回执被放弃；断线期间发出的命令在重连后被处理 | `sendText` 返回失败或挂起 |
 | 发送 | 两条逻辑消息按调用顺序发出；9000 字符的消息分成 3 段、顺序不变、`join('')` 等于原文、每段不超过 4000；没有输出点、未 `start`、未连接、已 `stop` 时返回 `false`；`send(42)` 返回 `false`；`send('')` 返回 `true` 且不调用平台；`sendText` 抛错时返回 `false` 且不抛；`sendText` 挂起时截止时间到后返回 `false`，替身看到的 `signal` 已中止；部分分段失败时不再发后面的分段 | 假 session、虚拟时钟 |
@@ -837,7 +837,7 @@ WhatsApp 的多设备协议要求客户端在两次连接之间保持同一份�
 
 | 文件 | 改动 |
 |---|---|
-| `src/inbound.ts` | `CONTEXT_KEYS` 不变；`extractText` 不变（已取三种 caption）；新增 `mediaKind(content)`、`MediaRef`、`Quote`、`quoteOf(contextInfo)`；`InboundResult` 的 `accept` 多 `media: MediaRef[]`，`quote: string` 改为 `quote: Quote \| null`；丢弃条件从 `rawBody === ''` 改为 `rawBody === '' && media.length === 0 && !hasPlaceholder`；`quotedText` 不变 |
+| `src/inbound.ts` | `CONTEXT_KEYS` 不变；`extractText` 不变（已取三种 caption）；新增 `mediaKind(content)`、`MediaRef`、`Quote`、`quoteOf(contextInfo)`；`InboundResult` 的 `accept` 多 `media: MediaRef[]`，`quote: string` 改为 `quote: Quote \| null`；丢弃条件从 `rawBody === ''` 改为 `rawBody === '' && media.length === 0 && !hasPlaceholder && quote === null`（两道门）；`quotedText` 不变 |
 | `src/session.ts` | `Session` 多 `downloadMedia(message, { signal })`（下载 ctx 在内部拼）；`WASocket` 声明多 `downloadMediaMessage` / `updateMediaMessage`；`sendText` 改为 `send(jid, content: SendContent, { messageId, signal, mediaUploadTimeoutMs? })` |
 | `src/baileys.d.ts` | 按上面补 `WAMediaUpload`、`downloadMediaMessage` 签名、`updateMediaMessage`、`sendMessage` 的媒体内容与 `mediaUploadTimeoutMs` 选项（仍只声明用到的部分） |
 | `src/runtime.ts` | `Runtime.send(text)` → `send(bubble)`；`RuntimeDeps` 多 `stage: StageFn`、测试缝 `downloadTimeoutMs?` / `mediaBudgetMs?` / `mediaUploadTimeoutMs?`；`handle` 保持同步，下载放进到达序链 `inboundTail`（§14.4）；文字 / 媒体 / 回执共用单原语 `deliverContent`（§14.6）；新增 `processInput` / `toBubble` / `materialize` / `load` / `sendMedia` / `uploadFile`；`stop()` 中止在途下载；新增常量（下表） |
@@ -900,7 +900,8 @@ export interface Session {
 const content = unwrapContent(raw.message)
 const rawBody = extractText(content)                 // 不变：conversation / extendedTextMessage.text / 三种 caption
 const media = mediaKind(content)                     // 新增：纯函数，只看字段形状
-if (rawBody === '' && media.length === 0) return IGNORE   // 协议消息、表情回应、投票、模板按钮等
+const quote = quoteOf(contextInfoOf(content))        // 引用在判空之前先算：正文空但引用有内容也是输入
+if (rawBody === '' && media.length === 0 && quote === null) return IGNORE   // 协议消息、表情回应、投票、模板按钮等（它们没有 contextInfo）
 ```
 
 `mediaKind(content)`（一条消息最多一个媒体，顺序就是它在消息里的位置）：
@@ -918,7 +919,7 @@ if (rawBody === '' && media.length === 0) return IGNORE   // 协议消息、表�
 | `albumMessage` | `[]`（相册预告，没有媒体） | 各张图是独立消息，各自进链 |
 | 都没有 | `[]` | |
 
-- **丢弃条件**：`rawBody === '' && media.length === 0` 才忽略。纯图片、纯文件、纯视频（`[视频]`）都是有效输入（合同 §5）。
+- **丢弃条件**：`rawBody === '' && media.length === 0 && quote === null` 才忽略；第 7 步剔除 `@` 后的第二道门同样加 `quote === null`。纯图片、纯文件、纯视频（`[视频]`）、只 `@` 账号回复一条消息都是有效输入（合同 §5）。
 - **气泡固定为「文字在前、媒体在后」**：WhatsApp 的 caption 与媒体在同一个结构体里，没有交错信息。文字在前的理由与 discord §11.3 相同（`bubble[0]` 是 text 才能让
   `/pending add 看看这个` + 图走投递路径，media.md §4.5）。
 - **群里的 @ 判定不变**：`contextInfo` 从 `extendedTextMessage` / `imageMessage` / `videoMessage` / `documentMessage` 上取（`CONTEXT_KEYS`，`inbound.ts:16`），图片带 caption 并 @ 账号时
@@ -981,7 +982,7 @@ async function processInput(sock: Session | null, result: Accepted, raw: unknown
   const media = await materialize(sock, raw, result.chat, result.media)
   const quoteMedia = result.quote === null ? [] : await materialize(sock, raw, result.chat, result.quote.media, /* quoted */ true)
   if (stopped) return                                      // stop 之后不再 input
-  const quote = result.quote === null ? undefined : toBubble(result.quote.text, quoteMedia)
+  const quote = result.quote === null ? [] : toBubble(result.quote.text, quoteMedia)
   callInput(toBubble(result.body, media), quote)
 }
 ```
@@ -1172,7 +1173,7 @@ async function sendMedia(sock: Session, target: string, part: MediaPart, signal:
 
 - **不合并**（lead 第 3 条）：每个媒体部件各成一条物理消息，前后的 text 部件各自按 §4.2 分段发送；`[text, image, text, file]` → `text`、`image`、`text`、`file` 四条，
   顺序不变（合同 §1）。气泡以媒体结尾时 footer 是最后一个 text 部件，照常单独发（media.md §5.3）。WhatsApp 的 `caption` 字段可用（研究 §9.5），本设计不用——与 discord / feishu / qq 一致。
-- **流式上传**（合同 §1）：`{ stream: createReadStream(path) }` 是 `WAMediaUpload` 的一种（研究 §9.5）；Baileys 内部 `getStream` 原样取用、逐 chunk 加密写到 `tmpdir()`、
+- **流式上传**（[backends/README](../../../README.md) §5.2）：`{ stream: createReadStream(path) }` 是 `WAMediaUpload` 的一种（研究 §9.5）；Baileys 内部 `getStream` 原样取用、逐 chunk 加密写到 `tmpdir()`、
   再从临时文件 `pipe` 到 HTTPS 请求（显式 `Content-Length`、空闲超时，研究 §9.6）。本 backend 不把文件读入内存，**不触发整读例外**。
   代价是 Baileys 自己落盘：原文与密文各一份，上传后删除；进程被强杀时残留（与 DSH 自己的 `attachments/v1/tmp` 同性质，不做清扫，§14.9）。
 - **大小预检**：`stat.size` 超过 `IMAGE_MAX_BYTES` / `FILE_MAX_BYTES` → 占位，不发请求、不读文件；0 字节同样占位。上限取 Cloud API 的官方数字（研究 §9.7），
@@ -1198,7 +1199,7 @@ async function sendMedia(sock: Session, target: string, part: MediaPart, signal:
 | 入站 | `stage` reject（磁盘满、核心已关闭） | 同上；核心不留半写文件 | 同上 |
 | 入站 | 图片超过 50 MiB | 中止流，占位 | `[图片: 超过 50 MB]` |
 | 入站 | 图片不是 PNG / JPEG / GIF / WEBP（核心嗅探不出） | 作 image 交给核心；核心按声明值试 `saveImage`，DSH 拒 | `[图片 #k: 未入库]` + `[附件] N 个附件未入库…` |
-| 入站 | `quotedMessage` 缺失 / 无文字无媒体 | 省略 quote，不记日志 | 与没有引用相同 |
+| 入站 | `quotedMessage` 缺失 / 无文字无媒体 | quote 为 `[]`，不记日志 | 与没有引用相同 |
 | 入站 | 引用的媒体下载失败 | quote 气泡里留占位 | 模型看到 `> [图片: 平台不支持下载]` |
 | 入站 | `stop` 时在途下载 | abort，不再 `input`，不记 warn；已 `stage` 的文件由核心 shutdown 时随进程目录删除 | 无 |
 | 入站 | 下载中连接断开 | `session.downloadMedia` 以 `session closed` reject → 占位；该消息仍进 `input` | 占位文字 |
@@ -1225,7 +1226,7 @@ async function sendMedia(sock: Session, target: string, part: MediaPart, signal:
 | 文件 | 用例 |
 |---|---|
 | `inbound.test.ts` | §14.3 表逐行：`imageMessage` → `[{ kind:'image', mediaType:'image/jpeg' }]`，`mimetype` 带参数 `image/webp; …` → `image/webp`、缺失 → `image/jpeg`；`documentMessage` `image/png` → image 且 `name: fileName`；`application/pdf` → file、`fileName` 缺失 → `name: 'file'`、`mimetype` 缺失 → `undefined`；`videoMessage` / `audioMessage` / `stickerMessage` / `locationMessage` / `contactMessage` → 对应 `notice`；`conversation` / `extendedTextMessage` → `[]`；`documentWithCaptionMessage` 包装的文件带 caption → `[file]` + `body` 为 caption；`body === ''` 且有媒体 → 不是 `ignore`；`body === ''` 且 `protocolMessage` / `reactionMessage` → `ignore`；`/set-window-here` + 图 → `body` 恰为命令（截获在 runtime 测）；`quoteOf`：`quotedMessage` 带 `conversation` + `imageMessage` → `{ text, media: [image] }`，只有图 → `text: ''` + `[image]`，只有文字 → `media: []`，都没有 / `null` / 缺失 → `null`，1000 截断保留；引用里的视频 → `media: [notice('[视频]')]` |
-| `runtime-inbound.test.ts` | 自聊纯图 → `bubbles[0]` 为 `[{ type:'image', data, mediaType:'image/jpeg' }]`，`data` 等于 fake 两个 chunk 拼接，`downloadCalls[0].message.key` 等于原始消息的 `key`、`downloadCalls[0].message.message.imageMessage` 存在；私聊文件 → `stageCalls[0].name` 等于 `fileName`、chunks ≥ 2、拼接后等于原字节、`bubbles[0]` 为 `[{ type:'file', path:'/fake/inbound/1-x.pdf', name:'x.pdf' }]`，`input` 在 `stage` resolve 之后才调用；caption + 图 → `[text, image]`；纯图 → `[image]` 且**固定窗口**；「以文档发图」→ `[image]`；视频 + caption → `[text('caption\n[视频]')]`；纯语音 → `[text('[语音]')]` 且固定窗口；图下载 HTTP 404（fake 抛 Boom）→ `[text('看这个\n[图片: 平台不支持下载]')]` 且 warn 含原因；纯图下载失败 → `[text('[图片: 平台不支持下载]')]`（仍调 input、仍固定窗口）；文件下载失败 / `stage` reject → `[text('[文件 x.pdf: 平台不支持下载]')]`；图片超过 `INBOUND_IMAGE_MAX_BYTES`（设短）→ `[text('[图片: 超过 50 MB]')]` 且流被 destroy；下载挂起超过 `downloadTimeoutMs`（设短）→ 占位、`downloadCalls[0].signal.aborted`、warn 含原因；引用图片 → `quoteBubbles[0]` 为 `[image]`，`downloadCalls` 含 `{ key: { id: stanzaId, remoteJid: chat, participant }, message: quotedMessage }` 且在正文媒体之后；引用「caption + 文件」→ `[text, file]`；引用图下载失败 → `[text('[图片: 平台不支持下载]')]`；`quotedMessage` 缺失 / 只有文字 → 无 quote / `[text]`；`stanzaId` 缺失的引用图 → 走 `downloadContent` 而不是 `downloadMedia`；到达序：第一条带文件且 fake download deferred、第二条纯文本 → `bubbles` 顺序仍是到达序；非白名单 / 其它窗口 / `/set-window-here` + 图 → `downloadCalls` 与 `stageCalls` 为空；下载期间另一聊天 `/set-window-here` 照常截获；下载中连接断开 → 占位；`stop` 时在途下载 → `downloadCalls[0].signal.aborted`、不再 `input`、不记 warn；现有文字用例全部保留 |
+| `runtime-inbound.test.ts` | 自聊纯图 → `bubbles[0]` 为 `[{ type:'image', data, mediaType:'image/jpeg' }]`，`data` 等于 fake 两个 chunk 拼接，`downloadCalls[0].message.key` 等于原始消息的 `key`、`downloadCalls[0].message.message.imageMessage` 存在；私聊文件 → `stageCalls[0].name` 等于 `fileName`、chunks ≥ 2、拼接后等于原字节、`bubbles[0]` 为 `[{ type:'file', path:'/fake/inbound/1-x.pdf', name:'x.pdf' }]`，`input` 在 `stage` resolve 之后才调用；caption + 图 → `[text, image]`；纯图 → `[image]` 且**固定窗口**；「以文档发图」→ `[image]`；视频 + caption → `[text('caption\n[视频]')]`；纯语音 → `[text('[语音]')]` 且固定窗口；图下载 HTTP 404（fake 抛 Boom）→ `[text('看这个\n[图片: 平台不支持下载]')]` 且 warn 含原因；纯图下载失败 → `[text('[图片: 平台不支持下载]')]`（仍调 input、仍固定窗口）；文件下载失败 / `stage` reject → `[text('[文件 x.pdf: 平台不支持下载]')]`；图片超过 `INBOUND_IMAGE_MAX_BYTES`（设短）→ `[text('[图片: 超过 50 MB]')]` 且流被 destroy；下载挂起超过 `downloadTimeoutMs`（设短）→ 占位、`downloadCalls[0].signal.aborted`、warn 含原因；引用图片 → `quoteBubbles[0]` 为 `[image]`，`downloadCalls` 含 `{ key: { id: stanzaId, remoteJid: chat, participant }, message: quotedMessage }` 且在正文媒体之后；引用「caption + 文件」→ `[text, file]`；引用图下载失败 → `[text('[图片: 平台不支持下载]')]`；`quotedMessage` 缺失 / 只有文字 → 无 quote / `[text]`；只 @ 账号回复一条消息 → `bubbles[0]` 为 `[]`、`quotes[0]` 为 `[text]`；`stanzaId` 缺失的引用图 → 走 `downloadContent` 而不是 `downloadMedia`；到达序：第一条带文件且 fake download deferred、第二条纯文本 → `bubbles` 顺序仍是到达序；非白名单 / 其它窗口 / `/set-window-here` + 图 → `downloadCalls` 与 `stageCalls` 为空；下载期间另一聊天 `/set-window-here` 照常截获；下载中连接断开 → 占位；`stop` 时在途下载 → `downloadCalls[0].signal.aborted`、不再 `input`、不记 warn；现有文字用例全部保留 |
 | `runtime-send.test.ts` | `[text, image, text, file]` → 四次 `send`：`{ text }`、`{ image: { stream }, mimetype: 'image/jpeg' }`、`{ text }`、`{ document: { stream }, mimetype: 'application/octet-stream', fileName: 'x.bin' }`，顺序不变；fake 读到的字节数等于测试文件的 `stat`（用 `helpers.ts` 的路径，不写磁盘）、chunk ≥ 1；`part.name` 缺省 basename；`.png` → `image/png`、`.pdf` → `application/pdf`、`.bin` → `application/octet-stream`；`mediaUploadTimeoutMs` 等于 `MEDIA_UPLOAD_TIMEOUT_MS`；每次媒体 `send` 的 `messageId` 都已登记（自聊回显被忽略）；`send` 抛 500 / 400 / 网络错误 → 下一条 `send` 的 `content.text` 为 `[图片 未发送]` / `[文件 <name> 未发送]` 且 `send` 返回 `true`；`stat` ENOENT → 占位且 `sent` 里没有媒体；稀疏文件 16 MiB + 1 字节的图片 → 占位、流未被读（`open` 未被调用）；16 MiB 整 → 上传；100 MiB + 1 字节文件 → 占位；0 字节 → 占位；`send` 挂起 → 截止时间到后 `false` 且 `signal.aborted`；截止时间随媒体数增加（虚拟时钟推进 60 s 后带一个媒体的在途 `send` 仍未放弃）；`stop` 中止在途上传 → `send` 立即 `false`、不记 warn、不发占位；气泡以媒体结尾时 footer 文本单独一条；`send([])` → `true`，`send('x')` → `false`；回执仍是 `{ text }`；现有文字用例全部保留 |
 | `session.test.ts` | `send` 把 `messageId` 与 `mediaUploadTimeoutMs` 原样传给 `socket.sendMessage`；`downloadMedia` 把 `(message, 'stream', { options: { signal, …withSocketDownloadDefaults } }, ctx)` 传给 `socket.downloadMediaMessage`，`ctx.reuploadRequest` 调 `socket.updateMediaMessage`；`downloadContent` 调 `socket.downloadContentFromMessage`；`end()` 之后两者立即 reject；`ended` 后不再转发事件（现有）；源码检查：`src/`、`login/` 仍不引用文件系统（`createReadStream` 是 `node:fs` 的读接口——更新 `index.test.ts` 的源码检查：允许 `node:fs` 的 `createReadStream` / `stat`，仍禁止 `writeFile` / `createWriteStream` / `mkdir` 等） |
 | `index.test.ts` | `stage` 传给 runtime；`imi_backend_send` 对非数组返回 `false`；源码检查：`runtime.send(bubble)` 原样转发、无 `bubbleToText` 的 import |

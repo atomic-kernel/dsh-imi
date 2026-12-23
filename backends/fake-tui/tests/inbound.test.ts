@@ -22,6 +22,9 @@ test('quotedText normalises newlines and is empty without a quote (the core adds
   assert.equal(quotedText('one'), 'one')
   assert.equal(quotedText('line 1\nline 2\n'), 'line 1\nline 2\n')
   assert.equal(quotedText('a\r\nb'), 'a\nb')
+  // Blank is '' too (judged like the body); real text keeps its surrounding whitespace.
+  assert.equal(quotedText('  \n'), '')
+  assert.equal(quotedText(' q '), ' q ')
   assert.equal(quotedText(''), '')
   assert.equal(quotedText(null), '')
   assert.equal(quotedText(undefined), '')

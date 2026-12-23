@@ -116,7 +116,7 @@ export interface RuntimeDeps {
   auth: AuthenticationState
   logger: RuntimeLogger
   /** 核心入站回调（合同 §2）：一次用户气泡 = 一次调用；quote 是被引用消息的气泡（不加 `> `）。 */
-  input: (bubble: Bubble, quote?: Bubble) => unknown
+  input: (bubble: Bubble, quote: Bubble) => unknown
   /** 核心注入的入站媒体暂存（合同 §16）：文件以流交进来，拿到临时路径放进气泡；本 backend 不写磁盘。 */
   stage: StageFn
   /** 建立一次连接；测试注入替身。 */
@@ -323,7 +323,7 @@ export function createRuntime({
     const media = await materialize(sock, raw, result.chat, result.media)
     const quoteMedia = result.quote === null ? [] : await materialize(sock, raw, result.chat, result.quote.media, result.quote)
     if (stopped) return // stop 之后不再 input
-    callInput(toBubble(result.body, media), result.quote === null ? undefined : toBubble(result.quote.text, quoteMedia))
+    callInput(toBubble(result.body, media), result.quote === null ? [] : toBubble(result.quote.text, quoteMedia))
   }
 
   /** 每个媒体逐个变成部件：notice 直接是文字；image / file 下载，任一失败只让该部件变成一行占位。 */
@@ -387,7 +387,7 @@ export function createRuntime({
     return { type: 'file', path, name: ref.name }
   }
 
-  function callInput(bubble: Bubble, quote?: Bubble): void {
+  function callInput(bubble: Bubble, quote: Bubble): void {
     try {
       const result = input(bubble, quote)
       if (result !== null && typeof result === 'object' && typeof (result as PromiseLike<unknown>).then === 'function') {

@@ -51,6 +51,14 @@ test('a private picture is one image reference; a missing download code still yi
   assert.deepEqual(missing.media, [{ kind: 'image', downloadCode: null }])
 })
 
+test('a group message with only @bot but a reply is input with an empty body; a blank replied text does not count', () => {
+  const inbound = parseInbound(groupPayload({ text: { content: '@bot', isReplyMsg: true, repliedMsg: { msgType: 'text', content: { text: 'q' } } } }), 'bot')
+  assert.ok(inbound !== null)
+  assert.equal(inbound.body, '')
+  assert.equal(inbound.quote?.text, 'q')
+  assert.equal(parseInbound(groupPayload({ text: { content: '@bot', isReplyMsg: true, repliedMsg: { msgType: 'text', content: { text: '   ' } } } }), 'bot'), null)
+})
+
 test('richText: text entries join in order, picture entries keep the array order and both type spellings', () => {
   const inbound = parseInbound(richTextPayload([
     { type: 'picture', downloadCode: 'img_1' },

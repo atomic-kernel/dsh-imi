@@ -1,6 +1,6 @@
 # Telegram backend 设计（`telegram`）
 
-> **媒体切换（2026-12）**：本 backend 已按 [backend 合同 §16](../../../../docs/design/backend-contract.md) 切为 Bubble——`input(bubble, quote?)`，入站引用作为独立 quote 气泡交给核心（不加 `> `）；`imi_backend_send(bubble)` 经 `backends/shared/src/bubble.ts` 的 `bubbleToText` 降级发送（媒体暂以占位文本代替，不记日志）。文中 `quoteBlock` / `buildQuote` / `input(quote + body)` / `send(text)` / “非字符串入参”的描述为切换前写法。**真实媒体收发的设计在 [§11](#11-媒体与引用设计2026-12-20-追加)（2026-12-20 追加）**；§11 落地后，§1 / §3 / §4 / §8 / §9 中与媒体相关的描述以 §11 为准。
+> **媒体切换（2026-12）**：本 backend 已按 [backend 合同 §16](../../../../docs/design/backend-contract.md) 切为 Bubble——`input(bubble, quote)`，入站引用作为独立 quote 气泡交给核心（不加 `> `）；`imi_backend_send(bubble)` 经 `backends/shared/src/bubble.ts` 的 `bubbleToText` 降级发送（媒体暂以占位文本代替，不记日志）。文中 `quoteBlock` / `buildQuote` / `input(quote + body)` / `send(text)` / “非字符串入参”的描述为切换前写法。**真实媒体收发的设计在 [§11](#11-媒体与引用设计2026-12-20-追加)（2026-12-20 追加）**；§11 落地后，§1 / §3 / §4 / §8 / §9 中与媒体相关的描述以 §11 为准。
 
 > 状态：已定稿并按本文件实现（`src/*.ts`、`tests/*.test.ts`、`README.md`）。
 > 依据：合同 `docs/design/backend-contract.md`、公共约定 `backends/README.md`、平台事实
@@ -202,8 +202,9 @@ bot，拿到的身份不合法说明平台响应异常）。
 1. 没有 `message`，或 `chat.type` 不是 `private` / `group` / `supergroup` → `null`。
 2. 没有 `from`、`from.is_bot === true`、`from.id === me.id` → `null`（bot 自己和其它 bot）。
 3. 私聊视为点到；群聊按 §3.3 判定，没点到 → `null`。
-4. 正文取 `text ?? caption`；群聊里剔除 `@bot`（§3.4）；`trim()` 后为空 → `null`
-   （纯图片、贴纸、服务消息、只发了 `@bot`）。
+4. 正文取 `text ?? caption`；群聊里剔除 `@bot`（§3.4）；`trim()` 后为空、没有媒体、引用块（§3.6）也没有
+   内容 → `null`（贴纸、服务消息、只发了 `@bot` 而没有回复任何消息）；只 `@bot` 回复
+   一条消息时正文为空、引用照常交给核心（`input([], quote)`）。
 5. 组装 `target`、引用块（§3.6）并返回。
 
 ### 3.3 群聊里怎样算“@ 了机器人”
@@ -305,7 +306,7 @@ function handleUpdate(update, me) {
   用户确认“已连上”和查自己 user id 的办法（§6）。
 - **放行顺序**：`allowedUsers` 过滤先于截获；截获先于窗口过滤，所以任何聊天里的命令都能重新
   固定；同一窗口重复执行也固定并发回执。
-- 剔除 `@bot` 后为空、没点到 bot、非白名单的消息既不调用 `input` 也不固定窗口。
+- 剔除 `@bot` 后为空且引用块也没有内容、没点到 bot、非白名单的消息既不调用 `input` 也不固定窗口。
 - `lastInput` 只跟随进入 `input` 的消息；命令消息只作为固定回执自身的引用对象。
 
 ## 4. 出站数据流
@@ -561,8 +562,8 @@ README 会明确写：本 backend 不渲染 Markdown，请保持 `markdown: fals
 
 | §6 条目 | 用例 | 替身 |
 |---|---|---|
-| 入站过滤 | 私聊消息进 `input`；群里 `mention`、`text_mention`、`/cmd@bot`、回复 bot 各自进 `input`；正文含 `@botname` 字样但无实体的不进；bot 自己（`is_bot`、`from.id === me.id`）不进；`edited_message`、`channel_post` 不进；非白名单用户不进且记 warn；纯图片不进，带 caption 的图片以 caption 为正文进；只发 `@bot` 时不进；`@bot` 夹在多行文本里时剔除后为空不进 | fake api 推送构造的 update |
-| 引用拼装 | 回复文本消息得到 `> 引用\n正文`；引用里的 `@bot` 保留、正文的 `@bot` 被剔除；回复无字图片时没有引用块；超过 2000 的引用被截断且不切代理对 | 同上 |
+| 入站过滤 | 私聊消息进 `input`；群里 `mention`、`text_mention`、`/cmd@bot`、回复 bot 各自进 `input`；正文含 `@botname` 字样但无实体的不进；bot 自己（`is_bot`、`from.id === me.id`）不进；`edited_message`、`channel_post` 不进；非白名单用户不进且记 warn；纯图片进，带 caption 的图片以 caption 为正文进；只发 `@bot` 且没有回复任何消息时不进，回复一条消息时 `input([], quote)`；`@bot` 夹在多行文本里时剔除后为空不进 | fake api 推送构造的 update |
+| 引用拼装 | 回复文本消息得到 `> 引用\n正文`，只 `@bot` 回复时 `input([], quote)`；引用里的 `@bot` 保留、正文的 `@bot` 被剔除；回复无字图片时没有引用块；超过 2000 的引用被截断且不切代理对 | 同上 |
 | 窗口固定 | 首条有效消息后 `send` 发往该聊天；其它聊天的消息不进 `input`；`/set-window-here` 在另一个聊天（含带话题的群）重新固定并回执到新窗口；带参数的 `/set-window-here now` 进 `input`；引用回复时的命令也算；同群两个话题是两个窗口；非白名单用户的命令被忽略；在途 `send` 期间用命令重新固定，放行在途分段后旧目标收到剩余分段、新目标收到之后的 `send` | fake api + 检查 `sendMessage` 的目标 |
 | 回执 | 文本为 `[窗口] 已固定在此处。`，目标为命令所在聊天与话题；`last-input` 时引用命令消息；`sendMessage` 失败只记 warn，窗口仍已固定；`stop` 时在途回执被放弃（`signal` 已中止，之后不再调用 `sendMessage`）；回执不调用 `input` | `sendScript` 返回失败或挂起 |
 | 发送 | 两条逻辑消息按调用顺序发出；9000 字符的消息分成 3 段、顺序不变、`join('')` 等于原文、只有第一段带 `reply_parameters`；没有输出点、未 `start`、已 `stop` 时返回 `false`；`send(42)`、`send(undefined)` 返回 `false`；500、网络错误、超时返回 `false` 且不抛；429 且 `retry_after` 在截止时间内则睡眠后重发并返回 `true`，超出截止时间返回 `false`；群聊发满 15 条后第 16 条等待虚拟时间，等不到则 `false`；请求不响应中止时，虚拟时钟推进到截止时间后 `send` 返回 `false`，替身看到的 `signal` 已中止 | fake api、虚拟时钟 |
@@ -628,7 +629,7 @@ README 会明确写：本 backend 不渲染 Markdown，请保持 `markdown: fals
 |---|---|
 | `src/api.ts` | 线上类型补 `photo` / `document` / `animation` / `media_group_id` 等字段，新增 `TelegramPhotoSize`、`TelegramDocument`、`TelegramFile`、`UploadFile`；`BotApi` 新增 `getFile`、`downloadFile`、`sendPhoto`、`sendDocument`；现有 `call`（`api.ts:118-157`）拆成“发请求”与“读结果”两步，JSON 与 multipart 共用后半 |
 | `src/multipart.ts`（新；实现后已上提至 `backends/shared/src/multipart.ts`，与 dingtalk 共用） | `multipartBody(fields, file)`：手工拼 `multipart/form-data`，字节来自 `file.open()`，不碰文件系统（约 40 行，§11.6） |
-| `src/inbound.ts` | `Inbound` 新增 `media` / `quoteMedia`（`MediaRef[]`）；新增纯函数 `mediaOf(message)`；丢弃条件从 `body === ''` 改为 `body === '' && media.length === 0`（`inbound.ts:163`） |
+| `src/inbound.ts` | `Inbound` 新增 `media` / `quoteMedia`（`MediaRef[]`）；新增纯函数 `mediaOf(message)`；丢弃条件从 `body === ''` 改为 `body === '' && media.length === 0 && quote === '' && quoteMedia.length === 0`（`inbound.ts:163`） |
 | `src/runtime.ts` | `RuntimeDeps` 新增 `stage`；`handleUpdate` 改为 async 并由到达序 Promise 链驱动（§11.4）；`send(text)` 改为 `send(bubble)`；`deliver` 泛化为逐部件（§11.5）；新增常量（§11.2 末表） |
 | `src/index.ts` | `createRuntime({ …, stage })`；`imi_backend_send(bubble)` 直接 `runtime.send(bubble)`（`index.ts:45-48`），去掉 `bubbleToText` |
 | `backends/shared/src/bubble.ts` | 把私有的 `placeholder(part)`（`bubble.ts:15-17`）导出为 `mediaPlaceholder(part)` 供本 backend 复用（§11.9 拍板点 4） |
@@ -687,9 +688,11 @@ export interface Inbound {
 ```ts
 const media = mediaOf(message)                 // 纯函数，只看字段形状；入参可为 undefined → []
 const body = …现有剔除 @bot + trim…
-if (body === '' && media.length === 0) return null
 const quoted = message.reply_to_message ?? message.external_reply   // 只展开直接被引用的一条
-return { body, quote: quotedText(message), quoteMedia: mediaOf(quoted), media, … }
+const quote = quotedText(message)             // 引用在判空之前先算：正文空但引用有内容也是输入
+const quoteMedia = mediaOf(quoted)
+if (body === '' && media.length === 0 && quote === '' && quoteMedia.length === 0) return null
+return { body, quote, quoteMedia, media, … }
 ```
 
 `mediaOf(message)` 的规则（顺序即优先级）：
@@ -709,8 +712,8 @@ return { body, quote: quotedText(message), quoteMedia: mediaOf(quoted), media, �
 | 照片 + caption | caption 剔 `@bot` | `[image]` | `[text, image]` | 文字在前，理由见下 |
 | 文件（非 `image/*`）+ caption | caption | `[file]` | `[text, file]` | 文件经 `stage` 得 `path` |
 | `document` 的 `mime_type` 为 `image/png` 等 | caption | `[image]` | `[text, image]` | 由核心嗅探魔数；`image/svg+xml` 之类核心会拒 → 核心占位 `[图片 #k: 未入库]` |
-| 动图（`animation` + `document`），无 caption | `''` | `[]` | 忽略（`null`） | |
-| 语音 / 视频 / 视频消息 / 音频 / 贴纸，无 caption | `''` | `[]` | 忽略 | |
+| 动图（`animation` + `document`），无 caption | `''` | `[]` | 忽略（`null`；带引用时 `input([], quote)`） | |
+| 语音 / 视频 / 视频消息 / 音频 / 贴纸，无 caption | `''` | `[]` | 忽略（带引用时 `input([], quote)`） | |
 | 以上任一 + caption | caption | `[]` | `[text]` | 只用 caption |
 | 相册（`media_group_id` 相同的 N 条） | 每条各自的 caption（通常只有一条有） | 每条各自 | N 次 `input`，按 update 顺序 | 不合并 |
 | caption 恰为 `/set-window-here`（可带图） | `/set-window-here` | — | 不调 `input` | 在 `handleUpdate` 第 2 步被截获（§3.7），媒体不下载 |
@@ -1017,7 +1020,7 @@ export function multipartBody(fields: ReadonlyArray<readonly [string, string]>,
 
 | 文件 | 用例 |
 |---|---|
-| `inbound.test.ts` | §11.3 表格逐行：照片 → `[image]` + `mediaType: 'image/jpeg'`、无 `name`；`photo` 空数组 → `[]`；`document` `image/png` → image 带 `name`/`mediaType`；其它 document → file，`name` 缺省取 `file_unique_id`；`animation` + `document` → `[]`；`voice` + caption → `body` 为 caption、`media: []`；无 caption 的不支持类型 → `null`；caption 的 `@bot` 剔除；`quoteMedia` 取自 `reply_to_message`，其次 `external_reply`；`body === ''` 且有媒体 → 不是 `null` |
+| `inbound.test.ts` | §11.3 表格逐行：照片 → `[image]` + `mediaType: 'image/jpeg'`、无 `name`；`photo` 空数组 → `[]`；`document` `image/png` → image 带 `name`/`mediaType`；其它 document → file，`name` 缺省取 `file_unique_id`；`animation` + `document` → `[]`；`voice` + caption → `body` 为 caption、`media: []`；无 caption 的不支持类型 → `null`；caption 的 `@bot` 剔除；`quoteMedia` 取自 `reply_to_message`，其次 `external_reply`；`body === ''` 且有媒体、或引用有内容 → 不是 `null`；只 @机器人 回复一条消息 → `body: ''`、quote 非空 |
 | `runtime-inbound.test.ts` | 私聊照片 → `input([{ type:'image', data, mediaType:'image/jpeg' }])`，字节等于 fake 下载内容；文件 → `stageCalls[0]` 有 2 个 chunk、`path` 为 fake 返回值、`input` 在 `stage` resolve 之后才调用；caption + 照片 → `[text, image]`；纯照片 → `[image]`；回复照片 → `quotes[0]` 为 `[image]` 或 `[text, image]`；两条 update，第一条带文件且下载被 deferred 卡住、第二条纯文本 → `input` 顺序仍是到达序；`getFile` 400 / 下载非 2xx / `stage` reject → 占位文字且同消息文字照常、warn 含原因；`file_size` 超限不调 `getFile`；非白名单用户、其它窗口、未点到的群消息、`/set-window-here` + 照片 → `getFileCalls` 为空；`stop` 时在途下载 → 不再 `input` |
 | `runtime-send.test.ts` | `[text, image, text, file, text]` → `sendMessage`、`sendPhoto(caption)`、`sendDocument(caption)`，`reply_parameters` 只在第一条（媒体开头时挂在 `sendPhoto` 上）；caption 1025 字符 → 媒体无 caption、文字分段单独发；`sendMedia` 抛 400 → `sendMessage('[图片 未发送]\n<caption>')` 且 `send` 返回 `true`；`stat` ENOENT（路径不存在）→ 占位且 `mediaCalls` 为空；`mediaCalls[0].file.size` 等于测试文件自身的 `stat`（用 `helpers.ts` 的路径，不写磁盘），脚本 `open()` 读到的字节数等于 `size`；媒体 429 → 等 `retry_after` 后重发且 `open()` 被再次调用；群预算：媒体各占一个槽位；截止时间随媒体数增加（虚拟时钟推进 60 s 后带一个媒体的在途 `send` 仍未放弃）；`stop` 中止在途上传（`signal.aborted`）；`send([])` → `true`，`send('x')` → `false`；现有文字用例全部保留 |
 | `api.test.ts` | `getFile` POST `{ file_id }` 到 `/bot<token>/getFile`；`downloadFile` GET `/file/bot<token>/<file_path>` 并原样返回 `response.body`，非 2xx → `BotApiError` 带 `status`，错误信息不含 token；`sendPhoto` / `sendDocument`：`init.duplex === 'half'`，`init.headers['content-length']` 等于 body 实际字节数，`new Response(init.body, { headers: init.headers }).formData()` 解析出 `chat_id`、文件（`name` / `size` / `type`）、`caption`、`reply_parameters`（JSON 字符串）、`message_thread_id`，字段名分别是 `photo` / `document`；不带可选字段时不出现；429 在上传路径同样归一化 `status` / `retryAfter`；`open()` 只被调用一次 |

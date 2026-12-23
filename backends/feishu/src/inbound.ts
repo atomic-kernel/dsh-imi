@@ -26,9 +26,9 @@ export interface Inbound {
   readonly messageId: string
   /** 话题根消息 id（事件带 root_id 时）；没有为 null。 */
   readonly rootId: string | null
-  /** 文字段以 \n 连接、已剔除机器人的 @ 占位符、已 trim：只供命令识别与空判。 */
+  /** 文字段以 \n 连接、已剔除机器人的 @ 占位符、已 trim：只供命令识别。 */
   readonly text: string
-  /** 按出现顺序的段（文字段与媒体引用交错）；空数组不会出现。 */
+  /** 按出现顺序的段（文字段与媒体引用交错）；正文为空（只 @bot + 引用）时为空数组，此时 quoteId 非 null，是否有效由 runtime 回读引用后决定。 */
   readonly segments: readonly Seg[]
   /** 被引用消息的 id；没有引用为 null。 */
   readonly quoteId: string | null
@@ -268,7 +268,8 @@ export function quoteSegments(item: unknown): readonly Seg[] | null {
  * 过滤一条 `im.message.receive_v1` 事件。
  *
  * 只接受用户发来的文本 / 图片 / 文件 / 富文本消息：私聊全部接受；其它聊天类型要求 mentions 里包含机器人
- * （未确认的 `chat_type` 取值按群处理）。然后按 allowedUsers 过滤，最后把 content 切成段；既没有文字也没有媒体则拒绝。
+ * （未确认的 `chat_type` 取值按群处理）。然后按 allowedUsers 过滤，最后把 content 切成段；既没有文字、媒体也没有引用则拒绝。
+ * 只 @bot 加引用（段为空但带 quoteId）也放行，是否有效由 runtime 回读引用后决定。
  *
  * @returns 通过时带一条 Inbound；否则带拒绝原因（白名单外时附发送者 open_id，便于记日志）。
  */
@@ -300,7 +301,9 @@ export function parseInbound(
   }
 
   const segments = contentSegments(type, message.content, mentions, botOpenId)
-  if (segments.length === 0) return { ok: false, reason: 'empty', senderId }
+  const quoteId = quoteIdOf(message, messageId)
+  // 既没有文字也没有媒体也没有引用：拒绝。
+  if (segments.length === 0 && quoteId === null) return { ok: false, reason: 'empty', senderId }
 
   return {
     ok: true,
@@ -311,7 +314,7 @@ export function parseInbound(
       rootId: nonEmpty(message.root_id),
       text: joinText(segments),
       segments,
-      quoteId: quoteIdOf(message, messageId),
+      quoteId,
     },
   }
 }

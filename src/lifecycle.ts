@@ -242,18 +242,19 @@ export async function createRuntime({ ctx, raw, core, modules }: {
     step(() => machine?.sendRealtime(text), 'event loop error bubble')
   }
 
-  /** backend input 回调（backend-contract §2）：同步入队、永不 reject；非法气泡 warn + 忽略，暂存文件都删。 */
-  function inputCallback(bubble: unknown, quote?: unknown): void {
+  /** backend input 回调（backend-contract §2）：两参必填（`[]` = 空），同步入队、永不 reject；
+   *  非法气泡 / 缺 quote warn + 忽略，暂存文件都删。 */
+  function inputCallback(bubble: unknown, quote: unknown): void {
     if (closed) {
       stage.discardStaged(bubble, quote)
       return
     }
-    if (!isBubble(bubble) || (quote !== undefined && !isBubble(quote))) {
+    if (!isBubble(bubble) || !isBubble(quote)) {
       stage.discardStaged(bubble, quote)
       warn('dsh-imi: input callback expects a bubble; ignored')
       return
     }
-    events.push({ type: 'inbound', bubble, quote: quote ?? [] })
+    events.push({ type: 'inbound', bubble, quote })
   }
 
   const loop = modules.createEventLoop({

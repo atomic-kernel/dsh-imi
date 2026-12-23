@@ -1,6 +1,6 @@
 # feishu backend 设计
 
-> **媒体切换（2026-12）**：本 backend 已按 [backend 合同 §16](../../../../docs/design/backend-contract.md) 切为 Bubble——`input(bubble, quote?)`，入站引用作为独立 quote 气泡交给核心（不加 `> `）；`imi_backend_send(bubble)` 由 runtime 逐部件发送（§13：文字分段、媒体流式上传、失败原位占位）。文中 `quoteBlock` / `buildQuote` / `input(quote + body)` / `send(text)` / “非字符串入参”的描述为切换前写法。
+> **媒体切换（2026-12）**：本 backend 已按 [backend 合同 §16](../../../../docs/design/backend-contract.md) 切为 Bubble——`input(bubble, quote)`，入站引用作为独立 quote 气泡交给核心（不加 `> `）；`imi_backend_send(bubble)` 由 runtime 逐部件发送（§13：文字分段、媒体流式上传、失败原位占位）。文中 `quoteBlock` / `buildQuote` / `input(quote + body)` / `send(text)` / “非字符串入参”的描述为切换前写法。
 >
 > **媒体与引用（2026-12-20 追加）**：图片 / 文件的收发与「引用带图」的设计在 [§13](#13-媒体与引用设计2026-12-20-追加)（事实依据见
 > [研究 §9](../research/feishu.md#9-媒体与引用开放平台事实与参考2026-12-20-补查)）。§13 已实现：§1「不支持」里的「入站富文本 `post`、图片、文件」
@@ -176,7 +176,8 @@ function onReceive(event: unknown): undefined {
 1. `await identity()` 取机器人身份；取不到则放弃本条消息。
 2. `parseInbound`：过滤并解析；被拒绝的消息丢弃（白名单外的记一条 info）。
 3. 正文不是 `/set-window-here` 且带引用时，回读被引用消息（限时 2 秒，§4.5）。命令用不上引用块，跳过回读，
-   回执也就不会被回读拖延。
+   回执也就不会被回读拖延。正文为空时这条消息是否有效取决于引用，所以回读提前到固定窗口之前（只读 API、
+   不下载、不留暂存文件）：引用没有内容就不算有效输入，不固定窗口，静默丢弃。
 4. 调用同步的 `dispatch`（§4.6）。
 
 - SDK 不保证 handler 的执行顺序，`input` 的调用顺序完全由这条链决定：先到的消息先 `dispatch`。
@@ -205,7 +206,7 @@ function onReceive(event: unknown): undefined {
 按顺序，任一不满足即拒绝：
 
 1. `event.message` 与 `event.sender` 是对象。
-2. `message.message_type === 'text'`。其它类型（含 `post`）不支持。
+2. `message.message_type` ∈ {`text`, `post`, `image`, `file`}（§13.3）。其它类型不支持。
 3. `sender.sender_type === 'user'`。机器人（包括本机器人）发出的消息、系统事件由此排除。
 4. `sender.sender_id.open_id`、`message.chat_id`、`message.message_id` 都是非空字符串。
 5. `chat_type === 'p2p'`，或 `chat_type === 'group'` 且 `message.mentions` 中存在一项满足
@@ -213,7 +214,7 @@ function onReceive(event: unknown): undefined {
    取值既不是 `p2p` 也不是 `group` 时按群处理（要求 @）：调研指出 `DH` 的代码还处理了取值 `topic`，但官方事件
    文档里没有这个取值（未确认）；按群处理是最保守的选择，即使出现也不会把整群消息都放进核心。
 6. `allowedUsers` 为空，或包含该 `open_id`。
-7. 解析 `message.content`（JSON 字符串）得到 `text`，用 `stripMentions` 处理后 `trim()` 非空。
+7. 解析 `message.content`（JSON 字符串）得到 `text`，用 `stripMentions` 处理后 `trim()` 非空；为空时要有媒体或引用（只 @bot 回复一条消息）。
 
 `stripMentions`：飞书把 @ 替换成占位符 `@_user_N`，身份在 `mentions[].key` 里 [S43]。
 
@@ -554,8 +555,8 @@ backend 的对应关系：
 
 | 要求 | 测法 |
 |---|---|
-| 入站过滤：私聊、群里真正 @bot、bot 自己的消息、非白名单用户、没有正文的消息；剔除 @bot 后为空 | 逐类 `emit`，断言 fake `input` 收到的调用列表；`@所有人`、只 @ 他人、`sender_type: bot`、`message_type: image/post`、空白正文、只 @bot 均为空；`@bot hello @other` 得到 `hello @Other`；正文里的 `@_all` 变成 `@所有人`；同时出现 `@_user_1` 与 `@_user_10` 时后者不被前者的替换破坏 |
-| 引用拼装 | `parent_id` 存在时 fake `get` 返回一段文本，断言 `input` 收到 `> 引用\n> 第二行\n正文`；`get` 抛错或挂起时只收到正文且有 warn；先发带引用的 A 再发普通的 B，`input` 顺序为 A、B；引用与群内 @bot 同时出现时，引用块里的 `@bot` 占位符原样保留，正文里的被剔除 |
+| 入站过滤：私聊、群里真正 @bot、bot 自己的消息、非白名单用户、没有正文的消息；剔除 @bot 后为空 | 逐类 `emit`，断言 fake `input` 收到的调用列表；`@所有人`、只 @ 他人、`sender_type: bot`、不支持的 `message_type`、没有媒体和引用的空白正文、只 @bot 且没有引用均为空，只 @bot 回复一条消息 → `input([], quote)`；`@bot hello @other` 得到 `hello @Other`；正文里的 `@_all` 变成 `@所有人`；同时出现 `@_user_1` 与 `@_user_10` 时后者不被前者的替换破坏 |
+| 引用拼装 | `parent_id` 存在时 fake `get` 返回一段文本，断言 `input` 收到 `> 引用\n> 第二行\n正文`；`get` 抛错或挂起时只收到正文且有 warn；先发带引用的 A 再发普通的 B，`input` 顺序为 A、B；引用与群内 @bot 同时出现时，引用块里的 `@bot` 占位符原样保留，正文里的被剔除；只 @bot 回复一条消息 → `input([], quote)`，引用回读为 null（撤回 / 卡片）时不 `input` 也不固定窗口 |
 | 窗口固定 | 首条有效消息后，其它聊天的消息不再产生 `input`；`/set-window-here` 从私聊、群、另一个话题发来时都重新固定并发一条回执；`/set-window-here foo`、`> /set-window-here`、多行文本都原样进入 `input`；非白名单用户的命令被忽略 |
 | 回执 | 文本与目标正确（普通聊天 `create`，话题 `reply` 到根消息且 `reply_in_thread: true`）；fake 返回错误或限流时只调用一次、只记 warn，固定结果不变，`send` 能发往新窗口 |
 | 发送 | 两次 `send` 的物理消息按调用顺序排列；三倍上限的文本被切成三段，拼接后与原文相同，最后一行完整落在最后一段；没有输出点、未 `start`、已 `stop` 时返回 `false`；响应体 `code ≠ 0`、抛网络错误、挂起超过 `sendTimeoutMs` 都返回 `false` 且不抛异常；空字符串返回 `true` 且不调用平台 |
@@ -625,7 +626,7 @@ backend 的对应关系：
 1. **一条消息一次 `input`，不合并**；`post` 富文本里的 text / img 段按出现顺序成为同一气泡的部件（飞书原生的交错形态，直接映射）。
 2. **入站**：`image`（`image_key`）→ `im.messageResource.get`（`type: 'image'`）→ 字节 → `{ type:'image', data, mediaType? }`（mime 从响应头
    取，取不到留空由核心嗅探）；`file`（`file_key`）→ 同 API `type: 'file'` → 流 → `context.stage(name, stream)` → `{ type:'file', path, name }`；
-   `post` 里的 `img` 同 image；`interactive` 卡片、`audio` / `media` / `sticker` / `share_chat` 等整条忽略，不进输入（拍板点 3；被引用消息是卡片时省略 quote）。
+   `post` 里的 `img` 同 image；`interactive` 卡片、`audio` / `media` / `sticker` / `share_chat` 等整条忽略，不进输入（拍板点 3；被引用消息是卡片时 quote 为 `[]`）。
 3. **引用**：沿用现有方式（`parent_id` → `root_id` → `message.get` 回读）；被引用消息的 `image_key` / `file_key` 同样下载进 quote 气泡。
 4. **出站**：image → 上传 `im/v1/images`（`image_type: 'message'`）→ `image_key` → `msg_type: 'image'` 单发；file → 上传 `im/v1/files`
    （`file_type` 按扩展名映射，未知用 `stream`）→ `file_key` → `msg_type: 'file'` 单发；text 照常。飞书 image / file 消息没有 caption，
@@ -705,7 +706,8 @@ export interface Runtime { start(): void; stop(): void; send(bubble: unknown): P
 
 ```ts
 const segments = contentSegments(message.message_type, message.content, mentions, botOpenId)
-if (segments.length === 0) return { ok: false, reason: 'empty', senderId }
+const quoteId = quoteIdOf(message, messageId) // 没有段但有引用时放行：引用有没有内容要到 runtime 回读后才知道
+if (segments.length === 0 && quoteId === null) return { ok: false, reason: 'empty', senderId }
 const text = joinText(segments)          // 文字段以 \n 连接；只有媒体时为 ''
 ```
 
@@ -771,21 +773,27 @@ async function deliver(event: unknown): Promise<void> {
   if (inbound.text === SET_WINDOW_HERE) {                                   // 引用拼装之前的正文
     pin = target; routeMessageId = anchorOf(inbound); sendReceipt(target, routeMessageId); return
   }
-  if (pin !== null && !sameWindow(pin, target)) return                       // 其它聊天：静默忽略
+  if (pin !== null && !sameWindow(pin, target)) return                       // 其它聊天：静默忽略，不回读
+  // 正文为空的消息是否有效取决于引用：先回读（只读 API，不下载、不留暂存文件），没有内容就不固定窗口
+  let quoted: readonly Seg[] | null = null
+  if (inbound.segments.length === 0) {
+    quoted = await loadQuote(inbound.quoteId)                                // parseInbound 保证此时 quoteId 非 null
+    if (quoted === null) return                                              // 撤回 / 卡片 / 回读失败，或 stop 中途打断
+  }
   if (pin === null) pin = target                                             // 首条有效输入自动固定
   routeMessageId = anchorOf(inbound)
   // ---- 全部过滤通过后才回读、下载（合同 §16）----
-  const quoted = inbound.quoteId !== null ? await loadQuote(inbound.quoteId) : null
+  quoted ??= inbound.quoteId === null ? null : await loadQuote(inbound.quoteId) // 正文非空的消息在这里才回读
   if (stopped) return
   const bubble = await bubbleOf(inbound.segments, inbound.messageId)
   const quote = quoted === null ? [] : await bubbleOf(quoted, inbound.quoteId!)
-  if (stopped || bubble.length === 0) return
+  if (stopped || (bubble.length === 0 && quote.length === 0)) return
   callCore(bubble, quote.length === 0 ? undefined : quote)
 }
 ```
 
 - `loadQuote`（§4.5）不变：`message.get` 限时 2 秒，取 `data.items[0]`，改调 `quoteSegments`；失败 / 超时 / `code !== 0` 的日志也不变。
-- 下载失败的部件留在气泡里当占位文字，所以 `bubble.length === 0` 只在 `stop` 中途打断时出现。
+- 下载失败的部件留在气泡里当占位文字，所以 `bubble.length === 0` 只在 `stop` 中途打断、或只 `@bot` 回复一条消息（正文空、引用有内容）时出现；后者靠 quote 进核心。
 
 **段 → 气泡**：
 
@@ -868,8 +876,8 @@ async function openResource(messageId: string, ref: MediaRef): Promise<{ stream:
   文字段放在前面，媒体引用跟在后面；既无文字也无媒体 → `null`。
 - 下载用**被引用消息的 `message_id`**（`file_key` 必须与 `message_id` 匹配 [S59]）：`bubbleOf(quoted, inbound.quoteId)`。
 - 结果形状：引用纯文字 → `input(正文, [text])`；引用一张图 → `input(正文, [image])`；引用 post「看这个 + 图」→ `[text, image]`；引用文件 →
-  `[file]`；引用里的媒体下载失败 → quote 里一行占位（模型看到 `> [图片: 平台不支持下载]`）；引用卡片 → 省略 `quote`；引用 `merge_forward` /
-  `audio` 等 → 省略 `quote`。
+  `[file]`；引用里的媒体下载失败 → quote 里一行占位（模型看到 `> [图片: 平台不支持下载]`）；引用卡片 → `quote` 为 `[]`；引用 `merge_forward` /
+  `audio` 等 → `quote` 为 `[]`。
 - 引用里的媒体是**被引用消息**的内容，不与本条消息的媒体合并；两者各自下载、各占气泡里的部件。
 
 ### 13.6 出站：`send(bubble)` 逐部件
@@ -984,7 +992,7 @@ async function upload(kind: 'image' | 'file', stream: Readable, name: string, ti
 | 入站 | `sticker` / `audio` / `media` / `share_*` / `merge_forward`；卡片（`interactive`） | 整条忽略 | 无 |
 | 入站 | 群里 `image` / `file` 消息（无 `mentions`） | `'not-addressed'`，忽略 | 无 |
 | 入站 | 引用的媒体下载失败 | quote 里一行占位文字 | 模型看到 `> [图片: 平台不支持下载]` |
-| 入站 | 被引用消息已撤回（`deleted`）或类型不支持 | 省略 `quote`，不记日志 | 模型只看到正文 |
+| 入站 | 被引用消息已撤回（`deleted`）或类型不支持 | `quote` 为 `[]`，不记日志 | 模型只看到正文 |
 | 入站 | `stop` 时在途下载 | `destroy`，不再 `input`；已 `stage` 的文件由核心 shutdown 时随进程目录删除 | 无 |
 | 出站 | `stat` 读不到（ENOENT）、0 字节、超过 10 MB / 30 MB | 占位，不发请求 | `[图片 未发送]` / `[文件 <name> 未发送]`；日志 warn |
 | 出站 | 上传被平台拒绝（`234006` / `234011` / `234039` / `234007` / `99991672`） | 记 warn（错误码 + 提示），占位继续，`send` 返回 `true` | 同上 |
@@ -1014,7 +1022,7 @@ async function upload(kind: 'image' | 'file', stream: Readable, name: string, ti
 | 文件 | 用例 |
 |---|---|
 | `inbound.test.ts` | §13.3 表格逐行：`text` → `[text]`；`image` → `[{kind:'image', key}]`，`image_key` 空 → `'empty'`；`file` → `[{kind:'file', key, name}]`，`file_name` 缺省 `'file'`；post 顶层与 `zh_cn` 包装两种形状解析结果相同；`title` 成第一段；`[text, img]` / `[img, text]` / `[text, img, text]` 的段顺序；相邻两段文字在 `text` 里以 `\n` 相连；`a` 有 `href` → `[text](href)`、无 `href` → `text`；`at` 的 `@_user_1` 在群里被剔除、`@_user_2` 变 `@名字`；`media` / `emotion` / `hr` 跳过；未知 `tag` 有 `text` 则取；卡片 / `audio` / `sticker` / `merge_forward` → `'unsupported'`；群里 `image` 消息 → `'not-addressed'`；`quoteSegments`：`deleted: true` → `null`，卡片 → `null`，`msg_type: 'image'` → `[image]`，post → 文字 + 媒体，2000 字符截断保留，`merge_forward` → `null` |
-| `runtime.test.ts`（入站） | 私聊图片 → `input([{ type:'image', data, mediaType: 'image/png' }])`，字节等于 fake 的两个 chunk 拼接；私聊文件 → `stageCalls[0]` 有 2 个 chunk、`name` 为 `file_name`、`input` 在 `stage` resolve 之后才调用、气泡为 `[{ type:'file', path, name }]`；`[text, img]` → `[text, image]`；两张图第二张失败 → `[image, text('[图片: 平台不支持下载]')]`；`resources` 脚本抛 AxiosError（`response.data` 是含 `{"code":234037}` 的流）→ 占位且 warn 含 `234037`；下载正文挂起超过 60 s → 占位；`stage` reject → 占位；引用图片 → `quotes[0]` 为 `[image]`，`resources` 记录的 `message_id` 是 `parent_id`；引用 post → `[text, image]`；引用已撤回 / 卡片 → `quotes[0]` 为 `undefined` 且无 warn；两条消息第一条带文件且下载被 deferred 卡住、第二条纯文本 → `input` 顺序仍是到达序；非白名单用户、其它窗口、`/set-window-here` + 图片 → `resources` 调用为空；`stop` 时在途下载 → 流被 `destroy`、不再 `input` |
+| `runtime.test.ts`（入站） | 私聊图片 → `input([{ type:'image', data, mediaType: 'image/png' }])`，字节等于 fake 的两个 chunk 拼接；私聊文件 → `stageCalls[0]` 有 2 个 chunk、`name` 为 `file_name`、`input` 在 `stage` resolve 之后才调用、气泡为 `[{ type:'file', path, name }]`；`[text, img]` → `[text, image]`；两张图第二张失败 → `[image, text('[图片: 平台不支持下载]')]`；`resources` 脚本抛 AxiosError（`response.data` 是含 `{"code":234037}` 的流）→ 占位且 warn 含 `234037`；下载正文挂起超过 60 s → 占位；`stage` reject → 占位；引用图片 → `quotes[0]` 为 `[image]`，`resources` 记录的 `message_id` 是 `parent_id`；引用 post → `[text, image]`；引用已撤回 / 卡片 → `quotes[0]` 为 `undefined` 且无 warn；只 @bot 回复一条消息 → `bubbles[0]` 为 `[]`、`quotes[0]` 非空且固定窗口，引用回读为 null → 不 `input` 也不固定窗口；两条消息第一条带文件且下载被 deferred 卡住、第二条纯文本 → `input` 顺序仍是到达序；非白名单用户、其它窗口、`/set-window-here` + 图片 → `resources` 调用为空；`stop` 时在途下载 → 流被 `destroy`、不再 `input` |
 | `runtime.test.ts`（出站） | `[text, image, text, file]` → 四条物理消息：`text`、`msg_type: 'image'` + `image_key`、`text`、`msg_type: 'file'` + `file_key`，顺序不变；`uploads[0]` 的 `stream` 为 true、`bytes` 等于测试文件（`helpers.ts` 自身路径）的 `stat` 大小、`chunks > 1`；`file_name` 等于 `name`，`file_type`：`.pdf` → `pdf`、`.mp4` → `stream`、无扩展名 → `stream`；`image.create` 抛 AxiosError → `msg_type: 'text'` 的 `[图片 未发送]` 且 `send` 为 `true`；`code: 234006` → 占位且 warn 含 `234006`；`stat` ENOENT → 占位且 `uploads` 为空；超过 30 MB（用 `stat` 的 fake 或一个大稀疏文件）→ 占位且 `uploads` 为空；上传挂起超过 `MEDIA_TIMEOUT_MS` → 占位且流被 `destroy`（fake 记录的流 `errored` 为 `upload finished`）；话题窗口：image 消息走 `reply` 且 `reply_in_thread: true`；截止时间随媒体数增加（虚拟时钟推进 60 s 后带一个媒体的在途 `send` 仍未放弃）；`stop` 中止在途上传；`send([])` → `true`，`send('x')` → `false`；现有文字用例全部保留 |
 | `outbound.test.ts` | `mediaBody('image', k)` / `mediaBody('file', k)` 的 JSON；`fileTypeFor` 的四个扩展名与 `stream` 回退；`messageBody` 不变 |
 | `index.test.ts` | 缺 `stage` 抛错（已有）；`createRuntime` 收到 `stage`；`imi_backend_send` 对非数组返回 `false` |
@@ -1029,7 +1037,7 @@ async function upload(kind: 'image' | 'file', stream: Readable, name: string, ti
    否决的备选：维持单一 `sendTimeoutMs`（默认 30 s）——慢链路上 30 MB 必然超时成 `[文件 … 未发送]`。
 2. **入站图片不设本地 cap**：删去 `IMAGE_MAX_BYTES`，整读交给 DSH 兜底（单图 50 MiB 由 DSH 拒绝 → 核心占位 `[图片 #k: 未入库]`）；平台上限 100 MB。
    否决的备选：本地 50 MiB cap——多一个常量与一条中止路径。
-3. **卡片整条忽略**：不做 `cardText`，`interactive` 与 `sticker` 同列拒绝 `'unsupported'`；被引用消息是卡片时省略 quote（回读逻辑不变，取不到文字 / 媒体就没有 quote）。
+3. **卡片整条忽略**：不做 `cardText`，`interactive` 与 `sticker` 同列拒绝 `'unsupported'`；被引用消息是卡片时 quote 为 `[]`（回读逻辑不变，取不到文字 / 媒体就没有 quote）。
    否决的备选：最小 `cardText`（标题 + 一层文本组件，约 25 行）。
 4. **post 的 `a` 节点**：`[text](href)`（与 text 消息入站的链接形态一致，保留链接）。否决的备选：只取 `text`（dsh-im 做法），模型看不到 URL。
 5. **群里的 `image` / `file` 消息没有 `mentions`**：不触发（平台限制，README 已注明）；post 里的 @bot 照现有规则剔除。

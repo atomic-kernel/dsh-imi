@@ -1,6 +1,6 @@
 // 入站 admission（media.md §4.3）：把气泡（quote + 正文）里的图片 / 文件经 ctx.attachments 入库，
 // 产出投递给宿主的 UserMessage.content。字节与归一化都由 DSH 持有，本模块只做逐部件映射：
-//   text  → quote 的每行加 `> `（正文原样）
+//   text  → quote 的文字：正文为空时原样、否则每行加 `> `（正文原样）
 //   image → 魔数嗅探 → saveImage，逐张 try/catch，失败只占位该张（一张坏图不拖累同消息的好图）
 //   file  → createReadStream → saveFileStream（逐 chunk，不聚合），入库成功或失败后都 unlink 暂存文件
 // 占位文案交给模型（[图片 #k: 未入库] / [文件 <name>: 未入库]），原因只记日志，调用方按 failed 另回提示。
@@ -39,7 +39,7 @@ export function sniffImageMediaType(data: Uint8Array): ImageMediaType | undefine
 }
 
 export interface Admitted {
-  /** 投递给宿主的消息内容（quote 已加 `> `、相邻 text 已合并）。 */
+  /** 投递给宿主的消息内容（quote 已按正文是否为空决定加不加 `> `、相邻 text 已合并）。 */
   content: UserContent
   /** 未入库的附件数（图片 + 文件）。 */
   failed: number
@@ -66,10 +66,12 @@ export async function admitBubble(attachments: AttachmentService, quote: Bubble,
     logger.warn('[dsh-imi:input] attachment not admitted: %s', reasonOf(reason))
   }
 
+  // 正文为空（只 @bot + 引用）时引用就是用户要说的话，不加 `> `；有正文时引用每行加 `> `。
+  const quoted = bubble.length === 0 ? (line: string) => line : blockquote
   for (const [index, part] of [...quote, ...bubble].entries()) {
     if (part.type === 'text') {
-      // 引用文字每行加 `> `；backend 的旧 quote 可能带尾换行，先 trimEnd。
-      raw.push(text(index < quote.length ? blockquote(part.text.trimEnd()) : part.text))
+      // 引用文字按 quoted 处理；backend 的旧 quote 可能带尾换行，先 trimEnd（两种形态都去）。
+      raw.push(text(index < quote.length ? quoted(part.text.trimEnd()) : part.text))
     } else if ('data' in part) {
       imageNo += 1
       const mediaType = sniffImageMediaType(part.data) ?? part.mediaType

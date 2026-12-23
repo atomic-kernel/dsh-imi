@@ -307,12 +307,12 @@ export interface Fixture {
   logger: ReturnType<typeof silentLogger>
   /** Every bubble handed to input, raw. */
   bubbles: Bubble[]
-  /** The quote bubble of each input, or undefined when there was none. */
-  quoteBubbles: Array<Bubble | undefined>
+  /** The quote bubble of each input; `[]` when there was none (quote is always an array). */
+  quoteBubbles: Bubble[]
   /** 正文文本（每条气泡经 bubbleToText）。 */
   inputs: string[]
-  /** 每条气泡的引用文本（经 bubbleToText）；没有引用时 undefined。 */
-  quotes: Array<string | undefined>
+  /** 每条气泡的引用文本（经 bubbleToText）；没有引用时 ''。 */
+  quotes: string[]
   /** Every fake stage call: the name and the exact chunks the download stream yielded. */
   stageCalls: Array<{ name: string; chunks: Uint8Array[] }>
   /** Resolves once input() has been called once more; for chains that outlast settle(). */
@@ -325,12 +325,12 @@ export function makeFixture(options: {
   apiOptions?: Parameters<typeof createFakeApi>[0]
   clock?: FakeClock
   logger?: ReturnType<typeof silentLogger>
-  input?: (bubble: Bubble, quote?: Bubble) => unknown
+  input?: (bubble: Bubble, quote: Bubble) => unknown
   /** Replaces the fake stage. */
   stage?: StageFn
 } = {}): Fixture {
   const bubbles: Bubble[] = []
-  const quoteBubbles: Array<Bubble | undefined> = []
+  const quoteBubbles: Bubble[] = []
   const stageCalls: Fixture['stageCalls'] = []
   const inputWaiters: Array<() => void> = []
   const api = options.api ?? createFakeApi(options.apiOptions)
@@ -345,7 +345,7 @@ export function makeFixture(options: {
   const runtime = createRuntime({
     config: baseConfig(options.config),
     logger,
-    input: options.input ?? ((bubble: Bubble, quote?: Bubble) => {
+    input: options.input ?? ((bubble: Bubble, quote: Bubble) => {
       bubbles.push(bubble)
       quoteBubbles.push(quote)
       inputWaiters.splice(0).forEach((resolve) => resolve())
@@ -364,8 +364,8 @@ export function makeFixture(options: {
     get inputs() {
       return bubbles.map(bubbleToText)
     },
-    get quotes() {
-      return quoteBubbles.map((quote) => (quote === undefined ? undefined : bubbleToText(quote)))
+    get quotes(): string[] {
+      return quoteBubbles.map(bubbleToText)
     },
     stageCalls,
     nextInput: () => new Promise<void>((resolve) => inputWaiters.push(resolve)),

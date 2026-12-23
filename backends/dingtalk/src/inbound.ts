@@ -103,7 +103,8 @@ export function parseInbound(message: unknown, botName: string | null = null): I
 
   // 只在群聊里剔除 @名字；之后统一去掉首尾空白。
   const body = (group ? stripBotMention(rawBody, botName) : rawBody).trim()
-  if (body === '' && media.length === 0) return null // 只 @ 不说话、只发表情、无转写的语音
+  const quote = quoteOf(message)
+  if (body === '' && media.length === 0 && quote === null) return null // 只 @ 不说话、只发表情、无转写的语音（引用也没内容）
   const conversationId = nonEmpty(prop(message, 'conversationId'))
   if (conversationId === null) return null
 
@@ -113,7 +114,7 @@ export function parseInbound(message: unknown, botName: string | null = null): I
     senderId,
     body,
     media,
-    quote: quoteOf(message),
+    quote,
     webhook: typeof rawWebhook === 'string' ? rawWebhook.trim() : '',
     expiresAt: expiryOf(prop(message, 'sessionWebhookExpiredTime')),
     group,

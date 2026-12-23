@@ -224,6 +224,23 @@ test('inbound: a message that is only the bot mention is dropped', () => {
   assert.equal(normalizeInbound(groupUpdate({ text: padded, entities: [mention(padded)] }), BOT), null)
 })
 
+test('inbound: a bare @bot replying to a message is input with an empty body and the reply as quote; a blank quote does not count, quoted media does', () => {
+  const body = `@${BOT.username}`
+  const group = { id: -100500, type: 'supergroup' }
+  const replied = normalizeInbound(groupUpdate({ text: body, entities: [mention(body)], message: { reply_to_message: { message_id: 9, chat: group, text: 'q' } } }), BOT)
+  assert.equal(replied?.body, '')
+  assert.equal(replied?.quote, 'q')
+  assert.equal(normalizeInbound(groupUpdate({ text: body, entities: [mention(body)], message: { reply_to_message: { message_id: 9, chat: group, text: '\u2005' } } }), BOT), null)
+  const media = normalizeInbound(groupUpdate({ text: body, entities: [mention(body)], message: { reply_to_message: { message_id: 9, chat: group, photo: [{ file_id: 'q', file_size: 10 }] } } }), BOT)
+  assert.equal(media?.body, '')
+  assert.equal(media?.quote, '')
+  assert.deepEqual(media?.quoteMedia, [{ kind: 'image', fileId: 'q', mediaType: 'image/jpeg', size: 10 }])
+  // Replying to the bot's own message with nothing else is addressed by the reply; the bot's text becomes the quote.
+  const toBot = normalizeInbound(groupUpdate({ text: null, message: { reply_to_message: { message_id: 9, chat: group, from: { id: BOT.id, is_bot: true }, text: 'earlier' } } }), BOT)
+  assert.equal(toBot?.body, '')
+  assert.equal(toBot?.quote, 'earlier')
+})
+
 test('inbound: bots never produce input: other bots, the bot itself, a missing sender', () => {
   const otherBot = groupUpdate({ message: { from: { id: 999, is_bot: true, first_name: 'B' } } })
   assert.equal(normalizeInbound(otherBot, BOT), null)

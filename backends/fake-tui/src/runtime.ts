@@ -34,7 +34,7 @@ export interface Runtime {
 export interface RuntimeOptions {
   config: BackendConfig
   logger: Logger
-  input: (bubble: Bubble, quote?: Bubble) => unknown
+  input: (bubble: Bubble, quote: Bubble) => unknown
   /** Test seam; defaults to the real chat client. */
   createClient?: (options: ChatClientOptions) => ChatClient
   /** Test seam; a logical message (all its segments) must be sent within this budget. */
@@ -65,7 +65,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
   // The pinned window, written only by the bootstrap and by /set-window-here.
   let pin: Target | null = null
 
-  function callInput(bubble: Bubble, quote?: Bubble): void {
+  function callInput(bubble: Bubble, quote: Bubble): void {
     try {
       const result = input(bubble, quote)
       if (result instanceof Promise) result.catch((error) => logger.warn(`${TAG} 核心输入处理失败：${errorReason(error)}`))
@@ -94,7 +94,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     }
     if (!message.mentions.includes(account.id)) return // only a real @bot counts
     const body = stripMention(message.text, account.username).trim()
-    if (body === '') return
+    if (body === '' && quotedText(message.replyTo?.text) === '') return // only @bot and the quote has nothing either
     dispatch({ kind: 'group', groupId: message.groupId }, body, message.replyTo)
   }
 
@@ -108,7 +108,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
       return
     }
     const body = message.text // DMs are not mention-processed and not trimmed
-    if (body.trim() === '') return
+    if (body.trim() === '' && quotedText(message.replyTo?.text) === '') return
     dispatch({ kind: 'dm', conversationId: conversation.id }, body, message.replyTo)
   }
 
@@ -121,9 +121,9 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     }
     if (pin !== null && !sameTarget(pin, target)) return // another window: silently ignored
     pin ??= target // the first valid input pins the window, without a receipt
-    // 引用是独立的 quote 气泡（合同 §6），核心加 `> `；不加进正文。
+    // 引用是独立的 quote 气泡（合同 §6），不加进正文；正文没有可见部件时传 []（此时 quote 必有内容），核心据此不给引用加 `> `。
     const quote = quotedText(replyTo?.text)
-    callInput(textBubble(body), quote === '' ? undefined : textBubble(quote))
+    callInput(body.trim() === '' ? [] : textBubble(body), quote === '' ? [] : textBubble(quote))
   }
 
   /** Send one physical message. Resolves null on success, or the error; never logs. */

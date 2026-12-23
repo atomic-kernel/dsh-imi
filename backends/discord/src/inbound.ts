@@ -183,8 +183,9 @@ export function normalizeInbound(message: unknown, botId: string): Inbound | nul
   if (typeof message.content !== 'string') return null
   const body = (direct ? message.content : stripBotMention(message.content, botId)).trim()
   const media = mediaRefs(message.attachments)
-  // Nothing to say: stickers, embeds only, a bare @bot, an empty message.
-  if (body === '' && media.length === 0) return null
+  const quote = quoteOf(message.referenced_message)
+  // Nothing to say: stickers, embeds only, a bare @bot without a quote, an empty message.
+  if (body === '' && media.length === 0 && quote === null) return null
 
   return {
     messageId,
@@ -193,6 +194,6 @@ export function normalizeInbound(message: unknown, botId: string): Inbound | nul
     direct,
     body,
     media,
-    quote: quoteOf(message.referenced_message),
+    quote,
   }
 }

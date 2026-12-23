@@ -1,6 +1,6 @@
 # 企业微信 backend 设计（`backends/wecom`）
 
-> **媒体切换（2026-12）**：本 backend 已按 [backend 合同 §16](../../../../docs/design/backend-contract.md) 切为 Bubble——`input(bubble, quote?)`，入站引用作为独立 quote 气泡交给核心（不加 `> `）；`imi_backend_send(bubble)` 逐部件发送，图片 / 文件经 SDK `uploadMedia` 上传后以 `media_id` 发出。文中 `quoteBlock` / `buildQuote` / `input(quote + body)` / `send(text)` / “非字符串入参”的描述为切换前写法。**图片 / 文件 + 引用带图**的设计见 [§11](#11-媒体与引用设计2026-12-20-追加)（2026-12-20 追加并实现；与伪码的出入记在 §11.11）。
+> **媒体切换（2026-12）**：本 backend 已按 [backend 合同 §16](../../../../docs/design/backend-contract.md) 切为 Bubble——`input(bubble, quote)`，入站引用作为独立 quote 气泡交给核心（不加 `> `）；`imi_backend_send(bubble)` 逐部件发送，图片 / 文件经 SDK `uploadMedia` 上传后以 `media_id` 发出。文中 `quoteBlock` / `buildQuote` / `input(quote + body)` / `send(text)` / “非字符串入参”的描述为切换前写法。**图片 / 文件 + 引用带图**的设计见 [§11](#11-媒体与引用设计2026-12-20-追加)（2026-12-20 追加并实现；与伪码的出入记在 §11.11）。
 
 > 状态：已实现（`src/*.ts`、`tests/*.test.ts`、`README.md`），设计已通过审核。
 > 面向实现者与审阅者。平台事实以 [调研文档](../research/wecom.md) 为准（下文 `[S#]` 指它的来源编号）；
@@ -239,8 +239,8 @@ function handleFrame(frame: WecomFrame) {
 | 4 | `body.from.userid` 等于 `body.aibotid` | 忽略（`bot`） |
 | 5 | 缺 `from.userid`；群聊缺 `chatid` | 忽略（`missing-fields`） |
 | 6 | `allowedUsers` 非空且不包含 `from.userid` | 忽略（`not-allowed`） |
-| 7 | `msgtype` 不是 `text` / `mixed`，或者取出的文字 `trim()` 后为空 | 忽略（`unsupported`） |
-| 8 | 群聊：剔除 `@机器人`（§3.4）后 `trim()` 为空 | 忽略 |
+| 7 | `msgtype` 不是 `text` / `mixed` / `image` / `file` / `voice`，或者取出的文字 `trim()` 后为空且没有媒体、引用也没有内容 | 忽略（`unsupported`） |
+| 8 | 群聊：剔除 `@机器人`（§3.4）后 `trim()` 为空且没有媒体、引用 | 忽略 |
 | 9 | 正文（群聊已剔除 `@机器人`）`trim()` 后恰好是 `/set-window-here` | 命令 |
 | 10 | 其它 | 输入：`text = 引用块 + 正文` |
 
@@ -654,7 +654,7 @@ CRLF。分段不识别 Markdown 语法，很长的代码块或表格可能被切
 | 入站过滤：群里真正 @bot | 群聊帧，正文已剔除 `@机器人` |
 | 入站过滤：bot 自己的消息 | `from.userid` 等于 `aibotid` 的帧；带 `compat_info` 的帧；`compat_info` 为 `null` 的帧照常处理 |
 | 入站过滤：非白名单用户 | 发送者不在 `allowedUsers` 里 |
-| 入站过滤：没有正文的消息；剔除 @bot 后为空 | `image` / `file` / `video` / `voice` 帧、空白正文、只含图片的 `mixed`、只发了 `@RobotA` 的群消息 |
+| 入站过滤：没有正文的消息；剔除 @bot 后为空 | `video` 帧、没有媒体和引用的空白正文、只发了 `@RobotA` 且没有引用的群消息 |
 | 入站过滤：`mixed` 的文字 | 多个文字子项与图片子项混排 |
 | 一次气泡一次 `input`、保持到达顺序 | 连续三帧（含带引用的多行消息）；同一个 `msgid` 重发 |
 | 引用拼装 | 单行、多行、含空行、CRLF 的引用；引用里的 `@RobotA`；图片引用；超长引用的截断 |
@@ -732,7 +732,7 @@ CRLF。分段不识别 Markdown 语法，很长的代码块或表格可能被切
    路径选择见拍板点 1，下文按推荐的「自写 `fetch` + 流式解密」写。
 2. **引用**：沿用 `body.quote`；被引用消息的图片 / 文件同样下载进 quote 气泡（有 `url` + `aeskey` 才下载，否则占位），引用文字照 §3.5 取。
 3. **出站**：image / file 走 `aibot_send_msg` 的 `msgtype: image` / `file`，字段是 `{ media_id }`（研究 §9.3；**不是** base64）——
-   先经 SDK `uploadMedia`（三步分片，整块 Buffer 入参）换 `media_id`，再 `sendMessage`。**整读例外**（合同 §1）：上限 = 平台上限
+   先经 SDK `uploadMedia`（三步分片，整块 Buffer 入参）换 `media_id`，再 `sendMessage`。**整读例外**（backends/README §5.2）：上限 = 平台上限
    （图片 10 MB、文件 20 MB），超过即占位、不读文件。文字照常；无 caption 合并；失败原位占位继续、返回 `true`；
    媒体消息占会话名额（§4.2）与主动消息时效（§7.2）。
 4. **过滤**（白名单 / 群 @ 判定 / 窗口 / `/set-window-here`）全部在同步段完成，通过后才下载。
@@ -788,7 +788,7 @@ downloadTimeoutMs?: number; mediaBudgetMs?: number; uploadTimeoutMs?: number   /
 | `DOWNLOAD_TIMEOUT_MS` | 60 000 | 单个入站媒体「响应头 + 正文流」的总上界（与 telegram / feishu / qq / wechat 一致）；每次 `load` 各自计时，不是整条消息 |
 | `MEDIA_BUDGET_MS` | 120 000 | 每个出站媒体部件给本次 `send` 追加的截止时间：`stat` + 整读 + `uploadMedia`（init + N 片 + finish，每片 SDK 内最多 3 次尝试）+ `sendMessage`。dsh-im 给两步合计 120 s [S56]；拍板点 4 |
 | `UPLOAD_TIMEOUT_MS` | 120 000 | 单次 `uploadMedia` 的外部封顶（§11.11 第 2 条）：`race(min(deadline − now, UPLOAD_TIMEOUT_MS), stop)`，到点 → 占位 |
-| `IMAGE_MAX_BYTES` | 10 MiB | **整读上限**（合同 §1 例外）= 平台图片上限 [S35]；`stat.size` 超过即占位，不读文件 |
+| `IMAGE_MAX_BYTES` | 10 MiB | **整读上限**（backends/README §5.2 整读例外）= 平台图片上限 [S35]；`stat.size` 超过即占位，不读文件 |
 | `FILE_MAX_BYTES` | 20 MiB | 同上，平台普通文件上限 [S35] |
 | `MIN_UPLOAD_BYTES` | 5 | 平台 `total_size` 最少 5 字节 [S35]；更小的文件占位，不上传 |
 
@@ -800,10 +800,10 @@ downloadTimeoutMs?: number; mediaBudgetMs?: number; uploadTimeoutMs?: number   /
 
 | 步骤 | 条件 | 结果 |
 |---|---|---|
-| 7 | `msgtype` ∉ {`text`, `mixed`, `image`, `file`, `voice`}（含 `video`、`stream`）；或取出的文字 `trim()` 后为空（含 null）**且** `mediaRefs(body)` 为空 | 忽略（`unsupported`） |
-| 8 | 群聊：剔除 `@机器人`（§3.4）后 `trim()` 为空 **且没有媒体** | 忽略 |
+| 7 | `msgtype` ∉ {`text`, `mixed`, `image`, `file`, `voice`}（含 `video`、`stream`）；或取出的文字 `trim()` 后为空（含 null）**且** `mediaRefs(body)` 为空 **且** `quoteOf(body.quote)` 为 null | 忽略（`unsupported`） |
+| 8 | 群聊：剔除 `@机器人`（§3.4）后 `trim()` 为空 **且没有媒体、没有引用** | 忽略 |
 | 9 | 正文 `trim()` 后恰好是 `/set-window-here` | 命令（媒体不下载，与 wechat §13.3 一致） |
-| 10 | 其它 | 输入：`{ text, media: mediaRefs(body), quote: quoteOf(body.quote) }` |
+| 10 | 其它 | 输入：`{ text, media: mediaRefs(body), quote: quoteOf(body.quote) }`；正文空 + 引用有内容 → `input([], quote)` |
 
 - `extractText(source)`：`text.content`；`mixed` 的 text 子项按序用 `\n` 拼接；**`voice.content`**（拍板点 3）。没有对应字段时返回 null，与今天相同。
 - `mediaRefs(source)` 对消息体和 `body.quote` 都适用（两者结构相同，研究 §9.1）：
@@ -861,7 +861,7 @@ async function processInput(parsed: InputParsed): Promise<void> {   // InputPars
   const media = await materialize(parsed.media)
   const quoteMedia = parsed.quote === null ? [] : await materialize(parsed.quote.media)
   if (stopped) return                                    // stop 之后不再 input
-  callInput(toBubble(parsed.text, media), parsed.quote === null ? undefined : toBubble(parsed.quote.text, quoteMedia))
+  callInput(toBubble(parsed.text, media), parsed.quote === null ? [] : toBubble(parsed.quote.text, quoteMedia))
 }
 ```
 
@@ -972,10 +972,10 @@ export function encryptCbc(plain: Uint8Array, key: Uint8Array): Buffer   // 测�
 
 - quote 气泡 = `[text(引用文字)?, ...被引用的图片 / 文件]`。引用文字照 §3.5（`quotedText`：换行归一、去尾空行、2000 截断、不加 `> `）；被引用的媒体
   走 §11.4 同一个 `materialize`：`quote.image`、`quote.mixed` 的图项、`quote.file`，有 `url` + `aeskey` 才下载（研究 §9.1 / §9.5）。
-- 两个气泡分别 `toBubble`：`input(toBubble(正文, 正文媒体), toBubble(引用字, 引用媒体))`；引用为空时省略第二参（合同 §6）。
+- 两个气泡分别 `toBubble`：`input(toBubble(正文, 正文媒体), toBubble(引用字, 引用媒体))`；引用为空时第二参传 `[]`（合同 §6）。
 - 下载顺序：正文媒体 → 引用媒体，串行，各自 60 s。URL 只有 5 分钟（研究 §9.1），但链在回调被接受时就开始处理，没有 dsh-im 的排队问题（研究 §9.5），不额外预取。
 - `quote` 的 `msgtype: 'voice'`：转写进引用文字（与拍板点 3 一致）；`video`：没有可取内容。
-- 被引用消息已撤回 / 只剩系统提示时的 quote 形态未查到（研究 §9.1）：按「没有文字也没有媒体」处理 → 省略 quote，不记日志。
+- 被引用消息已撤回 / 只剩系统提示时的 quote 形态未查到（研究 §9.1）：按「没有文字也没有媒体」处理 → quote 为 `[]`，不记日志。
 - 被引用的媒体下载失败 → quote 气泡里留占位（`[图片: 平台不支持下载]`），模型至少知道用户回复了一张图。
 - 出站引用不做：`aibot_send_msg` 没有引用参数（研究 §9.5）。
 
@@ -1030,7 +1030,7 @@ async function sendMedia(part: MediaPart, target: Target, deadline: number): Pro
     const limit = part.type === 'image' ? IMAGE_MAX_BYTES : FILE_MAX_BYTES
     if (size < MIN_UPLOAD_BYTES) throw new Error(`file is ${size} bytes, the platform needs at least ${MIN_UPLOAD_BYTES}`)
     if (size > limit) throw new Error(`file is ${size} bytes, the whole-file limit is ${limit}`)
-    const bytes = await readFile(part.path)                                // 整读例外（合同 §1），上限 = 平台上限；无编码 → Buffer
+    const bytes = await readFile(part.path)                                // 整读例外（backends/README §5.2），上限 = 平台上限；无编码 → Buffer
     if (stopped || clock.now() >= deadline) return 'gave-up'
     const filename = part.name ?? basename(part.path)                      // 平台限 256 字节，超长由平台拒绝 → 占位
     const uploaded = await client.uploadMedia(bytes, { type: part.type, filename })   // 必须传 Buffer（研究 §9.4）
@@ -1054,7 +1054,7 @@ async function sendMedia(part: MediaPart, target: Target, deadline: number): Pro
   （AGENTS.md）；SDK 对每个命令等回执 5 s（§3.1）。
 - **不可中止**：`uploadMedia` 没有 signal。截止或 `stop` 时 `bounded` 立即返回 `false`，SDK 的上传在后台继续到成功或失败，结果丢弃
   （平台侧多计一次上传频率，无害）。
-- **整读上限（合同 §1 例外，README 已注明）**：`IMAGE_MAX_BYTES = 10 MiB`、`FILE_MAX_BYTES = 20 MiB` = 平台上限（研究 §9.4）；`stat.size` 超限或
+- **整读上限（backends/README §5.2 整读例外，本 backend README 已注明）**：`IMAGE_MAX_BYTES = 10 MiB`、`FILE_MAX_BYTES = 20 MiB` = 平台上限（研究 §9.4）；`stat.size` 超限或
   < 5 字节 → 占位，不发请求、不读文件。内存：整读一份（≤ 20 MiB）+ SDK 每片 base64 一份（≈ 683 KiB）。
 - **类型不升级、不降级**：`image.path` 一律 `type: 'image'`——平台只收 png / jpg / jpeg / gif（研究 §9.4），webp / svg / bmp 由平台拒绝 → 占位，
   **不**改按 `file` 重发；`file.path` 一律 `type: 'file'`（不把图片扩展名的文件升级成图片，media.md §5.2）。
@@ -1062,7 +1062,7 @@ async function sendMedia(part: MediaPart, target: Target, deadline: number): Pro
 - **`chat_type`**：媒体消息与文字一样显式带（SDK 的 `sendMediaMessage` 不带，研究 §9.3；本 backend 直接用 `sendMessage` + 自己拼的 body）。
 - `send` 的调用栈内不调用 `input`：入站只从 `handleFrame` → 链进入。固定回执不变（仍是文字，经 `deliverText`）。
 
-**与合同 / README 不一致的地方**：① **整读例外**（合同 §1）：出站媒体整读 ≤ 20 MiB——SDK `uploadMedia` 只接受整块 Buffer、MD5 需整块，
+**与合同 / README 不一致的地方**：① **整读例外**（backends/README §5.2）：出站媒体整读 ≤ 20 MiB——SDK `uploadMedia` 只接受整块 Buffer、MD5 需整块，
 且平台上限只有 10 / 20 MB；② 入站图片不设本地上限（与 feishu / wechat 一致），交给 DSH 单图 50 MiB 兜底；③ 入站文件流式解密、不设本地大小上限
 （平台 100 MB 与 60 s 超时兜底）。
 
@@ -1077,7 +1077,7 @@ async function sendMedia(part: MediaPart, target: Target, deadline: number): Pro
 | 入站 | `stage` reject（磁盘满、核心已关闭） | 同上；核心不留半写文件 | 同上 |
 | 入站 | 视频 | 第 7 步忽略，不下载，不记日志 | 无 |
 | 入站 | 图片不是 PNG / JPEG / GIF / WEBP（核心嗅探不出） | 作 image 交给核心；核心占位 | `[图片 #k: 未入库]` + `[附件] N 个附件未入库…` |
-| 入站 | 被引用消息已撤回 / 只剩系统提示（形态未查到） | 没有文字也没有媒体 → 省略 quote；不记日志 | 与没有引用相同 |
+| 入站 | 被引用消息已撤回 / 只剩系统提示（形态未查到） | 没有文字也没有媒体 → quote 为 `[]`；不记日志 | 与没有引用相同 |
 | 入站 | 被引用的图片 / 文件下载失败 | quote 气泡里留占位 | 模型看到 `[图片: 平台不支持下载]` |
 | 入站 | `stop` 时在途下载 | abort，不再 `input`，不记 warn；已 `stage` 的文件由核心 shutdown 时随进程目录删除 | 无 |
 | 出站 | `stat` 读不到、< 5 字节、> 10 / 20 MiB | 占位，不发请求、不读文件 | `[图片 未发送]` / `[文件 <name> 未发送]`；warn |
@@ -1108,7 +1108,7 @@ async function sendMedia(part: MediaPart, target: Target, deadline: number): Pro
 | 文件 | 用例 |
 |---|---|
 | `crypto.test.ts`（新） | `parseAesKey`：44 字符 Base64 → 32 字节；空 / 非字符串 / 解码后 31 字节 → `null`。`decryptCbc` / `encryptCbc` 对 0–64 字节往返等于明文；密文长非 16 倍数、错密钥、篡改填充字节都抛。`decryptStreamCbc` 对非对齐 / 对齐 / 单字节切分都往返等于明文、不出空 chunk；坏填充与 body 中途抛错都 reject；空 body reject |
-| `inbound.test.ts` | `mediaRefs`：`image` 消息 → `[image]`；`mixed` → 只取 image 子项、顺序 = `msg_item`；`file` 消息 → `[file]`；`text` / `voice` → `[]`；`url` 非 https / 缺失 → `url: null`；`aeskey` 缺失 → `aesKey: null`。`quoteOf`：字 + 图 / 只有图 / 只有字 / 非对象 → 各自形状，两者皆空 → `null`。`parseInbound` 第 7–10 步：纯图 / 纯文件 / 纯语音（拍板点 3）是输入；`video` 忽略；`mixed` 只有图是输入；群里只 `@RobotA` 没有媒体 → 忽略，`@RobotA` + 图 → 输入且正文为空；`/set-window-here` + 图 → 命令；`extractText` 认 `voice.content`。`contentDispositionName`：`filename*=UTF-8''` 优先、`filename="…"`、中文百分号编码解码、缺头 → `undefined` |
+| `inbound.test.ts` | `mediaRefs`：`image` 消息 → `[image]`；`mixed` → 只取 image 子项、顺序 = `msg_item`；`file` 消息 → `[file]`；`text` / `voice` → `[]`；`url` 非 https / 缺失 → `url: null`；`aeskey` 缺失 → `aesKey: null`。`quoteOf`：字 + 图 / 只有图 / 只有字 / 非对象 → 各自形状，两者皆空 → `null`。`parseInbound` 第 7–10 步：纯图 / 纯文件 / 纯语音（拍板点 3）是输入；`video` 忽略；`mixed` 只有图是输入；群里只 `@RobotA` 没有媒体和引用 → 忽略，`@RobotA` + 图 → 输入且正文为空，`@RobotA` 回复一条消息 → `input([], quote)`；`/set-window-here` + 图 → 命令；`extractText` 认 `voice.content`。`contentDispositionName`：`filename*=UTF-8''` 优先、`filename="…"`、中文百分号编码解码、缺头 → `undefined` |
 | `runtime.test.ts`（入站） | 单聊图片 → `bubbles[0]` 为 `[{ type:'image', data }]`（无 `mediaType`），`data` 等于密文解密后的明文，`fetchCalls[0].url` 等于回调 url、`init.headers` 为 undefined（不带鉴权头）、`init.redirect === 'follow'`；单聊文件 → `stageCalls[0].name` 等于 `Content-Disposition` 里的名字、chunks ≥ 2、拼接后等于明文、`bubbles[0]` 为 `[{ type:'file', path:'/fake/inbound/1-x.pdf', name:'x.pdf' }]`，`input` 在 `stage` resolve 之后才调用；响应无 `Content-Disposition` → `name: 'file'`；`mixed` 字 + 图 → `[text, image]`，群聊 mixed 已剔除 `@RobotA`；纯图 → `[image]` 且**固定窗口**；图 + 图 → `[image, image]`；`url: null` / `aesKey: null` → 占位且 `fetchCalls` 为空；下载 HTTP 500 / fetch 抛错 / 解密失败（乱密文）/ `stage` reject → `[text('看这个\n[图片: 平台不支持下载]')]` 且 warn 含原因；纯图下载失败 → `[text('[图片: 平台不支持下载]')]`（仍调用 input、仍固定窗口）；两张图第二张失败 → `[image, text('[图片: 平台不支持下载]')]`；下载挂起超过 `downloadTimeoutMs`（设短）→ 占位、`fetchCalls[0].signal.aborted`、warn 含 `exceeded`；语音帧 → `[text(转写)]`（拍板点 3）；视频帧 → 不调用 input、`fetchCalls` 为空；引用一张图 + 字 → `bubbles[0]` 为 `[text]`、`quoteBubbles[0]` 为 `[image]`，`fetchCalls` 含 quote 的 url；引用字 + 图 → quote 为 `[text, image]`；引用文件下载失败 → quote 为 `[text('[文件: 平台不支持下载]')]`；到达序：第一条带文件且 fake fetch deferred、第二条纯文本 → `bubbles` 顺序仍是到达序；非白名单 / bot 自己 / 其它窗口 / `/set-window-here` + 图 → `fetchCalls` 与 `stageCalls` 为空；`stop` 时在途下载 → `fetchCalls[0].signal.aborted`、不再 `input`、不记 warn；现有文字用例全部保留 |
 | `runtime.test.ts`（出站） | `[text, image, text, file]` → `sends` 的 `msgtype` 顺序 `markdown`、`image`、`markdown`、`file`，`uploads` 顺序 image、file；媒体 body 为 `{ chat_type, msgtype: 'image', image: { media_id: 'media-fake' } }`（`chat_type` 1 / 2 按会话）；`uploads[i].bytes` 等于文件内容且 `instanceof Buffer`；`filename` = `part.name`，缺省 basename；`uploadMedia` 以回执帧 `{ errcode: 846613 }` 拒绝 → 下一条 `markdown` 为 `[图片 未发送]` 且 `send` 为 `true`；以 `Error` 拒绝 / 永不结束且 `mediaBudgetMs` 很短 → 占位继续、`true`；缺 `media_id` → 占位；媒体 `sendMessage` 被拒 → 占位且 `true`；占位自身发送失败 → `false`；`stat` ENOENT → 占位且 `uploadMedia` 未调用；4 字节文件 → 占位未上传；稀疏文件 10 MiB + 1 字节（图片）→ 占位未读；截止时间随媒体数增加（虚拟时钟推进 60 s 后带一个媒体的在途 `send` 仍未放弃）；预算：媒体消息与文字一样计数（25 个名额用尽后 `[image]` 的 `send` 等待 / 放弃），`uploadMedia` 不计名额（一条用户消息后发 `[image]` 成功 25 次，第 26 次才等）；`stop` 中止在途上传 → `send` 立即 `false`、不记 warn、不发占位；气泡以媒体结尾时 footer 文本单独一条；`send([])` → `true`，`send('x')` / `send(7)` → `false`；`sendReceipt` 仍是 `markdown` |
 | `index.test.ts` | 缺 `stage` 抛错（已有）；`imi_backend_send` 对非数组返回 `false`；源码检查：`stage` 传给 runtime、`runtime.send(bubble)` 原样转发、无 `bubbleToText`；文件清单含 `src/crypto.ts`；fs 只读——唯一例外是 `runtime.ts` 一行 `import { readFile, stat } from 'node:fs/promises'`，所有写接口（`writeFile` / `appendFile` / `mkdir` / `unlink` / `rename` / `rm` / `createWriteStream` 及 `Sync` 变体）在任何文件都禁；编译产物仍无对 `@wecom/aibot-node-sdk` 的静态 import |

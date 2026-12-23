@@ -24,8 +24,8 @@ export interface Logger {
   warn(message: string, ...args: unknown[]): void
 }
 
-/** 核心入站回调（合同 §2）：一次用户气泡 = 一次调用；quote 是被引用消息的气泡（不加 `> `）。 */
-export type Input = (bubble: Bubble, quote?: Bubble) => void | Promise<void>
+/** 核心入站回调（合同 §2）：一次用户气泡 = 一次调用；quote 是被引用消息的气泡（不加 `> `），两参必填、`[]` 表示空。 */
+export type Input = (bubble: Bubble, quote: Bubble) => void | Promise<void>
 
 export interface Runtime {
   /** 构造 SDK 对象并开始连接；不等待任何网络结果。 */
@@ -350,7 +350,7 @@ export function createRuntime(params: {
     return true
   }
 
-  function callCore(bubble: Bubble, quote?: Bubble): void {
+  function callCore(bubble: Bubble, quote: Bubble): void {
     try {
       const result = input(bubble, quote)
       if (result instanceof Promise) void result.catch((error) => warn(`核心 input 失败：${reasonOf(error)}`))
@@ -389,6 +389,8 @@ export function createRuntime(params: {
   /**
    * 处理一条通过去重的事件。同步段（命令识别、窗口过滤、固定）全部通过之后才回读引用、下载媒体——
    * 合同 §16：被忽略的消息不能留下暂存文件。
+   * 例外：正文为空（只 @bot + 引用）时先把引用回读提前到固定之前（只读 API、不下载、不留暂存文件），
+   * 引用也没有内容（含回读失败、已撤回、stopped）就忽略，且不固定窗口。
    */
   async function deliver(event: unknown): Promise<void> {
     const openId = await identity()
@@ -411,13 +413,18 @@ export function createRuntime(params: {
       return
     }
     if (pin !== null && !sameWindow(pin, target)) return // 其它聊天：静默忽略
+    let quoted: readonly Seg[] | null = null
+    if (inbound.segments.length === 0) {
+      quoted = inbound.quoteId === null ? null : await loadQuote(inbound.quoteId)
+      if (quoted === null) return
+    }
     if (pin === null) pin = target // 首条有效输入自动固定，不发回执
     routeMessageId = anchorOf(inbound)
 
     // ---- 全部过滤通过后才回读、下载（合同 §16）----
-    let quote: Bubble | undefined
+    let quote: Bubble = []
     if (inbound.quoteId !== null) {
-      const segments = await loadQuote(inbound.quoteId)
+      const segments = quoted ?? (await loadQuote(inbound.quoteId)) // 正文为空时复用上面回读的结果，不二次回读
       if (segments !== null) quote = await bubbleOf(segments, inbound.quoteId)
     }
     const bubble = await bubbleOf(inbound.segments, inbound.messageId)

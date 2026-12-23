@@ -55,7 +55,7 @@
 1. `parseInbound` 的前 4 步不变：会话类型、群聊要求 `isInAtList === true`、只收文本消息、丢弃机器人自己的消息。
 2. **群聊且 `botName` 不是 `null` 时，从 `text.content` 里剔除所有命中的 `@名字`**（规则见下表）。私聊，或者
    `botName` 为 `null` 时，跳过这一步。
-3. 去掉正文首尾的空白；结果为空就丢弃这条消息。这是现有的「只 @ 不说话就丢弃」规则，现在对「只 @机器人 不说话」
+3. 去掉正文首尾的空白；结果为空、没有媒体且引用也没有内容就丢弃这条消息。这是现有的「只 @ 不说话就丢弃」规则，现在对「只 @机器人 不说话」
    同样成立。
 4. `dispatch` 不改，顺序是：先判断正文是否恰好是 `/set-window-here`（是就固定窗口并发回执，不调用 `input`），
    再做窗口过滤，最后调用 `input`。它拿到的 `inbound.body` 已经是第 3 步的结果，所以群里发 `@名字 /set-window-here`
@@ -113,7 +113,7 @@ export function stripBotMention(text: string, botName: string | null): string {
 | 缺少 `DSH_IMI_DINGTALK_ID` 或 `DSH_IMI_DINGTALK_SECRET`（包括只设置了旧名字） | `start` 抛错，信息里有变量名 | 插件加载失败 |
 | `DSH_IMI_DINGTALK_USER_NAME` 未设置或全是空白 | 不剔除，与现在一致 | 没有异常 |
 | 名字与实际不一致 | 不校验、不抛错、不记日志；没有命中的片段就原样保留 | `@名字` 留在 DSH 看到的文本里，与未设置时相同 |
-| 群聊消息剔除后正文为空 | 丢弃：不调用 `input`，不固定窗口，不记日志 | 没有 |
+| 群聊消息剔除后正文为空（且没有媒体、引用） | 丢弃：不调用 `input`，不固定窗口，不记日志 | 没有 |
 
 其余的失败路径与 dingtalk.md §9 相同。
 

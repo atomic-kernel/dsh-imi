@@ -113,6 +113,15 @@ test('runtime: messages from bots, non-target events and messages without text o
   assert.equal(await runtime.send(textBubble('hi')), false, 'nothing pinned the window')
 })
 
+test('runtime: a group @-message with an empty body but a quote is input as [] plus the quote, and pins', async (t) => {
+  const { runtime, bot, bubbles, quotes } = await startRuntime(t)
+  await emitMessage(bot, group({ content: '', refMsgIdx: 'REF-a', msgElements: [{ message_type: 103, content: 'q' }] }))
+  assert.deepEqual(bubbles, [[]])
+  assert.deepEqual(quotes, ['q'])
+  assert.equal(await runtime.send(textBubble('hi')), true, 'the quoted message alone pins the window')
+  assert.deepEqual(bot.sends[0]?.target, { scope: 'group', targetId: 'group-1', msgId: 'gm-1' })
+})
+
 test('runtime: senders outside allowedUsers are ignored and their openid is logged', async (t) => {
   const { runtime, bot, core, logger } = await startRuntime(t, { config: { allowedUsers: ['user-1'] } })
   await emitMessage(bot, c2c({ author: { id: 'user-2', isBot: false } }))
@@ -148,7 +157,7 @@ test('runtime: every message reaches input exactly once, in arrival order', asyn
   await emitMessage(bot, c2c({ messageId: 'b', content: 'second', refMsgIdx: 'REF', msgElements: [{ message_type: 103, content: 'quoted' }] }))
   await emitMessage(bot, c2c({ messageId: 'c', content: 'third' }))
   assert.deepEqual(core, ['first\nline', 'second', 'third'])
-  assert.deepEqual(quotes, [undefined, 'quoted', undefined]) // 引用是独立气泡，不加 > 
+  assert.deepEqual(quotes, ['', 'quoted', '']) // 引用是独立气泡，不加 > ；没有引用时是 []
 })
 
 test('runtime: the SDK message handler returns at once; messages queue up on the arrival-order chain', async (t) => {
@@ -620,9 +629,9 @@ test('runtime: a quoted voice line and an empty quote are handled like the body'
   const { bot, quoteBubbles, bubbles } = await startRuntime(t)
   await emitMessage(bot, c2c({ messageId: 'a', content: 'ok', refMsgIdx: 'REF', msgElements: [{ message_type: 103, content: '', attachments: [{ content_type: 'voice', asr_refer_text: '好的' }] }] }))
   assert.deepEqual(quoteBubbles[0], [{ type: 'text', text: '[语音转写] 好的' }])
-  // Nothing quotable (blank text, no attachments): the quote is omitted, not an empty bubble.
+  // Nothing quotable (blank text, no attachments): the quote is [], not an empty text bubble.
   await emitMessage(bot, c2c({ messageId: 'b', content: 'ok', refMsgIdx: 'REF', msgElements: [{ message_type: 103, content: '  ' }] }))
-  assert.equal(quoteBubbles[1], undefined)
+  assert.deepEqual(quoteBubbles[1], [])
   assert.deepEqual(bubbles[1], [{ type: 'text', text: 'ok' }])
 })
 

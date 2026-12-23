@@ -27,7 +27,7 @@ export async function imi_backend_stop() {}
 export async function imi_backend_send(bubble) {}   // bubble: Bubble（§16）
 
 // context.input：核心注入的入站回调（合同见 §2）；bubble 与 quote 都是 Bubble
-//   await input(bubble, quote?)   // 或 void input(bubble, quote?)
+//   await input(bubble, quote)     // 或 void input(bubble, quote)；两参必填，[] 表示空
 // context.stage：核心注入的入站媒体暂存（合同见 §16）
 //   const path = await stage(name, stream)
 ```
@@ -59,7 +59,9 @@ export async function imi_backend_send(bubble) {}   // bubble: Bubble（§16）
 ### `imi_backend_send(bubble)`
 
 - 只有一个参数 `bubble: Bubble`（§16：部件的有序数组）；一次调用 = 一条**逻辑消息**。
-  返回 `Promise<boolean>`：`true` = 整个气泡已发出；`false` = 最终失败。
+  返回 `Promise<boolean>`：`true` = 这条逻辑消息已按 backend 自己的方式发出（媒体部件发不出去
+  时 backend 自行降级，核心不感知，见 `backends/README` §5.2）；`false` = 最终失败，核心据此
+  发失败提示。
   - **核心保证传入的 `bubble` 满足 Bubble 不变量**（§16：不出现连续的 text 部件）；backend
     不检查、不合并，可以直接假定相邻部件类型不同。
   - **按顺序发出，不得重排、不得丢弃。** 平台不支持交错、单条放不下、要不要把文字并成
@@ -68,16 +70,12 @@ export async function imi_backend_send(bubble) {}   // bubble: Bubble（§16）
     因此 backend **不需要**并发安全、不需要为跨调用保序自建发送队列、不需要处理乱序完成；
     `send` 写成朴素的顺序 async 函数即可：逐部件 → 分段 / 上传 → 汇总 boolean。
     （平台 SDK 自带队列是 backend 内部实现自由，不是合同要求。）
-  - **媒体部件上传失败 ≠ 逻辑消息失败**：读不到文件、超过平台上限、平台不支持该类型时，
-    该部件原位替换为文本占位（`[图片 未发送]` / `[文件 <name> 未发送]`，可附原因），
-    后续部件继续发送，整体仍返回 `true`；原因只记日志。只有文本部件（含占位）发送失败
-    才返回 `false`。出站媒体按流式读取上传（`createReadStream` → multipart），不得把整个
-    文件读入内存；核心不设大小上限，受平台上限约束。**例外**：平台 API 只接受整体载荷时
-    允许整读，受平台上限约束，须在该 backend 文档注明上限（如 QQ 二进制直传 ≤ 5 MB，
-    更大文件走平台分片、内存有界）。
+  - **媒体部件发不出去不是逻辑消息失败**：平台不支持、超过平台上限、读不到文件时，不得
+    因此返回 `false`（核心会对一张图误发「发送失败」）；怎么降级是 backend 自己的事
+    （`backends/README` §5.2），核心不感知。核心不设媒体大小上限，受平台上限约束。
   - **有限时间返回**：内部重试/超时后返回 `false`，不能永久 pending。串行合同下，
     一次 `send` 挂死会停摆整条输出管道（连 `/esc` 提示都发不出去），这一条是命脉；
-    每个部件的上传各自有超时上界。
+    （实现上每个部件的上传各自有超时上界。）
   - 投递失败不抛异常，记日志并返回 `false`；配置/编程错误可以在 start 时抛。
   - 未 start、已 stop 或没有输出点时返回 `false`。
   - **不得在 `send` 调用栈内调用 `input()`**（直接或间接）：入站消息必须由 backend
@@ -85,9 +83,10 @@ export async function imi_backend_send(bubble) {}   // bubble: Bubble（§16）
 
 ## 2. `input` 回调（核心注入）
 
-- 签名 `input(bubble: Bubble, quote?: Bubble)`：`bubble` 是一条已经过 backend 过滤和加工的
-  有效输入的部件数组（§16）；`quote` 是可选的被引用消息（§6，同样是一个 `Bubble`，不加
-  `> `、不拼进气泡，无引用时省略）。
+- 签名 `input(bubble: Bubble, quote: Bubble)`：**两参必填，`[]` 表示空**。`bubble` 是一条已经过
+  backend 过滤和加工的有效输入的部件数组（§16）；`quote` 是被引用消息（§6，同样是一个
+  `Bubble`，不加 `> `、不拼进气泡，无引用时传 `[]`）。`bubble` 可以是空数组 `[]`——正文为空
+  但引用有内容时（§5）。**两者至少一个有内容**（§6 的尺子：非空白文字或媒体）：都没有是合同违规，核心 warn 后丢弃（暂存文件一并删）。
 - 两个参数都必须遵守 Bubble 不变量（§16）：**不出现连续的 text 部件**。不变量由 backend
   （调用方）保证——相邻文字在源头合并成一个部件（多段用 `\n` 连接）；核心不检查、不合并。
 - **一次用户气泡 = 一次调用**：一条 IM 用户气泡（无论多行、带引用、文字 + 图片 + 文件的
@@ -137,8 +136,8 @@ import { COMMANDS } from '@deepseek-harness-imi/dsh-imi/command-catalog'
 - `allowedUsers` 过滤；
 - 剔除 `@bot` 关键字；
 - 引用回复拼装；
-- 平台媒体的下载（图片下载成字节、文件以流交给 `stage`，§16）与上传（流式读取核心给的路径）；
-- 带媒体气泡的物理拆分（哪些部件合并为 caption、哪些各成一条），保证顺序；
+- 平台媒体的下载与上传（数据形态见 §16；支持范围与失败降级见 `backends/README` §5.2–5.3）；
+- 带媒体气泡的物理拆分，保证顺序；
 - 维护固定窗口（输出点，见 §7/§15）；
 - 按输出点发送；
 - 平台限长分段；
@@ -154,7 +153,7 @@ backend **不**负责：DSH 会话、命令语义/执行、agent、审批/问答
 
 ## 5. 入站过滤
 
-只有下面两类消息会调用 `input(bubble, quote?)`：
+只有下面两类消息会调用 `input(bubble, quote)`：
 
 1. **私聊 bot**：对端发给 bot 的所有消息（排除 bot 自己）。
 2. **群里真正 @bot**：平台 mention 元数据里确实包含 bot 的消息。
@@ -166,11 +165,12 @@ backend **不**负责：DSH 会话、命令语义/执行、agent、审批/问答
 - 不能用「正文里出现 `@bot` 字样」冒充 mention；以平台/协议的 mention 列表为准。
 - 忽略：bot 自己发的、系统/入群/撤回/编辑/表情回应等事件、`allowedUsers` 拒绝的发送者。
 - 文字 + 图片/文件：文字与媒体放进同一个气泡，顺序照用户看到的；纯图片 / 纯文件消息
-  （没有正文）也调用 input。语音、视频等本 backend 不支持的媒体类型不进气泡（可留一行
-  文字占位，如 `[语音]`，可选）；平台下载失败（如超过平台的下载上限）**必须**留一行
-  文字占位（如 `[文件 <name>: 平台不支持下载]`）放进气泡，不另发提示。各 backend 支持
-  哪些类型写在自己的文档里。
-- 剔除 `@bot` 后正文为空**且没有媒体**（包括只 `@bot`、只发表情）不调用 input。
+  （没有正文）也调用 input。支持哪些媒体类型、不支持的类型和下载失败怎么处理，由 backend
+  定义并写在自己的文档里（仓内惯例见 `backends/README` §5.3）；核心只看气泡里的部件，
+  不感知平台限制。
+- 剔除 `@bot` 和空白后正文为空**且没有媒体**，并且引用去空白后也没有内容（非空白文字
+  或媒体）才不调用 input（包括只 `@bot`、只发表情）；正文为空但引用有内容时照常调用
+  `input([], quote)`——用户只 `@bot` 回复一条消息，引用就是要说的话。
 - 在群里剔除 bot 的 mention（所有出现），保留其他用户的 `@`；DM 文本不按 mention 处理。
 - 引用内容里的 `@bot` 不剔除。
 
@@ -194,15 +194,19 @@ backend **不**负责：DSH 会话、命令语义/执行、agent、审批/问答
 - `quote` 的 text 部件是被引用消息的文字（可带发送者名、平台预览、截断，具体格式由
   backend 定义）；image / file 部件是被引用消息的媒体，`data` / `stage` 路径的约定与
   正文媒体相同。
-- 引用内容缺失（例如被引用消息已撤回、只剩系统提示）时省略 `quote`。
+- 引用内容缺失（例如被引用消息已撤回、只剩系统提示）或只有空白时 `quote` 传 `[]`。
 - 先剔除正文里的 `@bot`；引用内容不做 mention 剔除。
+- 正文与引用是否「有内容」用同一把尺子：文字按 `trim()` 后非空算有，图片 / 文件部件算有。
 
 ### 核心如何消费引用
 
-- **普通消息**：引用排在正文之前——quote 的 text 部件每行加 `> ` 前缀，媒体部件原样
-  入库；模型看到 `> 引用内容`、（引用的图 / 文件）、正文。
+- **普通消息，正文非空**：引用排在正文之前——quote 的 text 部件每行加 `> ` 前缀，媒体
+  部件原样入库；模型看到 `> 引用内容`、（引用的图 / 文件）、正文。
+- **普通消息，正文为空**（只 `@bot` + 引用）：quote 不加 `> `，文字与媒体原样作为用户
+  消息投递——引用就是用户要说的话，不是被引用的第三方内容。
 - **命令 / 审批 / 问卷答案**：**无视 `quote`**，只看正文（§2）。回答引用提示消息时，
-  答案就是正文本身，不需要任何前缀。
+  答案就是正文本身，不需要任何前缀。正文为空（只 `@bot` + 引用）时不算答案：静默丢弃，
+  不按无效答案处理、不重发提示。
 
 ## 7. 输出点
 
@@ -316,7 +320,7 @@ export async function imi_backend_send(bubble) {
     if (part.type === 'text') {
       if (!await runtime.postText(part.text)) return false;   // 平台限长分段；失败 → false
     } else {
-      // 读 path 流式上传；读不到 / 超平台上限 → 原位发一条文本占位，继续（不返回 false）
+      // 媒体发不出去时自行降级、继续，不返回 false（backends/README §5.2）
       await runtime.postMediaOrPlaceholder(part);
     }
   }
@@ -326,13 +330,14 @@ export async function imi_backend_send(bubble) {
 // 收到一条有效消息（独立事件回调，不在 send 调用栈内）：
 // 全部过滤（白名单、窗口、/set-window-here 识别）通过之后再下载 / stage：
 // const { path } = await runtime.stage('a.pdf', stream);
-// void runtime.input([{ type: 'text', text: '看看这个' }, { type: 'file', path }]);
+// void runtime.input([{ type: 'text', text: '看看这个' }, { type: 'file', path }], []);
 // void runtime.input([{ type: 'text', text: '这是什么' }], quoteBubble);   // 引用回复
 ```
 
 ## 13. 测试建议
 
-- 用注入的 fake `input` 回调，单独测 backend：过滤、`@` 识别、引用拼装、
+- 用注入的 fake `input` 回调，单独测 backend：过滤、`@` 识别、引用拼装、只 `@bot` + 引用
+  → `input([], quote)`（引用为空白时仍忽略）、
   窗口固定/重固定（§7/§15）、分段顺序、失败返回 false、无输出点、stop 后不再回调。
 - **串行 `send`**：按调用顺序验证发送顺序、最后一行不被拆开；不需要再测并发调用
   （core 保证不会并发）。超长逻辑消息自动分段，且 `send` 在有限时间内返回。
@@ -342,8 +347,8 @@ export async function imi_backend_send(bubble) {
   `quote` 也是 Bubble 且不带 `> `；媒体下载是异步的，仍按到达序调用。
 - 用对应 backend 的真实环境测群/私聊、`@`、引用、审批/问卷回答。
 - 不要假设核心会重放或重试；失败路径必须由 backend 自己覆盖。
-- `send`：部件顺序、媒体各成一条或作 caption、媒体失败
-  降级为占位且返回 `true`、文本失败返回 `false`、大文件用流式上传（不断言整读）。
+- `send`：媒体部件发不出去时仍返回 `true`、文本失败返回 `false`；部件顺序、物理拆分、
+  降级与流式上传的测试要求见 `backends/README` §6。
 - `/set-window-here` 的识别、窗口固定和固定回执的测试要求见
     [`backends/README.md`](../../backends/README.md)。
 
@@ -390,11 +395,6 @@ export type Bubble = readonly BubblePart[]
 - 类型定义在 `src/backends.ts` 与 `BackendContext` 同处导出；仓内 backend 以
   `import type { Bubble, BubblePart } from '../../../src/backends.js'` 引用（纯类型，编译后
   擦除，不违反「不 import 核心运行时模块」）。
-- 最小切换的文本形态：`backends/shared/src/bubble.ts` 提供 `textBubble(text)`（核心同名函数的
-  1 行副本，入站只发文字时用）和 `bubbleToText(bubble)`（text 部件原样、媒体部件换成 §1 的占位
-  文本 `[图片 未发送]` / `[文件 <name> 未发送]`，按 `\n` 连接成一条文本）。尚未实现媒体上传的
-  backend 在 `imi_backend_send(bubble)` 里 `runtime.send(bubbleToText(bubble))`，照常当一条文本发；
-  这个阶段不记日志（占位文本本身就是用户可见的信号），实现上传后由各 backend 自己记原因。
 - 方向约定：**入站** backend 产——图片 `data`（字节，受 DSH 单图 50 MiB 上限约束，超限由 DSH
   拒绝 → 占位）、文件 `path`（经 `stage`，任意大小）；**出站**核心只产 `path`（宿主上已有的
   文件）。同一套类型，每种媒体在入站只有一种载荷。
@@ -417,7 +417,7 @@ stage(name: string, data: AsyncIterable<Uint8Array>): Promise<string>
   亦可），chunk 为 `Uint8Array`；返回暂存文件的绝对路径。
 - `stage` 只能在**全部过滤**（`allowedUsers`、窗口过滤、`/set-window-here` 识别）通过之后
   调用：被忽略的消息不该留下暂存文件。`stage` reject（磁盘满、写失败、核心已关闭）时核心保证不留
-  半写文件；backend 按平台下载失败处理（该部件留一行文字占位，或不放进气泡）。
+  半写文件；之后按 backend 自己的下载失败策略处理（`backends/README` §5.3）。
 - 文件落在 `~/.dsh-imi/inbound/<进程 uuid>/<uuid>-<消毒后的 name>`（`name` 只取 basename、
   去掉路径分隔符、限长）。进程目录在运行时创建时建立、`shutdown` 时整目录删除；崩溃
   残留不做清扫（与 DSH 自己的 `attachments/v1/tmp` 同性质）。目录不带会话 id：backend
@@ -435,8 +435,8 @@ stage(name: string, data: AsyncIterable<Uint8Array>): Promise<string>
   `ctx.attachments.saveFileStream`（逐 chunk，不聚合）。
   失败不抛：该部件变成文本占位 `[图片 #k: 未入库]` / `[文件 <name>: 未入库]` 交给模型，
   核心另回一条提示（文案见需求 · 媒体）。
-- 入库后的引用与文字一起、按用户看到的顺序组成一条 DSH `UserMessage`（引用文字每行加
-  `> `，相邻的 text 合并成一块）→ `steer/followup` 一次。
+- 入库后的引用与文字一起、按用户看到的顺序组成一条 DSH `UserMessage`（正文非空时引用文字
+  每行加 `> `，相邻的 text 合并成一块）→ `steer/followup` 一次。
 - DSH 自己持有持久副本（`<DSH_HOME>/attachments/v1/…`，永不自动删除），所以临时文件
   在入库后即冗余。
 
@@ -444,5 +444,5 @@ stage(name: string, data: AsyncIterable<Uint8Array>): Promise<string>
 
 - 核心产出的 `Bubble` 里媒体永远是 `path`：来自模型正文 `![alt](本地绝对路径)`（原位替换，
   与 `markdown` 配置无关）和 `present` 声明的文件。
-- backend 流式读取上传，核心不设上限；不可读 / 超平台上限 / 平台不支持 → 文本占位，
-  继续，返回 `true`（§1）。
+- 核心不设大小上限，受平台上限约束；媒体部件发不出去不返回 `false`（§1），上传实现与
+  降级方式由 backend 决定（`backends/README` §5.2）。

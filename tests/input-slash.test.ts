@@ -168,12 +168,12 @@ test('/status with extra args is the core command; unknown slash is ordinary tex
   ])
 })
 
-test('empty and whitespace-only input are ignored (non-bubbles are rejected upstream by inputCallback)', async () => {
+test('empty and whitespace-only input are ignored with one warning each (non-bubbles are rejected upstream by inputCallback)', async () => {
   const host = createHost()
   await host.controller.handleInput('')
   await host.controller.handleInput('   \n ')
   assert.deepEqual(host.calls, [])
-  assert.equal(host.warnings.length, 0)
+  assert.deepEqual(host.warnings.map(warning => warning[0]), ['[dsh-imi:input] empty bubble and quote; ignored', '[dsh-imi:input] empty bubble and quote; ignored'])
 })
 
 test('parseCuaArgs: bare = status; on|off = main switch; named switches take on|off', () => {

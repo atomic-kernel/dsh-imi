@@ -185,7 +185,7 @@ export function quotedText(message: TelegramMessage): string {
  * Normalize one update into the bubble that may enter the core, or null when
  * it must be dropped: not a message, an unsupported chat, a bot sender, an
  * unaddressed group message, or neither text (once the bot's mentions are
- * removed) nor media.
+ * removed) nor media nor a quote.
  */
 export function normalizeInbound(update: TelegramUpdate, me: TelegramUser): Inbound | null {
   const message = update?.message
@@ -207,14 +207,16 @@ export function normalizeInbound(update: TelegramUpdate, me: TelegramUser): Inbo
   const entities = typeof message.text === 'string' ? message.entities : message.caption_entities
   const body = (group && typeof text === 'string' ? stripBotMentions(text, entities ?? [], me) : text ?? '').trim()
   const media = mediaOf(message)
-  if (body === '' && media.length === 0) return null
   const quoted = message.reply_to_message ?? message.external_reply
+  const quote = quotedText(message)
+  const quoteMedia = mediaOf(quoted)
+  if (body === '' && media.length === 0 && quote === '' && quoteMedia.length === 0) return null
 
   return {
     body,
     media,
-    quote: quotedText(message),
-    quoteMedia: mediaOf(quoted),
+    quote,
+    quoteMedia,
     target: { chatId, chatType, threadId: threadIdOf(message) },
     senderId: String(fromId),
     senderIsChat: message.sender_chat !== undefined && message.sender_chat !== null,

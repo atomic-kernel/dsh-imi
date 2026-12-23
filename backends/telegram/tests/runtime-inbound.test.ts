@@ -215,6 +215,22 @@ test('runtime: a message that is empty after stripping the bot mention does not 
   assert.equal(await fx.runtime.send(say('reply')), false)
 })
 
+test('runtime: a bare @bot replying to a message is input as an empty bubble plus the quote, and pins', async (t) => {
+  const fx = await startFixture(t)
+  const only = `@${BOT.username}`
+  fx.api.push(groupUpdate({
+    updateId: 10,
+    text: only,
+    entities: [mentionEntity(only)],
+    message: { reply_to_message: { message_id: 9, chat: { id: -100500, type: 'supergroup' }, text: 'q' } },
+  }))
+  await settle()
+  assert.deepEqual(fx.bubbles, [[]])
+  assert.deepEqual(fx.quotes, ['q'])
+  assert.equal(await fx.runtime.send(say('reply')), true, 'the quoted message alone is a valid input')
+  assert.equal(fx.api.state.sendCalls.at(-1)?.chatId, -100500)
+})
+
 test('runtime: repeating the command in the pinned window pins again and still replies', async (t) => {
   const fx = await pinned(t)
   fx.api.push(privateUpdate({ updateId: 10, text: '/set-window-here' }))
@@ -268,7 +284,7 @@ test('runtime: a photo arrives as image bytes downloaded through getFile and the
   assert.deepEqual(fx.api.state.getFileCalls, ['p1'])
   assert.deepEqual(fx.api.state.downloadCalls, ['documents/p1'])
   assert.deepEqual(fx.bubbles, [[image(downloadBytes('documents/p1'))]])
-  assert.equal(fx.quotes[0], undefined)
+  assert.equal(fx.quotes[0], '')
   assert.equal(fx.stageCalls.length, 0)
 })
 

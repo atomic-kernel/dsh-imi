@@ -11,8 +11,8 @@ import { createRuntime, type Runtime, type RuntimeLogger } from './runtime.js'
 
 export interface BackendContext {
   logger: RuntimeLogger
-  /** Inbound callback (contract §2): one user bubble per call, in arrival order, after its media is in; thread replies carry no quote, so `quote` is never passed. */
-  input: (bubble: Bubble, quote?: Bubble) => unknown
+  /** Inbound callback (contract §2): one user bubble per call, in arrival order, after its media is in; thread replies carry no quote, so `quote` is always `[]`. */
+  input: (bubble: Bubble, quote: Bubble) => unknown
   /** Inbound media staging (contract §16): inbound files stream through it into a temp path. */
   stage: StageFn
 }

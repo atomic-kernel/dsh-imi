@@ -13,7 +13,7 @@ import { createRuntime, type Runtime } from './runtime.js'
 export interface BackendContext {
   logger: QqLogger
   /** 入站回调（合同 §2）：一次用户气泡 = 一次调用；quote 是被引用消息的气泡，不加 `> `。 */
-  input: (bubble: Bubble, quote?: Bubble) => unknown
+  input: (bubble: Bubble, quote: Bubble) => unknown
   /** 入站媒体暂存（合同 §16）：入站文件的下载流经它由核心落盘，本 backend 自己不写磁盘。 */
   stage: StageFn
 }

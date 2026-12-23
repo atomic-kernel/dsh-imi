@@ -1,6 +1,6 @@
 # Slack backend 设计（`slack`）
 
-> **媒体切换（2026-12）**：本 backend 已按 [backend 合同 §16](../../../../docs/design/backend-contract.md) 切为 Bubble——`input(bubble, quote?)`（slack 不拼引用，从不传 `quote`；一条消息 = 一次调用，文字在前、图片 / 文件部件按 `files[]` 顺序在后）；`imi_backend_send(bubble)` 逐部件发送（文字分段、媒体三步上传各成一条）。图片 / 文件的设计见 [§11](#11-媒体与引用设计2026-12-20-追加)（已实现，出入记在 §11.11）。文中 `quoteBlock` / `buildQuote` / `input(quote + body)` / `send(text)` / “非字符串入参”的描述为切换前写法。
+> **媒体切换（2026-12）**：本 backend 已按 [backend 合同 §16](../../../../docs/design/backend-contract.md) 切为 Bubble——`input(bubble, quote)`（slack 不拼引用，`quote` 恒为 `[]`；一条消息 = 一次调用，文字在前、图片 / 文件部件按 `files[]` 顺序在后）；`imi_backend_send(bubble)` 逐部件发送（文字分段、媒体三步上传各成一条）。图片 / 文件的设计见 [§11](#11-媒体与引用设计2026-12-20-追加)（已实现，出入记在 §11.11）。文中 `quoteBlock` / `buildQuote` / `input(quote + body)` / `send(text)` / “非字符串入参”的描述为切换前写法。
 
 > 状态：设计稿，已按审核意见修订；按本文件实现（`src/*.ts`、`login/check.ts`、`tests/*.test.ts`、
 > `README.md`）。
@@ -223,7 +223,7 @@ scope [S25]：权限或订阅没配好时的表现是收不到事件，而不是
 5. `bot_id` 或 `app_id` 存在，或 `user` 等于 bot 的 user id → `null`：其它 bot 和本 backend
    自己的消息不是输入。
 6. 取正文：群聊先在原始 `text` 上剔除 bot 的提及（见下），再做实体解码；私聊只解码。`trim()`
-   后为空 → `null`（只发了一个 `@bot`、纯附件、纯表情）。
+   后为空且没有 `files` → `null`（只发了一个 `@bot`、纯表情）。
 7. `thread_ts` 是非空字符串时记为 `threadTs`，否则为 `null`；返回 `Inbound`。
 
 **剔除 `@bot`**（`stripBotMention`）：只对群聊的正文做，删除其中**所有**指向 bot 的提及
@@ -694,7 +694,7 @@ backend 承担的职责。日志前缀 `[dsh-imi:backend:slack]`；不再重连�
 
 | §6 条目 | 用例 | 替身 |
 |---|---|---|
-| 入站过滤 | 私聊消息进 `input`；频道里 `app_mention` 进 `input`；`message.channels`、`reaction_added` 即使到达也不进；其它 bot（`bot_id`）与 bot 自己（`user` 等于 bot id）的消息不进；`message_changed`、`channel_join`、`thread_broadcast` 不进；`file_share` 带文字进、不带文字不进；没有 `text` 字段的纯附件事件不进且不抛错；非白名单用户不进且记 warn；只发 `<@bot>` 时不进；纯表情不进；bot id 尚未知时到达的帧不进 | fake socket 推送构造的 `events_api` 帧 |
+| 入站过滤 | 私聊消息进 `input`；频道里 `app_mention` 进 `input`；`message.channels`、`reaction_added` 即使到达也不进；其它 bot（`bot_id`）与 bot 自己（`user` 等于 bot id）的消息不进；`message_changed`、`channel_join`、`thread_broadcast` 不进；`file_share` 带文字进、不带文字也进（`[image]` / `[file]`）；没有 `text` 字段的纯附件事件进且不抛错；非白名单用户不进且记 warn；只发 `<@bot>` 时不进；纯表情不进；bot id 尚未知时到达的帧不进 | fake socket 推送构造的 `events_api` 帧 |
 | 引用拼装 | 不拼引用块：线程里的消息送入 `input` 的正文不含 `> ` 行；正文里用户手打的 `> ` 行保留；先剔除后解码：正文 `&lt;@botId&gt; hi` 解码后保留字面的 `<@botId>`；`&amp;lt;` 解码为 `&lt;` 而不是 `<` | 同上，检查 `input` 收到的文本 |
 | 窗口固定 | 首条有效消息后 `send` 发往该 `{ channel, threadTs }`；其它窗口（另一个私聊、同一频道的根部与线程、两个线程）的消息不进 `input`；`/set-window-here` 在另一个窗口重新固定并回执到新窗口（线程窗口的回执带 `thread_ts`）；`<@bot> /set-window-here` 与 `<@bot>/set-window-here` 都算命令；`/set-window-here now` 进 `input`；非白名单用户的命令被忽略；同一窗口重复执行也回执；在途 `send` 期间用命令重新固定，旧窗口收到剩余分段、新窗口收到之后的 `send`；同一 `event_id` 重复送达只调用一次 `input`；两条消息先后到达时 `input` 的调用顺序与到达顺序一致 | fake api + fake socket，检查 `postMessage` 的目标 |
 | 回执 | 文本为 `[窗口] 已固定在此处。`，目标为命令所在窗口；`postMessage` 失败只记 warn，窗口仍已固定；限流时等待后只重发一次，再次限流则放弃；`stop` 时在途回执被放弃，之后不再调用 `postMessage`；回执不调用 `input` | `send` 脚本返回失败、限流或挂起 |
@@ -993,7 +993,7 @@ async function download(file: InboundFile): Promise<BubblePart> {
   `conversations.history { channel, oldest: thread_ts, latest: thread_ts, inclusive: true, limit: 1 }` 取线程根消息（新增
   `api.threadRoot()`，Tier 3 [S29]，≤ `HTTP_SHORT_TIMEOUT_MS`），
   `quote = await bubbleOf(decodeSlackText(root.text).trim(), fileRefsOf(root.files))`，下载顺序 quote → 正文，串行、各自计时；
-  `quote.length === 0` 时省略第二个参数（合同 §6）。代价：频道线程要新增 `channels:history` / `groups:history`（私聊已有
+  `quote` 为 `[]`（合同 §6）。代价：频道线程要新增 `channels:history` / `groups:history`（私聊已有
   `im:history`），README 的 scope 步骤与 `REQUIRED_BOT_SCOPES` 各加两项；每条线程回复多一次 Web API 调用；`thread_ts` 指向线程根而
   不是用户回复的那条（官方未查到是否总是如此）。dsh-im 的 `slackThreadReplyReference` 就是这条路径 [S41]。
 - **出站引用**不做：`chat.postMessage` 与 `files.completeUploadExternal` 都只有 `thread_ts`（线程归属），没有「回复某条消息」的
@@ -1092,7 +1092,7 @@ async function uploadFile(part: MediaPart): Promise<{ filename: string; title: s
   第 ② 步的 429 不重发（要重开流），直接占位——Tier 4 下实际遇不到。
 - **`completeUploadExternal` 只能调一次**（[S57]）：所以第 ③ 步只在 **429**（平台明确未处理）时重发；其它错误（含 `internal_error`）→ 占位，
   不重发——重发可能重复分享。
-- **流式上传（合同 §1 的正路，不是整读例外）**：`length` 来自 `stat`，不读文件；文件在上传中被改写时 undici 抛长度不符 → 一次上传失败 →
+- **流式上传（backends/README §5.2 的正路，不是整读例外）**：`length` 来自 `stat`，不读文件；文件在上传中被改写时 undici 抛长度不符 → 一次上传失败 →
   占位（telegram §11.6 的实测同样适用）。
 - **大小预检**：`stat.size > 1 GiB` 或 0 字节 → 占位，不发请求、不读文件。类型由 Slack 从 `filename` 推断（规则**未查到**，真机验证项）；
   不转码、不改按 file 重发；`file.path` 一律 `type: 'file'`（media.md §5.2）。
@@ -1176,7 +1176,7 @@ async function uploadFile(part: MediaPart): Promise<{ filename: string; title: s
    - **A（推荐，本文按此写）**：官方三步 `getUploadURLExternal` → POST 原始字节流 → `completeUploadExternal { files, channel_id, thread_ts }`，
      第 ③ 步创建文件分享消息；不带 `initial_comment` 即不合并文字。代价：每个文件三次请求（两个 Tier 4 调用 + 一个字节 POST），
      `api.ts` 多四个方法与一个表单编码分支。
-   - **B**：引 `@slack/web-api` 用 `filesUploadV2`——省掉三步代码，但 SDK **整读**文件（1 GB 上限下不可接受，合同 §1 要求流式）、多一组
+   - **B**：引 `@slack/web-api` 用 `filesUploadV2`——省掉三步代码，但 SDK **整读**文件（1 GB 上限下不可接受，backends/README §5.2 流式优先）、多一组
      依赖、与 §0.1「不用 SDK」冲突。
    - **C**：真机试 `chat.postMessage { channel, files: [id] }`（未文档化，只知错误码 `missing_file_data`）——列为真机验证项，不作为设计依据。
 2. **线程父消息引用。** lead 第 2 条允许「维持现状」。

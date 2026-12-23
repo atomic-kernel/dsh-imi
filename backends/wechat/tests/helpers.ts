@@ -529,10 +529,10 @@ export interface TestRuntime {
   inputs: string[]
   /** Every bubble handed to `input`, verbatim. */
   bubbles: Bubble[]
-  /** The quote bubble of each input, verbatim; `undefined` when there was none. */
-  quoteBubbles: Array<Bubble | undefined>
-  /** 每条气泡的引用文本；没有引用时 undefined。 */
-  quotes: Array<string | undefined>
+  /** The quote bubble of each input, verbatim; `[]` when there was none (quote is always an array). */
+  quoteBubbles: Bubble[]
+  /** 每条气泡的引用文本；没有引用时 ''。 */
+  quotes: string[]
   stageCalls: StageCall[]
   fetchCalls: FetchCall[]
   /** The fake CDN's URL → response table. */
@@ -550,7 +550,7 @@ export interface TestRuntimeOptions {
   allowedUsers?: string[]
   ownerUserId?: string
   /** Wraps the collecting input: its return value is what the runtime sees. */
-  input?: (bubble: Bubble, quote?: Bubble) => void | Promise<void>
+  input?: (bubble: Bubble, quote: Bubble) => void | Promise<void>
   downloadTimeoutMs?: number
   uploadTimeoutMs?: number
   mediaBudgetMs?: number
@@ -590,9 +590,9 @@ export async function createTestRuntime(t: Pick<TestContext, 'after'>, options: 
   const cdn = createFakeFetch()
   const staging = createFakeStage()
   const inputs: string[] = []
-  const quotes: Array<string | undefined> = []
+  const quotes: string[] = []
   const bubbles: Bubble[] = []
-  const quoteBubbles: Array<Bubble | undefined> = []
+  const quoteBubbles: Bubble[] = []
   const inputWaiters: Array<() => void> = []
   const runtime = createRuntime({
     config: { allowedUsers: options.allowedUsers ?? [] },
@@ -600,7 +600,7 @@ export async function createTestRuntime(t: Pick<TestContext, 'after'>, options: 
     logger,
     input: (bubble, quote) => {
       inputs.push(bubbleToText(bubble))
-      quotes.push(quote === undefined ? undefined : bubbleToText(quote))
+      quotes.push(bubbleToText(quote))
       bubbles.push(bubble)
       quoteBubbles.push(quote)
       inputWaiters.shift()?.()

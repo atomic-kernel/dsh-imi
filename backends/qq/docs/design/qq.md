@@ -1,6 +1,6 @@
 # QQ backend 设计（`backends/qq`）
 
-> **媒体切换（2026-12）**：本 backend 已按 [backend 合同 §16](../../../../docs/design/backend-contract.md) 切为 Bubble——`input(bubble, quote?)`，入站引用作为独立 quote 气泡交给核心（不加 `> `）；`imi_backend_send(bubble)` 按 [§12](#12-媒体与引用设计2026-12-20-追加) 逐部件发送（文字分段、图片 / 文件上传后各成一条消息、失败原位换成占位文字）。文中 `quoteBlock` / `buildQuote` / `input(quote + body)` / `send(text)` / “非字符串入参”的描述为切换前写法；真实媒体收发的设计见 §12（2026-12-20 追加，同日实现，偏离见 §12.11），§0～§11 的文字收发路径不变。
+> **媒体切换（2026-12）**：本 backend 已按 [backend 合同 §16](../../../../docs/design/backend-contract.md) 切为 Bubble——`input(bubble, quote)`，入站引用作为独立 quote 气泡交给核心（不加 `> `）；`imi_backend_send(bubble)` 按 [§12](#12-媒体与引用设计2026-12-20-追加) 逐部件发送（文字分段、图片 / 文件上传后各成一条消息、失败原位换成占位文字）。文中 `quoteBlock` / `buildQuote` / `input(quote + body)` / `send(text)` / “非字符串入参”的描述为切换前写法；真实媒体收发的设计见 §12（2026-12-20 追加，同日实现，偏离见 §12.11），§0～§11 的文字收发路径不变。
 
 > 面向实现者与审阅者。平台事实以 [调研文档](../research/qq.md) 为准（下文 `[S#]` 指它的来源编号）；
 > 公共约定见 [backends/README.md](../../../README.md)，合同见 [backend-contract.md](../../../../docs/design/backend-contract.md)。
@@ -199,7 +199,7 @@ SDK 在 WebSocket 的 `message` 回调里同步调用我们的处理函数（已
 4. 结果是命令（`/set-window-here`）→ 固定窗口、发回执、返回（§3.7），**不调用 `input`**。
 5. 窗口过滤：窗口已固定且不是本聊天 → 静默返回；窗口未固定 → 把本聊天固定为窗口（bootstrap，无回执）。
 6. 记录被动回复锚点：`anchor = { chat, msgId }`。
-7. `input(bubble, quote?)`（媒体接入后为气泡，见 §12.4）。调用本身包在 `try/catch` 里，它返回的 promise 也挂上 `.catch`，两种情况都只记 warn
+7. `input(bubble, quote)`（两参必填、`[]` 为空；媒体接入后为气泡，见 §12.4）。调用本身包在 `try/catch` 里，它返回的 promise 也挂上 `.catch`，两种情况都只记 warn
    （合同说 `input` 永不抛、永不 reject，这里只是防御，避免意外的拒绝变成未处理的拒绝）。
 
 ### 3.4 `@bot` 判定与正文
@@ -215,7 +215,7 @@ SDK 在 WebSocket 的 `message` 回调里同步调用我们的处理函数（已
 | 2 | `author.isBot === true` | 忽略 |
 | 3 | `author.id`、`messageId`、聊天 id（单聊即 `author.id`，群聊即 `groupOpenid`）任一缺失 | 忽略 |
 | 4 | `allowedUsers` 非空且不包含 `author.id` | 忽略，原因 `not-allowed` |
-| 5 | `content.trim()` 为空 | 忽略 |
+| 5 | `content.trim()` 为空，没有附件，引用也没有内容 | 忽略 |
 | 6 | `content.trim() === '/set-window-here'` | 命令 |
 | 7 | 其它 | 输入：`text = 引用块 + content.trim()` |
 
@@ -523,10 +523,10 @@ runtime 里有两处计时：网关重启延迟（缺省 10 秒）和单次请�
 | 入站过滤：群里真正 @bot | 发一条 `GROUP_AT_MESSAGE_CREATE` → `input` 被调用；正文是去掉首尾空白后的 `content`，其他用户的 @ 标记保留 |
 | 入站过滤：bot 自己的消息 | `author.isBot: true` → 不调用 `input` |
 | 入站过滤：非白名单用户 | `allowedUsers: ['u1']`，发送者 `u2` → 不调用 `input`，日志含 `u2` |
-| 入站过滤：没有正文的消息；剔除 @bot 后为空 | `content: ''`、`content: '   '`（只有附件或只 @ 了机器人）→ 不调用 `input` |
+| 入站过滤：没有正文的消息；剔除 @bot 后为空 | `content: ''`、`content: '   '`（只有附件或只 @ 了机器人）且没有引用 → 不调用 `input`；只 @ 了机器人但带引用 → `input([], quote)` |
 | 入站过滤：非目标事件 | `kind: 'guild'`、`GROUP_MESSAGE_CREATE` → 不调用 `input`；后者记一条 warn |
 | 一次气泡一次 `input`、保持到达顺序 | 连续发三条消息（其中一条带引用和多行正文）→ `input` 被调用三次，顺序与到达一致 |
-| 引用拼装 | `inbound.test`：带 `refMsgIdx` 和 `msgElements` 的消息 → 文本以 `> ` 行开头，后接正文；`msgElements` 里有多个元素时取 `message_type` 为 `103` 的那个，没有 103 元素时取第一个；引用里的 @ 不被剔除；引用缺失时只有正文；超长引用被截断且不拆开代理对 |
+| 引用拼装 | `inbound.test`：带 `refMsgIdx` 和 `msgElements` 的消息 → 文本以 `> ` 行开头，后接正文，只 @ 了机器人时 `input([], quote)`；`msgElements` 里有多个元素时取 `message_type` 为 `103` 的那个，没有 103 元素时取第一个；引用里的 @ 不被剔除；引用缺失时只有正文；超长引用被截断且不拆开代理对 |
 | 窗口固定：首条有效消息自动固定 | 未固定时发一条消息 → `send` 发往该聊天，且没有回执 |
 | 窗口固定：其它聊天的消息不调用 `input` | 固定后再发另一聊天的消息 → `input` 不被调用，也没有任何发送 |
 | `/set-window-here` 在任何聊天都能重新固定并发回执 | 固定后在另一聊天发命令 → `sendText` 被调用，目标是命令所在的聊天且带命令的 `msg_id`，文本是 `[窗口] 已固定在此处。`；`input` 不被调用；随后的 `send` 发往新聊天 |
@@ -630,7 +630,7 @@ runtime 里有两处计时：网关重启延迟（缺省 10 秒）和单次请�
 3. **出站**：image / file 走 QQ 富媒体（上传拿 `file_info`，再发 `msg_type: 7`）；文字照常；**无 caption 合并**；
    失败原位占位继续、返回 `true`。
 4. **整读例外**：平台的二进制直传只接受整体载荷（JSON `file_data`，base64），官方上限 **5 MB**；≥ 5 MB 走分片上传
-   （每片 ≤ `block_size`，默认 5 MB，在内存里），整文件不进内存。合同 §1 已加「平台 API 只接受整体载荷时允许整读，
+   （每片 ≤ `block_size`，默认 5 MB，在内存里），整文件不进内存。backends/README §5.2 允许「平台 API 只接受整体载荷时整读，
    须在该 backend 文档注明上限」——本节注明的上限是 **5 MB**（研究 §9.7）。
 5. **过滤**（`allowedUsers`、窗口、`/set-window-here` 识别）全部通过后再下载。
 6. **不做**：语音 / 视频的下载与专用收发、合并转发展开、卡片、重试、断点、清理。
@@ -704,10 +704,11 @@ export interface QqBot {
 ```ts
 const body = (typeof msg.content === 'string' ? msg.content : '').trim()
 const attachments = mediaRefs(msg.attachments)
-if (body === '' && attachments.length === 0) return { action: 'ignore', reason: 'empty' }   // 纯卡片提示、空消息等
+const quote = quoteOf(msg)                                                                    // 载荷自带，判空之前先算
+if (body === '' && attachments.length === 0 && quote === null) return { action: 'ignore', reason: 'empty' } // 纯卡片提示、只 @ 了机器人且没有引用等
 const chat: Chat = { scope, targetId }
 if (body === SET_WINDOW_HERE) return { action: 'command', chat, msgId }                     // 带附件也不下载
-return { action: 'input', chat, msgId, sender, text: body, attachments, quote: quoteOf(msg) }
+return { action: 'input', chat, msgId, sender, text: body, attachments, quote }
 ```
 
 `mediaRefs(attachments)` 逐项、按顺序：
@@ -772,10 +773,10 @@ async function handle(msg: QqMessage): Promise<void> {
   // 1. 去重  2. parseInbound + logIgnored  3. 命令 → pinWindow + sendReply，return
   // 4. 窗口过滤 / bootstrap  5. anchor = { chat, msgId }                          —— 与 §3.3 相同
   // 6. 全部过滤通过后才下载（合同 §16）；每个附件各自的超时在 download 里建
-  const quote = parsed.quote === null ? undefined : await bubbleOf(parsed.quote.text, parsed.quote.attachments)
+  const quote = parsed.quote === null ? [] : await bubbleOf(parsed.quote.text, parsed.quote.attachments)
   const bubble = await bubbleOf(parsed.text, parsed.attachments)
-  if (stopped || bubble.length === 0) return                 // stop 之后不再 input；占位保证非空
-  callInput(bubble, quote === undefined || quote.length === 0 ? undefined : quote)
+  if (stopped) return                                      // stop 之后不再 input；正文或引用至少一个非空由 parseInbound 保证
+  callInput(bubble, quote)
 }
 ```
 
@@ -905,7 +906,7 @@ async function sendMedia(part: MediaPart, target: QqTarget): Promise<'sent' | 'p
     if (size > UPLOAD_MAX_BYTES) throw new Error(`file is ${size} bytes, QQ accepts at most ${UPLOAD_MAX_BYTES}`)
     const fileInfo = await upload(part, target)                        // ≤ UPLOAD_TIMEOUT_MS；stop 时抛 'stopped' → 下面的 gave-up
     if (await deliverMedia(target, replyTo, fileInfo)) return 'sent'
-    return stopped ? 'gave-up' : 'placeholder'                         // 媒体消息发不出去也占位（合同 §1）；stop 打断的不发占位
+    return stopped ? 'gave-up' : 'placeholder'                         // 媒体消息发不出去也占位（backends/README §5.2）；stop 打断的不发占位
   } catch (error) {
     if (stopped) return 'gave-up'                                      // 只有 stop → 整体 false
     log.warn(`send ${part.type} ${part.path} failed (${reasonOf(error)}); sending a placeholder instead`)
@@ -927,7 +928,7 @@ async function upload(part: MediaPart, target: QqTarget): Promise<string> {
 }
 ```
 
-- **整读上限（合同 §1 例外）**：`bot.uploadMedia({ localPath })` 对 `< 5 MB` 的文件整读成 base64 放进 JSON `file_data`
+- **整读上限（backends/README §5.2 整读例外）**：`bot.uploadMedia({ localPath })` 对 `< 5 MB` 的文件整读成 base64 放进 JSON `file_data`
   （二进制直传，官方上限 5 MB [S51]，内存 ≈ 文件 ×4/3）；`≥ 5 MB` 走分片：流式算 md5 / sha1 / md5_10m（读一遍），再逐片读
   `block_size`（默认 5 MB）PUT 到预签名 URL，整文件不进内存（研究 §9.4 / §9.6）。本 backend 不设「整读上限」配置，
   5 MB 由 SDK 的 `LARGE_FILE_THRESHOLD` 决定。
@@ -975,7 +976,7 @@ return {
 | 入站 | 语音（`voice`） | 不下载；平台带 `asr_refer_text` 则气泡里一行 `[语音转写] <转写>`，否则一行 `[语音]`（§12.10 拍板 1） | 模型看到转写或 `[语音]`；纯语音也是一次输入 |
 | 入站 | 视频（`video/*`） | 不下载，气泡里一行 `[视频]`（§12.10 拍板 1） | 模型看到 `[视频]`；纯视频也是一次输入 |
 | 入站 | 引用的附件下载失败 | quote 里一行占位 | 模型看到 `> [图片: 平台不支持下载]` |
-| 入站 | 引用元素没有 `attachments` / 被引用消息已撤回 | quote 只有文字 / 省略 `quote`，不记日志 | 与今天相同 |
+| 入站 | 引用元素没有 `attachments` / 被引用消息已撤回 | quote 只有文字 / `quote` 为 `[]`，不记日志 | 与今天相同 |
 | 入站 | `stop` 时在途下载 | abort，不再 `input`，不记 warn | 无 |
 | 出站 | `stat` 读不到、0 字节、> 200 MiB | 占位，不发请求 | `[图片 未发送]` / `[文件 <name> 未发送]`；warn |
 | 出站 | 上传被平台拒绝（`850019` 格式、`850031` 大小、`850018` 禁言、`40093002` 日额度） | warn（带 code），占位继续，`send` 返回 `true` | 同上 |
@@ -1005,8 +1006,8 @@ return {
 
 | 文件 | 用例 |
 |---|---|
-| `inbound.test.ts` | §12.3 表逐行：`image/jpeg` + filename → `[{ kind:'image', url, mediaType:'image/jpeg', name }]`；`image/png` 无 filename → 无 `name`；`file` / 缺 `content_type` / 未知类型 → `[{ kind:'file', url, name: filename ?? 'file' }]`；`video/mp4` / `video/quicktime` → `[{ kind:'video', url: null }]`；`voice` → `[{ kind:'voice', url: null }]`，带非空 `asr_refer_text` → 多一个 `text`（trim 过），空白转写不算；`url` 为空 → `{ kind, url: null }`；顺序 = `attachments[]` 顺序；`body === ''` 且有附件（含 voice）→ `'input'`，`attachments` 为空数组 / `null` 且无正文 → `'empty'`；`/set-window-here` + 图 → `'command'`（不解析附件）；`quoteOf`：103 元素带 attachments → `{ text, attachments }`（image / file / voice 同正文映射），无 103 取第一个，只有文字 → `attachments: []`，都没有 → `null`，2000 截断保留 |
-| `runtime.test.ts`（入站） | 私聊图片 → `bubbles[0]` 为 `[{ type:'image', data, mediaType:'image/jpeg', name }]`，`data` 等于 fake 两个 chunk 拼接，`fetchCalls` 记录 URL；私聊文件 → `stageCalls[0]` 有 2 个 chunk、`name` 为 filename、`bubbles[0]` 为 `[{ type:'file', path:'/fake/inbound/1-x.pdf', name }]`，`input` 在 `stage` resolve 之后才调用；字 + 图 → `[text, image]`；字 + 图 + 文件 → `[text, image, file]`；语音 + 字 → `[text('字\n[语音]')]`，纯语音 → `[text('[语音]')]`，带转写 → `[text('字\n[语音转写] 今天天气不错')]` / `[text('[语音转写] 嗯嗯')]`，视频 → `[text('[视频]')]`，都不发请求；`url: null` / 空 `url` → 占位且不请求；图下载 HTTP 500 / fetch 抛错 / `stage` reject / 文件 HTTP 404 → `[text('看这个\n[图片: 平台不支持下载]')]` 且 warn 含原因；纯图下载失败 → `[text('[图片: 平台不支持下载]')]`（仍调用 input）；两张图第二张失败 → `[image, text('[图片: 平台不支持下载]')]`；下载挂起超过 `downloadTimeoutMs`（设短）→ 占位且 signal `aborted`；引用图片 → `quoteBubbles[0]` 为 `[image]`；引用「字 + 文件」→ `[text, file]`；引用图下载失败 → `[text('引用\n[图片: 平台不支持下载]')]`；引用里的语音 → `[text('[语音转写] 好的')]`；引用元素无 attachments → `[text]`；空引用省略 quote；到达序：第一条带文件且 fake fetch deferred、第二条纯文本 → `core` 顺序仍是到达序；handler 本身不同步调 `input`；非白名单 / bot 自己 / 其它窗口 / `/set-window-here` + 图 → `fetchCalls` 与 `stageCalls` 为空；`stop` 时在途下载 → `fetchCalls[0].signal.aborted`、不再 `input`、不记 warn |
+| `inbound.test.ts` | §12.3 表逐行：`image/jpeg` + filename → `[{ kind:'image', url, mediaType:'image/jpeg', name }]`；`image/png` 无 filename → 无 `name`；`file` / 缺 `content_type` / 未知类型 → `[{ kind:'file', url, name: filename ?? 'file' }]`；`video/mp4` / `video/quicktime` → `[{ kind:'video', url: null }]`；`voice` → `[{ kind:'voice', url: null }]`，带非空 `asr_refer_text` → 多一个 `text`（trim 过），空白转写不算；`url` 为空 → `{ kind, url: null }`；顺序 = `attachments[]` 顺序；`body === ''` 且有附件（含 voice）→ `'input'`，`attachments` 为空数组 / `null` 且无正文、无引用 → `'empty'`，只 @ 了机器人但带引用 → `'input'` 且 `text: ''`；`/set-window-here` + 图 → `'command'`（不解析附件）；`quoteOf`：103 元素带 attachments → `{ text, attachments }`（image / file / voice 同正文映射），无 103 取第一个，只有文字 → `attachments: []`，都没有 → `null`，2000 截断保留 |
+| `runtime.test.ts`（入站） | 私聊图片 → `bubbles[0]` 为 `[{ type:'image', data, mediaType:'image/jpeg', name }]`，`data` 等于 fake 两个 chunk 拼接，`fetchCalls` 记录 URL；私聊文件 → `stageCalls[0]` 有 2 个 chunk、`name` 为 filename、`bubbles[0]` 为 `[{ type:'file', path:'/fake/inbound/1-x.pdf', name }]`，`input` 在 `stage` resolve 之后才调用；字 + 图 → `[text, image]`；字 + 图 + 文件 → `[text, image, file]`；语音 + 字 → `[text('字\n[语音]')]`，纯语音 → `[text('[语音]')]`，带转写 → `[text('字\n[语音转写] 今天天气不错')]` / `[text('[语音转写] 嗯嗯')]`，视频 → `[text('[视频]')]`，都不发请求；`url: null` / 空 `url` → 占位且不请求；图下载 HTTP 500 / fetch 抛错 / `stage` reject / 文件 HTTP 404 → `[text('看这个\n[图片: 平台不支持下载]')]` 且 warn 含原因；纯图下载失败 → `[text('[图片: 平台不支持下载]')]`（仍调用 input）；两张图第二张失败 → `[image, text('[图片: 平台不支持下载]')]`；下载挂起超过 `downloadTimeoutMs`（设短）→ 占位且 signal `aborted`；引用图片 → `quoteBubbles[0]` 为 `[image]`；引用「字 + 文件」→ `[text, file]`；引用图下载失败 → `[text('引用\n[图片: 平台不支持下载]')]`；引用里的语音 → `[text('[语音转写] 好的')]`；引用元素无 attachments → `[text]`；空引用 quote 为 `[]`；到达序：第一条带文件且 fake fetch deferred、第二条纯文本 → `core` 顺序仍是到达序；handler 本身不同步调 `input`；非白名单 / bot 自己 / 其它窗口 / `/set-window-here` + 图 → `fetchCalls` 与 `stageCalls` 为空；`stop` 时在途下载 → `fetchCalls[0].signal.aborted`、不再 `input`、不记 warn |
 | `runtime.test.ts`（出站） | `[text, image, text, file]` → 六次调用：`text`、`upload(fileType 1, fileName = basename)`、`media(file_info)`、`text`、`upload(fileType 4, fileName = name)`、`media`，顺序不变；`upload` 的 target 不带 `msgId`，`media` 的 target 带锚点的 `msgId`；`uploadMedia` 抛 `apiError(850031)` → 下一条 `text('[图片 未发送]')` 且 `send` 为 `true`；`sendMedia` 抛 `apiError(304080)` → 占位且 `true`；`sendMedia` 抛 `apiError(40034128)` → 同一条改发不带 `msgId` 的 `media`；`stat` ENOENT → 占位且无 `upload`；0 字节 → 占位；稀疏文件 201 MiB → 占位且无 `upload`；`uploadMedia` 永不返回且 `uploadTimeoutMs` 很短 → 占位继续、`send` 为 `true`；占位文字自身发送失败 → `false`；`markdown: true` 时 `media` 消息不经 `sendMarkdown`；`stop` 中止在途上传 → `send` 立即 `false`、不记 warn，之后 `onProgress()` 被调用时抛 `stopped`；`stop` 中止在途媒体消息 → `send` 立即 `false` 且不发占位；气泡以媒体结尾时 footer 文本单独一条；`send([])` → `true`，`send('x')` / `send(7)` → `false`；现有文字用例全部保留（`await emitMessage` / `textBubble`） |
 | `platform.test.ts` | 假 `loadSdk` 返回一个假的 `QQBot` 类（含 `mediaApi.sendMediaMessage` 与 `getCredentials`）：适配对象的 `uploadMedia` 调 `sdk.uploadMedia({ target: { scope, targetId }, fileType, localPath, fileName, srvSendMsg: false, onProgress })` 并把 `file_info` / `ttl` 映射成 `fileInfo` / `ttl`；`sendMedia` 调 `mediaApi.sendMediaMessage(scope, targetId, fileInfo, creds, { msgId })`，不带 `msgId` 时为 `{ msgId: undefined }` |
 | `index.test.ts` | 缺 `stage` 抛错（已有）。不直接断言「`createRuntime` 收到 `stage`」：`index.ts` 直接 import `createRuntime`，不 mock 模块观测不到，缺 `stage` 抛错 + 类型已强制（§12.11）；非数组气泡 → `false` 在 `runtime.test.ts` 测 |

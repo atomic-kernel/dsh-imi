@@ -20,7 +20,7 @@ export interface BackendLogger {
 export interface BackendContext {
   logger: BackendLogger
   /** The core's inbound callback (contract §2): one user bubble per call; `quote` is the quoted message's own bubble. */
-  input: (bubble: Bubble, quote?: Bubble) => void | Promise<void>
+  input: (bubble: Bubble, quote: Bubble) => void | Promise<void>
   /** Inbound media staging (contract §16): the runtime hands the decrypted download stream to it. */
   stage: StageFn
 }

@@ -254,7 +254,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
       if (typeof submit !== 'function') {
         return Promise.reject(new Error('L4 harness: manual backend input not bound'))
       }
-      return submit(textBubble(text))
+      return submit(textBubble(text), [])
     }
 
     const harness: Harness = {

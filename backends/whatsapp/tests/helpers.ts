@@ -411,7 +411,7 @@ export async function connectedRuntime(
   const clock = createClock()
   const logger = createLogger()
   const inputs: string[] = []
-  const quotes: Array<string | undefined> = []
+  const quotes: string[] = []
   /** input 收到的原始气泡与引用气泡（文本形式由 inputs / quotes 派生；媒体用例断言这两个）。 */
   const bubbles: Bubble[] = []
   const quoteBubbles: Bubble[] = []
@@ -424,11 +424,8 @@ export async function connectedRuntime(
     input: (bubble, quote) => {
       bubbles.push(bubble)
       inputs.push(bubbleToText(bubble))
-      if (quote === undefined) quotes.push(undefined)
-      else {
-        quoteBubbles.push(quote)
-        quotes.push(bubbleToText(quote))
-      }
+      quoteBubbles.push(quote)
+      quotes.push(bubbleToText(quote))
     },
     openSession: factory.openSession,
     now: clock.now,

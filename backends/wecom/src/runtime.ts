@@ -73,7 +73,7 @@ export interface RuntimeOptions {
   config: WecomConfig
   logger: WecomLogger
   /** The core's inbound callback; called in arrival order (on the inbound chain). */
-  input: (bubble: Bubble, quote?: Bubble) => unknown
+  input: (bubble: Bubble, quote: Bubble) => unknown
   /** The core's inbound staging (contract §16); files are handed over as a decrypted stream. */
   stage: StageFn
   createClient: CreateClient
@@ -142,7 +142,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     }
   }
 
-  function callInput(bubble: Bubble, quote?: Bubble): void {
+  function callInput(bubble: Bubble, quote: Bubble): void {
     let result: unknown
     try {
       result = input(bubble, quote)
@@ -257,7 +257,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     const media = await materialize(parsed.media)
     const quoteMedia = parsed.quote === null ? [] : await materialize(parsed.quote.media)
     if (stopped) return // after stop nothing reaches the core
-    callInput(toBubble(parsed.text, media), parsed.quote === null ? undefined : toBubble(parsed.quote.text, quoteMedia))
+    callInput(toBubble(parsed.text, media), parsed.quote === null ? [] : toBubble(parsed.quote.text, quoteMedia))
   }
 
   /** One inbound frame. Synchronous up to the point where the message is accepted, so filters and window pinning keep their order; downloads run on the chain. */

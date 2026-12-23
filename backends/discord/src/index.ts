@@ -17,7 +17,7 @@ import { createRuntime, type Runtime } from './runtime.js'
 export interface BackendContext {
   logger: Logger
   /** Inbound callback (contract §2): one user bubble per call; `quote` is the quoted message's own bubble. */
-  input: (bubble: Bubble, quote?: Bubble) => unknown
+  input: (bubble: Bubble, quote: Bubble) => unknown
   /** Inbound media staging (contract §16): files are streamed here, images go to input as bytes. */
   stage: StageFn
 }

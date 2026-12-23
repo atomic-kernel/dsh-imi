@@ -15,7 +15,7 @@ import { loadBaileys, openSession, restoreAuth } from './session.js'
 export interface BackendContext {
   logger: RuntimeLogger
   /** 入站回调（合同 §2）：一次用户气泡 = 一次调用；quote 是被引用消息的气泡，不加 `> `。 */
-  input: (bubble: Bubble, quote?: Bubble) => unknown
+  input: (bubble: Bubble, quote: Bubble) => unknown
   /** 入站媒体暂存（合同 §16）：backend 把下载流交进来，核心落盘并给出临时路径；backend 自己不写磁盘。 */
   stage: StageFn
 }

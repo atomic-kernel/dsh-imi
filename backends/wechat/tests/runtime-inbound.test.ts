@@ -314,7 +314,7 @@ test('inbound: a quoted message rides as its own text quote bubble (no "> "); @ 
   assert.equal(h.fetchCalls.length, 0)
   await deliver(h, userMessage({ text: '引用图片', refMsg: { message_item: { type: 2 } } }))
   assert.deepEqual(h.inputs[2], '引用图片')
-  assert.equal(h.quoteBubbles[2], undefined)
+  assert.deepEqual(h.quoteBubbles[2], [])
 })
 
 test('inbound: quoting a bot message by id resolves through the sent-text cache', async (t) => {
@@ -324,7 +324,7 @@ test('inbound: quoting a bot message by id resolves through the sent-text cache'
   await h.runtime.send(textBubble('bot 的回答'))
   await deliver(h, userMessage({ text: '这是什么意思', refMsg: { message_item: { msg_id: 777 } } }))
   assert.deepEqual(h.inputs, ['问题', '这是什么意思'])
-  assert.deepEqual(h.quotes, [undefined, 'bot 的回答'])
+  assert.deepEqual(h.quotes, ['', 'bot 的回答'])
 })
 
 test('inbound: the first valid message pins the window; later messages from other chats are silently ignored', async (t) => {
@@ -385,6 +385,18 @@ test('inbound: a message without text and without media does not pin the window'
   const h = await started(t)
   await deliver(h, userMessage({ items: [] }), userMessage({ text: undefined, voiceText: ' ' }))
   assert.equal(await h.runtime.send(textBubble('nobody pinned')), false)
+})
+
+test('inbound: an empty body quoting a text is input as [] plus the quote, and pins; a blank quoted text does not pin', async (t) => {
+  const h = await started(t)
+  await deliver(h, userMessage({ text: '', refMsg: { message_item: { text_item: { text: 'q' } } } }))
+  assert.deepEqual(h.bubbles, [[]])
+  assert.deepEqual(h.quotes, ['q'])
+  assert.equal(await h.runtime.send(textBubble('reply')), true, 'the quoted message alone pins the window')
+  const blank = await started(t)
+  await deliver(blank, userMessage({ text: '', refMsg: { message_item: { text_item: { text: '   ' } } } }))
+  assert.deepEqual(blank.bubbles, [])
+  assert.equal(await blank.runtime.send(textBubble('nobody pinned')), false)
 })
 
 test('inbound: input failures are logged and do not stop the rest of the batch', async (t) => {

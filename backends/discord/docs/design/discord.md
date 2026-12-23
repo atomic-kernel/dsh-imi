@@ -1,6 +1,6 @@
 # Discord backend 设计（`discord`）
 
-> **媒体切换（2026-12）**：本 backend 已按 [backend 合同 §16](../../../../docs/design/backend-contract.md) 切为 Bubble——`input(bubble, quote?)`，入站引用作为独立 quote 气泡交给核心（不加 `> `）；`imi_backend_send(bubble)` 按 §11 逐部件发送（文字分段、媒体 multipart 上传各成一条、失败原位占位）。文中 `quoteBlock` / `buildQuote` / `input(quote + body)` / `send(text)` / “非字符串入参”的描述为切换前写法；真实媒体收发在本 backend 的媒体阶段实现时更新。
+> **媒体切换（2026-12）**：本 backend 已按 [backend 合同 §16](../../../../docs/design/backend-contract.md) 切为 Bubble——`input(bubble, quote)`，入站引用作为独立 quote 气泡交给核心（不加 `> `）；`imi_backend_send(bubble)` 按 §11 逐部件发送（文字分段、媒体 multipart 上传各成一条、失败原位占位）。文中 `quoteBlock` / `buildQuote` / `input(quote + body)` / `send(text)` / “非字符串入参”的描述为切换前写法；真实媒体收发在本 backend 的媒体阶段实现时更新。
 >
 > **媒体与引用（2026-12-20）**：[§11](#11-媒体与引用设计2026-12-20-追加) 是图片 / 文件 + 引用的设计（状态：已实现，偏离见 §11.11）。实现后 §1.2 的
 > 「图片、文件…的收发」一条、§2 的 `Inbound` / `Runtime` 形状、§3.4 第 5 步、§3.5、§4.2 的 `deliver`、§4.4 的截止时间按 §11 扩展，
@@ -217,8 +217,8 @@ Identify 时传入 `GATEWAY_INTENTS` = `GUILD_MESSAGES | DIRECT_MESSAGES | MESSA
 3. `author.bot === true`、`author.id === botId`、`webhook_id` 存在 → `null`：bot 自己、其它 bot
    与 webhook 发的消息都不是用户输入。
 4. `guild_id` 缺失即为私聊，跳过这一步；存在即为群聊，`mentions` 不含 bot → `null`（§3.3）。
-5. `content` 不是字符串 → `null`。群聊里剔除 `@bot`，私聊原样保留；`trim()` 后为空 → `null`
-   （纯图片、文件、贴纸，或只发了一个 `@bot`）。
+5. `content` 不是字符串 → `null`。群聊里剔除 `@bot`，私聊原样保留；`trim()` 后为空、没有附件、引用也没有内容 → `null`
+   （贴纸、embed，或只发了一个 `@bot` 而没有回复任何消息）。
 6. 拼引用块（§3.5），返回 `Inbound`。
 
 **剔除 `@bot`**（`stripBotMention`）：只对群聊的正文做，删除其中**所有** `<@botId>` 与已弃用的
@@ -551,8 +551,8 @@ Discord 客户端总是按 Markdown 的一个子集渲染 `content`，没有任�
 
 | §6 条目 | 用例 |
 |---|---|
-| 入站过滤 | DM 进 `input`；群里 `mentions` 含 bot 进 `input`；正文里有 `<@bot>` 字样但 `mentions` 不含的不进；回复 bot 但不 @ 的不进；bot 自己（`author.bot`）、ephemeral 消息、webhook、系统消息（其它 `type`）不进；非白名单用户不进且记 warn；纯图片（`content` 为空）不进；只发 `<@bot>` 时不进；READY 之前到达的消息不进 |
-| 引用拼装 | 回复文本消息得到 `> 引用\n正文`；引用里的 `<@bot>` 保留、正文的 `<@bot>` 被剔除；`referenced_message` 为 `null`、缺失、无文字时没有引用块；超过上限的引用被截断且不切代理对；多行引用每行以 `> ` 开头 |
+| 入站过滤 | DM 进 `input`；群里 `mentions` 含 bot 进 `input`；正文里有 `<@bot>` 字样但 `mentions` 不含的不进；回复 bot 但不 @ 的不进；bot 自己（`author.bot`）、ephemeral 消息、webhook、系统消息（其它 `type`）不进；非白名单用户不进且记 warn；贴纸 / embed（`content` 为空且无附件、无引用）不进；只发 `<@bot>` 且没有引用时不进，带引用时 `input([], quote)`；READY 之前到达的消息不进 |
+| 引用拼装 | 回复文本消息得到 `> 引用\n正文`；只 `<@bot>` 回复一条消息得到 `input([], quote)`（核心不加 `> `）；引用里的 `<@bot>` 保留、正文的 `<@bot>` 被剔除；`referenced_message` 为 `null`、缺失、无文字时没有引用块；超过上限的引用被截断且不切代理对；多行引用每行以 `> ` 开头 |
 | 窗口固定 | 首条有效消息后 `send` 发往该 `channel_id`；其它聊天（另一个 DM、另一个频道、另一个 thread）的消息不进 `input`；`/set-window-here` 在另一个聊天重新固定并回执到新 `channel_id`；`<@bot> /set-window-here` 也算命令；`/set-window-here now` 进 `input`；引用回复时的命令也算；非白名单用户的命令被忽略；在途 `send` 期间用命令重新固定，旧频道收到剩余分段、新频道收到之后的 `send`；同一 `message.id` 重复送达只调用一次 `input` |
 | 回执 | 文本为 `[窗口] 已固定在此处。`，目标为命令所在 `channel_id`；发送失败只记 warn，窗口仍已固定；`stop` 时在途回执被放弃，之后不再调用发送接口；回执不调用 `input` |
 | 发送 | 两条逻辑消息按调用顺序发出；9000 字符的消息分成 5 段、顺序不变、`join('')` 等于原文；每段请求都带 `allowed_mentions: { parse: [] }`；`send('')`、`send('   ')` 返回 `true` 且不调用发送接口；没有输出点、未 `start`、已 `stop` 时返回 `false`；`send(42)`、`send(undefined)` 返回 `false`；500、403、网络错误、超时返回 `false` 且不抛；429 且 `retry_after` 在截止时间内则虚拟时钟推进后重发同一段并返回 `true`；`retry_after` 超出截止时间返回 `false`；连续 429 直到截止时间返回 `false`；请求不响应中止时，虚拟时钟推进到截止时间后 `send` 返回 `false`，替身看到的 `signal` 已中止；结束后不残留计时器 |
@@ -696,8 +696,9 @@ export interface DiscordApi {
 if (typeof message.content !== 'string') return null            // 不变（Discord 总是发字符串，纯附件时为 ''）
 const body = (direct ? message.content : stripBotMention(message.content, botId)).trim()
 const media = mediaRefs(message.attachments)                   // 纯函数，只看字段形状；不是数组 → []
-if (body === '' && media.length === 0) return null             // 纯贴纸 / 纯 embed / 纯语音视频 / 只 @bot / 空消息
-return { messageId, channelId, senderId, direct, body, media, quote: quoteOf(message.referenced_message) }
+const quote = quoteOf(message.referenced_message)              // 载荷自带，判空之前先算
+if (body === '' && media.length === 0 && quote === null) return null // 纯贴纸 / 纯 embed / 纯语音视频 / 只 @bot 且无引用 / 空消息
+return { messageId, channelId, senderId, direct, body, media, quote }
 ```
 
 `mediaRefs(attachments)` 逐项、按顺序：
@@ -757,7 +758,7 @@ async function processInput(inbound: Inbound): Promise<void> {
   const media = await materialize(inbound.media)
   const quoteMedia = inbound.quote === null ? [] : await materialize(inbound.quote.media)
   if (stopped) return                                   // stop 之后不再 input
-  const quote = inbound.quote === null ? undefined : toBubble(inbound.quote.text, quoteMedia)
+  const quote = inbound.quote === null ? [] : toBubble(inbound.quote.text, quoteMedia)
   try {
     void input(toBubble(inbound.body, media), quote)
   } catch (error) {
@@ -942,7 +943,7 @@ async function uploadFile(part: MediaPart): Promise<UploadFile> {
 }
 ```
 
-- **流式上传**（合同 §1）：`multipartBody` 的 body 在首个 `pull` 才 `open()`，逐 chunk 吐出；`stat` 一次得到 `size`，请求带显式 `Content-Length`
+- **流式上传**（[backends/README](../../../README.md) §5.2）：`multipartBody` 的 body 在首个 `pull` 才 `open()`，逐 chunk 吐出；`stat` 一次得到 `size`，请求带显式 `Content-Length`
   （研究 §9.7：不依赖 Discord 是否接受 chunked）。文件在上传中被改写时 undici 抛 `Request body length does not match content-length header`
   → 一次上传失败 → 占位。
 - **大小预检**：`stat.size > UPLOAD_MAX_BYTES`（20 MiB）→ 占位，不发请求、不读文件。0 字节同样占位（lead 拍板）。
@@ -998,7 +999,7 @@ async createMessageWithFile({ channelId, file, ...params }) {
 | 入站 | 下载非 2xx、网络错误、超过 60 s（响应头或正文）、空 body | 占位 + warn（含 HTTP 状态 / 原因） | 同上 |
 | 入站 | `stage` reject（磁盘满、核心已关闭） | 同上；核心不留半写文件 | 同上 |
 | 入站 | 图片不是 PNG / JPEG / GIF / WEBP（核心嗅探不出） | 作 image 交给核心；核心按声明值试 `saveImage`，DSH 拒 | `[图片 #k: 未入库]` + `[附件] N 个附件未入库…` |
-| 入站 | `referenced_message` 缺失 / `null` / 无文字无附件 | 省略 quote，不记日志 | 与没有引用相同 |
+| 入站 | `referenced_message` 缺失 / `null` / 无文字无附件 | quote 为 `[]`，不记日志 | 与没有引用相同 |
 | 入站 | 引用的附件下载失败 | quote 气泡里留占位 | 模型看到 `> [图片: 平台不支持下载]` |
 | 入站 | 转发消息（`message_reference.type = 1`） | 没有 quote；本条正文 / 附件照常 | 与普通消息相同 |
 | 入站 | `stop` 时在途下载 | abort，不再 `input`，不记 warn；已 `stage` 的文件由核心 shutdown 时随进程目录删除 | 无 |
@@ -1071,7 +1072,7 @@ async createMessageWithFile({ channelId, file, ...params }) {
 | # | 偏离点 | 代码位置 | 原因 |
 |---|---|---|---|
 | 1 | 拍板点 1 取 **B**：`audio/*` → `{kind:'voice'}`、`video/*` → `{kind:'video'}`，`materialize` 产出一行 `[语音]` / `[视频]`；纯语音 / 纯视频也算一次输入并固定窗口；quote 同套映射 | `inbound.ts` `mediaRefs`；`runtime.ts` `materialize` | lead 拍板（§11.1 / §11.3 / §11.7 / §11.10 已同步） |
-| 2 | 拍板点 2 取 **A**：不补取 `GET /channels/{id}/messages/{id}`，缺失 / `null` 省略 quote | `inbound.ts` `quoteOf` | 与 §11.5 一致 |
+| 2 | 拍板点 2 取 **A**：不补取 `GET /channels/{id}/messages/{id}`，缺失 / `null` 时 quote 为 `[]` | `inbound.ts` `quoteOf` | 与 §11.5 一致 |
 | 3 | `uploadFile` 检查 **0 字节** → 占位不发请求 | `runtime.ts` `uploadFile` | lead 拍板 |
 | 4 | `MediaRef.url: string`、file 的 `name: string`（`mediaRefs` 已保证），`load` 不再判 null | `inbound.ts`、`runtime.ts` `load` | lead 拍板：被调用方不检查 |
 | 5 | `sendMedia` catch 去掉 `clock.now() >= deadline` | `runtime.ts` `sendMedia` | 冗余：截止由 `launch` 定时器 abort，`signal.aborted` 已覆盖 |

@@ -180,7 +180,7 @@ export function sameTarget(a: Target, b: Target): boolean {
  * Classify one `aibot_msg_callback` frame (design §3.3, §11.3). `frame` is
  * `unknown` on purpose: the shape is checked here, so this file depends on
  * nothing else. A message without text and without media (video, stream,
- * unknown types) is ignored; with either it is input.
+ * unknown types) and without a quote is ignored; with any of them it is input.
  */
 export function parseInbound(frame: unknown, allowedUsers: readonly string[], botName: string | null): Parsed {
   const body = bodyOf(frame)
@@ -209,7 +209,8 @@ export function parseInbound(frame: unknown, allowedUsers: readonly string[], bo
   const media = mediaRefs(body)
   // Group text carries the bot mention; DM text is not treated as a mention.
   const text = (chatType === 'group' ? stripBotMention(raw ?? '', botName) : raw ?? '').trim()
-  if (text === '' && media.length === 0) return ignore('unsupported', senderId)
+  const quote = quoteOf(body.quote)
+  if (text === '' && media.length === 0 && quote === null) return ignore('unsupported', senderId)
   if (text === SET_WINDOW_HERE) return { kind: 'command', target } // its media is never downloaded
-  return { kind: 'input', target, senderId, text, media, quote: quoteOf(body.quote) }
+  return { kind: 'input', target, senderId, text, media, quote }
 }

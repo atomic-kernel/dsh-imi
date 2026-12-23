@@ -63,7 +63,7 @@ export interface RuntimeDeps {
   config: BackendConfig
   logger: Logger
   /** The core's inbound callback; called once per accepted message, never awaited. */
-  input: (bubble: Bubble, quote?: Bubble) => unknown
+  input: (bubble: Bubble, quote: Bubble) => unknown
   /** The core's staging of inbound files (backend contract §16). */
   stage: StageFn
   api: DiscordApi
@@ -276,7 +276,7 @@ export function createRuntime({
     const quoteMedia = inbound.quote === null ? [] : await materialize(inbound.quote.media)
     if (stopped) return // after stop nothing reaches the core
     try {
-      void input(toBubble(inbound.body, media), inbound.quote === null ? undefined : toBubble(inbound.quote.text, quoteMedia))
+      void input(toBubble(inbound.body, media), inbound.quote === null ? [] : toBubble(inbound.quote.text, quoteMedia))
     } catch (error) {
       log.warn(`core input threw (${reasonOf(error)})`)
     }

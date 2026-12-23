@@ -300,9 +300,10 @@ export function normalizeInbound(raw: unknown, { account, allowedUsers, recentId
   const content = unwrapContent(raw.message)
   const rawBody = extractText(content)
   const media = mediaKind(content)
-  // 既没有正文也没有媒体：协议消息、表情回应、投票、模板按钮等，不是输入。
-  if (rawBody === '' && media.length === 0) return IGNORE
   const contextInfo = contextInfoOf(content)
+  const quote = quoteOf(contextInfo)
+  // 既没有正文也没有媒体也没有引用：协议消息、表情回应、投票、模板按钮等，不是输入。
+  if (rawBody === '' && media.length === 0 && quote === null) return IGNORE
 
   const group = chat.endsWith('@g.us')
   const remoteAlt = normalizeJid(key.remoteJidAlt)
@@ -328,8 +329,8 @@ export function normalizeInbound(raw: unknown, { account, allowedUsers, recentId
   }
 
   body = body.trim()
-  // 剔除 @ 后正文为空且没有媒体（只 @ 了一条）：不是输入。
-  if (body === '' && media.length === 0) return IGNORE
+  // 剔除 @ 后正文为空且没有媒体、引用也没内容（只 @ 了一条）：不是输入。
+  if (body === '' && media.length === 0 && quote === null) return IGNORE
 
   if (!selfChat) {
     const isOwner = senderJids.some((jid) => account.jids.has(jid))
@@ -345,6 +346,6 @@ export function normalizeInbound(raw: unknown, { account, allowedUsers, recentId
     kind: selfChat ? 'self' : group ? 'group' : 'direct',
     body,
     media,
-    quote: quoteOf(contextInfo),
+    quote,
   }
 }

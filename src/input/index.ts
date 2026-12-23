@@ -4,10 +4,10 @@
 //
 // 分流（每条入站 = 一个气泡 bubble + 可选引用 quote，两者都满足「不出现连续 text」不变量，
 // 核心不检查、不合并）：
-//   0) 交互模态（审批 / 问卷）：只看 bubble、无视 quote；不是「恰好一个 text」→ 无效答案；媒体不入库。
+//   0) 交互模态（审批 / 问卷）：只看 bubble、无视 quote；正文为空静默丢弃；不是「恰好一个 text」→ 无效答案；媒体不入库。
 //   1) 命令：bubble[0] 是 text 且命中已注册命令才算；命令无视 quote；带媒体时只有 /pending add 放行
 //      （它是投递路径：admission → deliverQueued）。其它命令带附件回错误、不执行。
-//   2) 投递：admitBubble（quote 的媒体一并入库，内部已 unlink 暂存文件）→ deliverMessage；
+//   2) 投递：admitBubble（quote 的媒体一并入库，内部已 unlink 暂存文件；正文为空时引用不加 `> `、原样投递）→ deliverMessage；
 //      admission 是 await，inputBegin / noteUser / 零间隔都在它之后。
 
 import { fenced, hasVisibleParts, paragraphLines, textPart } from '../output/format.js'
@@ -43,7 +43,8 @@ export interface InputControllerDeps {
 }
 
 export interface InputController {
-  handleInput(bubble: Bubble, quote?: Bubble): Promise<void>
+  /** 两参必填，`[]` 表示空；两者都没有可见部件是合同违规，warn + 丢弃。 */
+  handleInput(bubble: Bubble, quote: Bubble): Promise<void>
   close(): void
 }
 
@@ -165,15 +166,19 @@ export function createInputController({ ctx, logger, session, output, interactio
     cua,
   })
 
-  async function handleInput(bubble: Bubble, quote: Bubble = []): Promise<void> {
+  async function handleInput(bubble: Bubble, quote: Bubble): Promise<void> {
     if (closed) return
-    // 空判：没有非空 text 且没有媒体（quote 不参与）；暂存文件一并删掉。
-    if (!hasVisibleParts(bubble)) {
+    // 正文没有可见部件（只 @bot + 引用）时规范化为 []：下游只用 bubble.length === 0 判定「正文为空」
+    // （admitBubble 据此不给引用加 `> `）。此时 bubble 里只有空白 text，没有暂存文件可丢。
+    const body = hasVisibleParts(bubble) ? bubble : []
+    // 合同违规：正文与引用都没有可见部件。warn 后丢弃，暂存文件一并删掉。
+    if (body.length === 0 && !hasVisibleParts(quote)) {
+      logger.warn('[dsh-imi:input] empty bubble and quote; ignored')
       discardStaged(bubble, quote)
       return
     }
     // 串行化与异常隔离由事件循环提供：loop 逐事件 await + catch（M4）。
-    await handleOne(bubble, quote)
+    await handleOne(body, quote)
   }
 
   async function handleOne(bubble: Bubble, quote: Bubble): Promise<void> {
@@ -181,6 +186,8 @@ export function createInputController({ ctx, logger, session, output, interactio
     if (interactions.isActive()) {
       // 只看 bubble、无视 quote；带媒体或多段文字 → 无效答案（''，审批重发提示 / 问卷回指导）；两个气泡的媒体都不入库。
       discardStaged(bubble, quote)
+      // 正文为空（只 @bot + 引用）没有答案可言：静默丢弃，不当无效答案。
+      if (bubble.length === 0) return
       const answer = singletonText(bubble) ?? ''
       let consumed = false
       try {
