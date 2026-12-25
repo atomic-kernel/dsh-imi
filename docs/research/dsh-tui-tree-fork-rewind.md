@@ -1,28 +1,34 @@
 # 会话树、分叉与时间回溯（/tree、/fork、/rewind）
 
-> dsh-tui 0.21.2 的三条"会话家族"命令研究：用户可见行为、统一实现机制、切口算法与宿主合同。
-> 本文按 **dsh-tui 0.21.2 源码**写成（`TSRC` = v0.21.2 源码 checkout，本机 `/tmp/dsh-TUI`；源码路径行号与
-> `TUI/lib/bundle/` 打包产物无对应，无 0.20.2 行号——同 [Agent preset](dsh-tui-presets.md) 的先例）。
-> DSH 锚点用 0.2.2-rc.5 基线（`DSH` 缩写见 [README](README.md)；新版位置见 §9）。本文只记录 dsh-tui/DSH 的事实；dsh-imi 的取舍在 requirements/design。
+> dsh-tui 的三条"会话家族"命令研究：用户可见行为、统一实现机制、切口算法与宿主合同。
+> 按 dsh-tui v0.21.3（`TUI` = /tmp/dsh-TUI，git tag v0.21.3 的 checkout）与 DSH
+> dsh-v0.4.0-alpha.1（`DSH` = /tmp/dsh-tag，git tag dsh-v0.4.0-alpha.1 的 checkout）核验
+> （2026-12-24）：TUI 侧结论全部成立（v0.21.2 → v0.21.3 三命令链路文件零改动，git diff 为空）；
+> DSH 侧宿主合同部分推翻——低层 seed 路径已移除（§9），TUI 的 `agents.create({ seed, … })`
+> 调用在 0.4.0 上被 `AGENT_INVALID_OPTIONS` 拒绝。行号对应 tag checkout 的 TS 源码，
+> 逐一验证。本文只记录 dsh-tui/DSH 的事实；dsh-imi 的取舍在 requirements/design。
 
 ## 1. 总览：一个机制，三条命令
 
-- 三条命令**从不调用** `sessions.fork()`（`TSRC/src/dsh-adapter/compat/liveSession.ts:146` 注释
+- 三条命令**从不调用** `sessions.fork()`（`TUI/src/dsh-adapter/compat/liveSession.ts:145-146` 注释
   "Never calls sessions.fork()"）。rewind、树内三个动作、fork 全部汇聚到同一条底层路径：
   `ctx.get('agents').create({ sessionId: 新UUID, seed: 事件前缀切片, meta: { cwd, parentSession,
   isSeeded }, inheritedEventCount, agentOptions: 路由, setup })`
   （`session-rewind.ts:109-123`、`session-fork.ts:81-91`、`session-tree-actions.ts:134-149`）。
-- 宿主侧链路：`CreateAgentOptions`（`DSH/dsh-agent/src/index.ts:66-121`）→ `AgentRegistry.create`
-  → `createAgent`（`dsh-agent-loop/src/index.ts:716-741`）→ `ctx.sessions.prepare(id,{seed,meta,
-  inheritedEventCount})` → `sessionPersistence.create(header,{inheritedEventCount})`。
+- 宿主侧链路（v0.4.0）：TUI 传入的 `seed` / `inheritedEventCount` / `meta.isSeeded` 在
+  `DSH/packages/core/agent/src/index.ts:165-170` 被 `AGENT_INVALID_OPTIONS` 拒绝——低层 seed 路径
+  已移除（§9），上一条所述 TUI 调用形状是低层 seed 尚存时代的合同。0.4.0 的等价链路是
+  `data.fork` + `ctx.agents.createFromData`（`DSH/packages/core/agent/src/index.ts:374-383,406-423`；
+  工厂 `start` → `startAgent` 见 `DSH/packages/core/agent-loop/src/index.ts:179-185,460`），宿主合同
+  详见 [分叉接口](dsh-fork-api-and-inbox-claims.md) §1。
 - **日志只复制、永不重写**：子会话 = 父日志前缀 + `session/end-seed {inherited:true}` 标记 + 可选的
   合成闭合（见 §5）。源会话原样保留，无任何标记。
 - 三条命令共同的前置语义：回退/树动作在**模型运行中**先 `cancel('switch')` 并轮询落定（200ms 间隔、
   最长 30s，`session-rewind.ts:59-67`；超时提示 `rewind-settling`）；`/fork` 则运行中**硬拒绝**
-  （`session-fork.ts:40-43`，gate key `fork-while-working`，`TSRC/src/commands.ts:337-339`）。
+  （`session-fork.ts:40-43`，gate key `fork-while-working`，`TUI/src/commands.ts:337-339`）。
   /rewind 的 gate 是 backend `rewind` capability（非 DSH 后端缺失 → `capability-unavailable-backend`，
   `Chat.tsx:4950-4952`），但 DSH 后端下注释明说"rewind extension instead CANCELS the turn and
-  re-arms"（`TSRC/src/commands.ts:347-349`）——即 /rewind 运行中不拒绝、自动取消。
+  re-arms"（`TUI/src/commands.ts:347-349`）——即 /rewind 运行中不拒绝、自动取消。
 
 ## 2. /rewind：时间回溯
 
@@ -41,7 +47,7 @@
 - rewind 模式的 setup 里调用 `agent.inbox.clear()`（`session-tree-actions.ts:146` 的 `if (mode === 'rewind') agent.inbox.clear()`、
   `session-rewind.ts:118-121` 无条件同款）：继承前缀里的 inbox fold 会恢复 pending 输入，rewind 语义要求
   清掉这部分"旧欠账"。
-- 文案族：错误与流程串在 `TSRC/src/i18n.ts:305-324`（`rewind-unavailable`"回退不可用——会话服务未
+- 文案族：错误与流程串在 `TUI/src/i18n.ts:305-324`（`rewind-unavailable`"回退不可用——会话服务未
   加载"、`rewind-settling`、`rewind-fork-failed`"无法回退到该处 · {{err}}"、`rewind-create-failed`"回退
   失败——无法创建替代会话"、`rewind-attach-failed`"已回退，但工作区挂载失败 · {{err}}"、
   `rewind-mode-both`"回退会话并恢复文件"等）；标题与空态在 `:1493-1500`（`rewind-title"回退"、
@@ -72,15 +78,15 @@
   agentPreset`，`sessions/header.ts:44-66`）→ 家族筛选（**cwd 匹配 + 排除 `origin==='subagent'` 与
   `delegationDepth>0`**，`session-tree.ts:62-66`）→ 预算（**24 会话 / 200k 事件 / bounded scan**，
   `session-tree.ts:180-190`）→ 事件读取优先 `persistence.locate` 直读文件，`open` 兜底迁移，
-  `inspect(id)` 非文件后端（`session-tree.ts:341-476`）→ `buildSessionTree` 缝合（分叉锚 =
+  `inspect(id)` 非文件后端（`session-tree.ts:288-476`）→ `buildSessionTree` 缝合（分叉锚 =
   `seq <= seedLength-1`，`sessionTree.ts:576-601`）。
 - **树内三个动作（菜单项）**（`SessionTree.tsx:270-292`；动作统一走 `channel.rewindToNode`）：
 
-| 动作 | 菜单文案 | 实现切口 | 效果 |
-|---|---|---|---|
-| 回退到这里 | `tree-menu-rewind`（详情"丢弃该轮对话，提示词回到输入框"） | `rewindTarget`（见 §5） | **新建** fork 会话 + 切换；user 行 = 丢整轮 + 原话回填输入框 |
-| 从这分叉 | `tree-menu-fork`（Ctrl+F） | `forkTarget`（见 §5） | **新建** fork 会话 + 切换；user 行 = **保留该消息**、丢弃其后（"拿同一句话重开一轮"） |
-| 切换到该分支 | `tree-menu-adopt`（Ctrl+B） | `rewindToNode(分支id, 分支末端 turn/end seq, 'rewind')`（`SessionTree.tsx:331-348`） | **同样是新建** fork 会话 + 切换：整条分支复制到末端。分支未加载到末端拒绝（`tree-adopt-unavailable`）；adopt 当前 live 会话拒绝（`tree-adopt-live`） |
+  | 动作 | 菜单文案 | 实现切口 | 效果 |
+  |---|---|---|---|
+  | 回退到这里 | `tree-menu-rewind`（详情"丢弃该轮对话，提示词回到输入框"） | `rewindTarget`（见 §5） | **新建** fork 会话 + 切换；user 行 = 丢整轮 + 原话回填输入框 |
+  | 从这分叉 | `tree-menu-fork`（Ctrl+F） | `forkTarget`（见 §5） | **新建** fork 会话 + 切换；user 行 = **保留该消息**、丢弃其后（"拿同一句话重开一轮"） |
+  | 切换到该分支 | `tree-menu-adopt`（Ctrl+B） | `rewindToNode(分支id, 分支末端 turn/end seq, 'rewind')`（`SessionTree.tsx:331-348`） | **同样是新建** fork 会话 + 切换：整条分支复制到末端。分支未加载到末端拒绝（`tree-adopt-unavailable`）；adopt 当前 live 会话拒绝（`tree-adopt-live`） |
 
 - **三个动作全部 = 复制历史到新会话 + 切换前台**；没有任何一个原地修改或纯切换。adopt 之所以也要
   复制，从实现看是复用同一条 `rewindToNode` 提交口（切口取在分支末端 = "整条分支都保留"）。
@@ -111,7 +117,7 @@
 - **其它行 → 与 `rewindTarget` 完全相同**。源码注释原文：
   "any other entry → identical to rewindTarget (keep through the entry's enclosing step / turn end)"。
 
-**等价性结论**（dsh-tui 0.21.2 源码证实）：
+**等价性结论**（dsh-tui v0.21.3 源码证实；v0.21.2 → v0.21.3 该文件零改动）：
 1. 非 user 行上，"回退到这里" ≡ "从这分叉"（同一切口、同一函数结果）；
 2. user 行上两者只差"这条消息在不在新分支历史里"：回退丢整轮并把原话回填输入框，分叉保留原话
    丢弃其后的回答；
@@ -136,13 +142,16 @@
   `header.isSeeded` 是否为 boolean（`:89-91`）。
 - `liveSessionCreateOptions`（`:262-279`）把上述拼成 `CreateAgentOptions`：`{ sessionId, seed,
   meta: { cwd, parentSession?, isSeeded/seedLength, agentPreset? }, inheritedEventCount?,
-  agentOptions, setup? }`。`CreateAgentOptions` 的 `meta.origin` 在 0.2.2-rc.5 只有 `'subagent'`
-  （`dsh-agent/src/index.ts:82-84`）——TUI 三个动作都不传 origin。
-- 宿主 `buildForkSeed`（`DSH/dsh-session/src/fork.ts:21-30`）：`events[0..boundary]` +
+  agentOptions, setup? }`。`meta.origin` 的取值在 v0.4.0 是
+  `SessionOrigin = 'subagent' | 'side' | 'rewind'`（`DSH/packages/core/session/src/types.ts:155`；
+  早期版本只有 `'subagent'`，扩为三值见 §9）——TUI 三个动作都不传 origin。
+- 宿主 `buildForkSeed`（`DSH/packages/core/session/src/fork.ts:21-30`）：`events[0..boundary]` +
   `session/end-seed {inherited:true}`（seq = boundary+1）+ `openTurnClosers(prefix, {kind:'forked'})`
-  合成闭合。**Session 构造器会在切口自动补 `session/end-seed` 标记**，除非 seed 已自带标记且后随
-  子属闭合（`CreateSessionOptions` jsdoc，`dsh-session/src/types.ts:150-165`；构造器实现
-  `dsh-session/src/index.ts:715-732`：markedSeed 判定 `:715-716`、补标记 `:728-731`）。TUI 传裸切片（无标记），由构造器补。
+  合成闭合。**宿主在缺标记时自动补 `session/end-seed` 标记**：`sessionData` 服务创建带 `parentSource`
+  的子日志时先补标记再做 `shared-frozen` 复核（`DSH/packages/session/session-data-persisted/src/index.ts:29-48`）；
+  Session 构造路径按 `needsInheritedSeedMarker` 判定补写（`DSH/packages/core/session/src/validation.ts:466-472`、
+  构造器 `DSH/packages/core/session-store/src/index.ts:270-281`）。低层 seed 尚存时 TUI 传裸切片（无
+  标记）由构造器补；该入口现已不可达（§9）。
 - mid-turn 截断的合成闭合（TUI 两代实现）：pre-V3 `appendInterruptedTurnEnd` 在 seed 上补一条
   `turn/end {reason: {kind:'aborted', reason:{kind:'user'}}}`（"the same shape a real user
   cancellation writes"，`liveSession.ts:210-219`）；V3 `closeLiveForkTurn` 在**创建后**经
@@ -150,28 +159,31 @@
   turn/end 序列（`liveSession.ts:221-242`，调用点 `session-tree-actions.ts:145` 的
   `closeAfterCreate`，该开关定义在 `:116`）。
 - **`turn/end` reason 集合**含 `forked`；`interrupted`/`forked` **只由崩溃恢复 / fork seed 合成**，
-  live loop 不发（`dsh-session/src/types.ts:201-235`；`turn/start`/`turn/end` 文法见
+  live loop 不发（`DSH/packages/core/session/src/types.ts:202-234` 的 `TurnEndReasonMap`，`interrupted`
+  `:223`、`forked` `:230`；`turn/start`/`turn/end` 文法见
   [事件序列](dsh-agent-event-sequence.md)）。
-- **seed 事件从不在 `session/event` 上发布**（`dsh-session/src/index.ts:586`）——继承前缀对
+- **seed 事件从不在 `session/event` 上发布**（`DSH/packages/core/session/src/session.ts:51`）——继承前缀对
   live 监听不可见，只有子会话自己的新事件可见。
 - 辅助机制：TUI 自有**挂载账本** `sessionMounts.reserveNewSession`（`sessionMounts.ts:737-755`，
   文件锁，先宣告 id 后建厂）防双进程驱动同一日志；fork 后 `attachForkToWorkspace`（
-  `workspace.ts:44+`；其中 `ctx.get('workspaceRegistry').resolveByPath(cwd) ?? create(cwd)` →
-  `attachSession` 在 `:35-38`）；`turnUserText`（`sessionTree.ts:359-375`）取被丢轮的第一条人工输入用于回填。
+  `workspace.ts:24-38,43`；其中 `ctx.get('workspaceRegistry').resolveByPath(cwd) ?? create(cwd)` →
+  `attachSession` 在 `:36-38`）；`turnUserText`（`sessionTree.ts:359-375`）取被丢轮的第一条人工输入用于回填。
 
 ## 7. 会话家族事实（DSH 侧）
 
-- `SessionHeader`（`DSH/dsh-session/src/types.ts:95-136`）：`parentSession`（"Direct creator of a
-  subagent Session. **Ordinary forks omit this field; historical ordinary forks may retain their
-  source id here**"）；`isSeeded`（fork 前缀标记，精确前缀长度是会话状态而非 header 元数据）；
-  `origin?: 'subagent'`（0.2.2-rc.5）；`delegationDepth`；`agentPreset`。
+- `SessionHeader`（`DSH/packages/core/session/src/types.ts:98-153`）：`parentSession`（"Direct creator of a
+  subagent Session, or the source of a side conversation or of a rewind child. **Ordinary forks omit this
+  field; historical ordinary forks may retain their source id here**"，`:115-119`）；`isSeeded`（fork
+  前缀标记，精确前缀长度是会话状态而非 header 元数据，`:120-124`）；`origin?:
+  SessionOrigin`（`:134`，`SessionOrigin = 'subagent' | 'side' | 'rewind'`，`:155`）；
+  `delegationDepth`；`agentPreset`。
 - rewind/fork 产生的子会话：新 `SessionId(randomUUID())`，写 `parentSession`、**无 `origin` 标记**
   （不是子 agent）、delegation 深度不增加；照常出现在 /resume 列表、可再被 fork/rewind/resume。
-- `sessionPersistence.list()` 快照带 header（`dsh-session-persistence/src/index.ts:51-77`）——
+- `sessionPersistence.list()` 快照带 header（`DSH/packages/session/session-persistence/src/index.ts:53-63,277-282`）——
   家族枚举不需要打开日志；`open(id,'read') → read() → close()` 可读全量事件
-  （`dsh-session-persistence/src/handle.ts:83`、`src/index.ts:174`）。
+  （`DSH/packages/session/session-persistence/src/handle.ts:83`、`src/index.ts:246`）。
 - 会话日志物理形态：jsonl+zstd 帧、append-only、lazy 物化
-  （`dsh-session-persistence-jsonl/src/index.ts:287-291`）。
+  （`DSH/packages/session/session-persistence-jsonl/src/index.ts:87,346-352`）。
 
 ## 8. TUI 侧 cordis 事件
 
@@ -179,50 +191,62 @@
 id）、`tui/session-switch` / `tui/session-switched`（`session-switch.ts:133-176`）。这些是 TUI 插件
 面事件，DSH 宿主不感知。
 
-## 9. 版本差异（DSH 0.3.0-rc.2）
+## 9. 版本沿革
 
-三个安装里的 TUI 包均为 0.21.2，两棵对照树（`/tmp/dsh-0222`、`/tmp/dsh-0300`，本机现已不存在）的 TUI `lib/` 全树 md5 一致
-——**三条命令的 TUI 侧行为对两代宿主零差异**（peer 范围同时容纳两代）。差异全在宿主层：
+> TUI 侧：v0.21.2 → v0.21.3 **无语义变化**——git diff 仅触及 `/copy` 命令文案、model-actions /
+> contract / host-contract / fresh-agent / session-seed（策略事件集重命名）与 i18n 的对应行，
+> §1-§8 涉及的文件全部 byte-identical，行号原样成立。DSH 侧自 0.2.2-rc.5 以来的沿革如下
+> （版本事实经 /tmp/deepseek-harness git 考古与 docs/upgrade-guide/ 逐版本指南核对）。
 
-- `dsh-session` 重构：`index.ts` 拆出 `session.ts/store.ts/validation.ts`，删 `preparation.ts` 等，
-  新增 `fork-error.ts`（`SessionForkError`：`SESSION_NOT_FOUND/SESSION_NOT_LIVE/
-  SESSION_ALREADY_EXISTS/INVALID_BOUNDARY`）；`buildForkSeed`（fork.ts）逐字节相同。
-- `origin` 从 `'subagent'` 扩为 `SessionOrigin = 'subagent' | 'side' | 'rewind'`
-  （0.3.0 `dsh-session/src/types.ts:126-133`）：宿主开始能**分类**回退子会话/侧聊；TUI 0.21.2 仍
-  不写 origin，行为不变。
-- 新包 `dsh-session-data`（`ctx.sessionData`、`buildForkCreation`、`parentSource`）；
-  `SessionPersistence.create` 新增可选 `parentSource {sessionId, endSeq, events}`（共享前缀或
-  复制）；`dsh-agent` 的 `CreateAgentOptions` 同步新增可选 `parentSource`、`meta.origin` 放宽——
-  **向后兼容**，TUI 旧调用照常工作。
+- **低层 seed 路径自 v0.3.0-rc.4 移除（对本文最大推翻）**：`ctx.agents.create()` 拒绝 `seed` /
+  `inheritedEventCount` / `parentSource` / `meta.isSeeded`，抛 `AGENT_INVALID_OPTIONS`
+  （`DSH/packages/core/agent/src/index.ts:165-170`；迁移指南
+  `DSH/docs/upgrade-guide/v0.3.0-rc.4/agent-factory-start/guide.zh.md:12-14`）。TUI v0.21.3 三条
+  命令的创建调用（`agents.create({ seed, … })`）在 DSH ≥ 0.3.0-rc.4 上全部不可用；TUI 的 peer
+  range 逐字枚举至 0.3.0-rc.2 系（`TUI/package.json:311-353`），不含 0.4.0-alpha.1。新版的分叉
+  唯一路径是 `data.fork` + `createFromData`（见 [分叉接口](dsh-fork-api-and-inbox-claims.md)）。
+- `dsh-session` 重构（0.3.0-rc.2 起）：`index.ts` 拆出 `session.ts/store.ts/validation.ts`，删
+  `preparation.ts` 等，新增 `fork-error.ts`（`SessionForkError`：`SESSION_NOT_FOUND/
+  SESSION_NOT_LIVE/SESSION_ALREADY_EXISTS/INVALID_BOUNDARY`，`DSH/packages/core/session/src/fork-error.ts:10-14`）；
+  `buildForkSeed` 逐字节相同（v0.4.0 `fork.ts:21-30`）。
+- `origin` 从 `'subagent'` 扩为 `SessionOrigin = 'subagent' | 'side' | 'rewind'`（0.3.0-rc.2 起）：
+  宿主开始能**分类**回退子会话/侧聊；TUI 仍不写 origin，行为不变。
+- 新包 `dsh-session-data`（`ctx.sessionData`、`buildForkCreation`、`parentSource`）自 v0.2.3-alpha.3
+  引入、v0.2.3-alpha.4 齐（见 [分叉接口](dsh-fork-api-and-inbox-claims.md) §8.1）；v0.4.0 位置
+  `DSH/packages/core/session-data/src/data.ts:323-364`（buildForkCreation）、
+  `DSH/packages/session/session-persistence-jsonl/src/index.ts:486-531`（jsonl 创建时写入完整子日志）。
+  0.3.0-rc.3 及以前这步对 TUI 旧调用向后兼容；自 0.3.0-rc.4 起 TUI 旧调用不再工作（上一条）。
 - `dsh-subagent-fork-in-process`：completed-turn 前缀切片移入 subagent manager（与 TUI 的
   /fork /rewind 无关，那是子代理委派路径）。
 
 ## 10. 证据锚点汇总
 
-- 命令定义/门禁：`TSRC/src/commands.ts:72-74,209,332-338,337-339,352`
-- /rewind：`TSRC/src/screens/Chat.tsx:3996-4001,4943-4997`；
-  `TSRC/src/components/RewindPicker.tsx:64-174`；
-  `TSRC/src/dsh-adapter/channel/session-rewind.ts:24-36,59-67,69-88,97-133,145-163`
-- /fork：`TSRC/src/screens/Chat.tsx:4009-4016`；
-  `TSRC/src/dsh-adapter/channel/session-fork.ts:40-43,46-59,69-96,110-125`；
-  离线标题写 `TSRC/src/dsh-adapter/compat/sessionLog.ts:1259-1280`
-- /tree：`TSRC/src/screens/Chat.tsx:4002-4008`；`TSRC/src/screens/SessionTree.tsx:160-178,270-292,
+- 命令定义/门禁：`TUI/src/commands.ts:72-74,209,332-338,337-339,352`
+- /rewind：`TUI/src/screens/Chat.tsx:3996-4001,4943-4997`；
+  `TUI/src/components/RewindPicker.tsx:64-174`；
+  `TUI/src/dsh-adapter/channel/session-rewind.ts:24-36,59-67,69-88,97-133,145-163`
+- /fork：`TUI/src/screens/Chat.tsx:4009-4016`；
+  `TUI/src/dsh-adapter/channel/session-fork.ts:40-43,46-59,69-96,110-125`；
+  离线标题写 `TUI/src/dsh-adapter/compat/sessionLog.ts:1259-1280`
+- /tree：`TUI/src/screens/Chat.tsx:4002-4008`；`TUI/src/screens/SessionTree.tsx:160-178,270-292,
   331-348,350-398,455-487`；
-  `TSRC/src/dsh-adapter/channel/session-tree.ts:23-66,90-127,180-190,341-476`；
-  `TSRC/src/dsh-adapter/channel/session-tree-actions.ts:44-45,48-91,100-118,127-178`
-- 切口算法：`TSRC/src/dsh-adapter/sessionTree.ts:199-209,247-273,291-309,359-375,576-601`
-- seed/服务缝：`TSRC/src/dsh-adapter/compat/liveSession.ts:66-77,89-91,146-176,178-207,210-242,
-  262-279`；`TSRC/src/dsh-adapter/sessions/list.ts:94-110`；
-  `TSRC/src/dsh-adapter/sessions/header.ts:44-66`；`TSRC/src/dsh-adapter/compat/persistence.ts:11-33`
-- 挂载账本/工作区/切换：`TSRC/src/sessionMounts.ts:737-755`；
-  `TSRC/src/dsh-adapter/workspace.ts:29-43`；
-  `TSRC/src/dsh-adapter/channel/core/session-switch.ts:133-176`
-- 文案：`TSRC/src/i18n.ts:305-324,343-384,387-389,1431,1493-1502`
-- DSH 0.2.2-rc.5：`dsh-session/src/fork.ts:21-30`、`types.ts:95-136,150-165,201-235`、
-  `index.ts:586,715-732`；`dsh-agent/src/index.ts:54-58,66-121,410`（`AgentRegistry.create`）；
-  `dsh-agent-loop/src/index.ts:716-741`；`dsh-session-persistence/src/index.ts:51-77,159-211`、
-  `src/handle.ts:83`；`dsh-session-persistence-jsonl/src/index.ts:287-291`
-- 0.3.0-rc.2：`dsh-session/src/types.ts:154`（`SessionOrigin`；`:124-133` 为 `origin` 字段 jsdoc）、`fork-error.ts`；
-  `dsh-session-data/src/data.ts:280-350`；`dsh-session-persistence/src/index.ts`（parentSource）
-- 用户文档：`TSRC/guide/dsh-tui-guide/interaction.md:458-477`（Rewind）、
-  `user-guide.md:330-346,441-450`（命令表与时间回溯）
+  `TUI/src/dsh-adapter/channel/session-tree.ts:23-66,90-127,180-190,288-476`；
+  `TUI/src/dsh-adapter/channel/session-tree-actions.ts:44-45,48-91,100-118,127-178`
+- 切口算法：`TUI/src/dsh-adapter/sessionTree.ts:199-209,247-273,291-309,359-375,576-601`
+- seed/服务缝：`TUI/src/dsh-adapter/compat/liveSession.ts:66-77,89-91,145-176,178-207,210-242,
+  262-279`；`TUI/src/dsh-adapter/sessions/list.ts:94-110`；
+  `TUI/src/dsh-adapter/sessions/header.ts:44-66`；`TUI/src/dsh-adapter/compat/persistence.ts:11-33`
+- 挂载账本/工作区/切换：`TUI/src/sessionMounts.ts:737-755`；
+  `TUI/src/dsh-adapter/workspace.ts:24-38,43`；
+  `TUI/src/dsh-adapter/channel/core/session-switch.ts:133-176`
+- 文案：`TUI/src/i18n.ts:305-324,343-384,387-389,1431,1493-1502`
+- DSH（v0.4.0-alpha.1）：`DSH/packages/core/session/src/fork.ts:21-30`、
+  `types.ts:98-153,155,202-234`、`session.ts:51`；补标记
+  `DSH/packages/core/session-store/src/index.ts:270-281`、
+  `DSH/packages/session/session-data-persisted/src/index.ts:29-48`；
+  `DSH/packages/core/agent/src/index.ts:70-84,165-170,374-383,406-423`（`AgentRegistry.create` /
+  `createFromData` 与 `AGENT_INVALID_OPTIONS`）；`DSH/packages/core/agent-loop/src/index.ts:179-185,460`；
+  `DSH/packages/session/session-persistence/src/index.ts:53-63,246,277-282`、`src/handle.ts:83`；
+  `DSH/packages/session/session-persistence-jsonl/src/index.ts:87,346-352,486-531`
+- 用户文档：`TUI/guide/dsh-tui-guide/interaction.md:458-477`（Rewind）、
+  `TUI/guide/dsh-tui-guide/user-guide.md:330-346,441-450`（命令表与时间回溯）

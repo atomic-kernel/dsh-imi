@@ -115,6 +115,7 @@ test('markdown /trees tree text goes into one text code block (newlines and inde
     totalRows: 1,
     currentLine: 0,
     rows: [{ line: 0, depth: 0, session: 's-1', seq: 2, kind: 'u', preview: '第一行', fullText: '第一行' }],
+    display: [{ line: 0, depth: 0, session: 's-1', seq: 2, kind: 'u' as const, preview: '第一行', fullText: '第一行' }],
     branches: new Map(),
   }
   const host = createHost({
@@ -135,6 +136,7 @@ test('plain /trees tree text is sent as is (no code block)', async () => {
     totalRows: 1,
     currentLine: 0,
     rows: [{ line: 0, depth: 0, session: 's-1', seq: 2, kind: 'u', preview: '第一行', fullText: '第一行' }],
+    display: [{ line: 0, depth: 0, session: 's-1', seq: 2, kind: 'u' as const, preview: '第一行', fullText: '第一行' }],
     branches: new Map(),
   }
   const host = createHost({ state: { results: { treeList: { code: 'ok', tree } } } })
@@ -151,6 +153,7 @@ test('markdown /trees error replies (usage error, out of range) stay plain text,
     totalRows: 1,
     currentLine: 0,
     rows: [{ line: 0, depth: 0, session: 's-1', seq: 2, kind: 'u', preview: '第一行', fullText: '第一行' }],
+    display: [{ line: 0, depth: 0, session: 's-1', seq: 2, kind: 'u' as const, preview: '第一行', fullText: '第一行' }],
     branches: new Map(),
   }
   const host = createHost({
@@ -164,7 +167,7 @@ test('markdown /trees error replies (usage error, out of range) stay plain text,
   assert.equal(host.sends().at(-1), '参数错误，无可显示内容，当前有效树行编号为0-0。')
 })
 
-test('markdown edit bubble keeps the original message verbatim (raw)', async () => {
+test('markdown edit bubble: fixed lead line, blank-line separated, original verbatim (no fence)', async () => {
   const host = createHost({
     prefs: { markdown: true },
     state: { results: { rewind: { code: 'ok', id: 'branch-1', receipt: 'message', restoreText: '原文第一行\n原文第二行' } } },
@@ -172,6 +175,6 @@ test('markdown edit bubble keeps the original message verbatim (raw)', async () 
   await host.controller.handleInput('/rewind 1')
   assert.deepEqual(host.sends().slice(-2), [
     '已回退到该消息之前。新会话 branch-1；原会话保留，可用 /resume 切回。',
-    '原文第一行\n原文第二行',
+    '已删除输入框内容（可复制编辑）：\n\n原文第一行\n原文第二行',
   ])
 })

@@ -32,6 +32,10 @@ export interface ProfileOptions {
   markdown?: boolean
   provider?: string
   model?: string
+  /** When set, inserts a `standard` preset-patch row whose persona starts with this prefix. */
+  personaPrefix?: string
+  /** When true, inserts the official `subagent-model-selection-settings` row, as if the web layer declared it. */
+  officialModelSelectionRow?: boolean
 }
 
 /** Patch knobs plus the test-only switch for the manual-model plugin row. */
@@ -65,6 +69,8 @@ function patchDocument({
   provider = 'manual-model',
   model = 'manual-model',
   withModelPlugin = true,
+  personaPrefix,
+  officialModelSelectionRow = false,
 }: PatchOptions): string {
   const lines = [
     '- id: dsh-imi',
@@ -94,6 +100,28 @@ function patchDocument({
   if (withModelPlugin) {
     lines.push('', '- insert:', '    - id: l4-manual-model', `      name: '${MODEL_PLUGIN_URL}'`)
   }
+  if (personaPrefix !== undefined) {
+    // The README「迁移三步」preset-patch row shape, with only the id and the persona prefix changed.
+    lines.push(
+      '',
+      '- insert:',
+      '    - id: l4-preset-patch-standard',
+      "      name: '@deepseek-harness-imi/dsh-imi/preset-patch'",
+      '      config:',
+      '        preset: standard',
+      '        config:',
+      '          persona:',
+      `            prefix: ${JSON.stringify(personaPrefix)}`,
+    )
+  }
+  if (officialModelSelectionRow) {
+    lines.push(
+      '',
+      '- insert:',
+      '    - id: subagent-model-selection-settings',
+      "      name: '@deepseek-ai/dsh-tool-subagent/model-selection-settings'",
+    )
+  }
   return `${lines.join('\n')}\n`
 }
 
@@ -112,7 +140,7 @@ export async function createL4Profile(options: ProfileOptions = {}): Promise<L4P
 
   const name = profileName()
   try {
-    await execFileAsync(process.execPath, [SETUP_PROFILE, name], {
+    await execFileAsync(process.execPath, [SETUP_PROFILE, name, 'manual'], {
       cwd: REPO_ROOT,
       env: { ...process.env, DSH_HOME: dshHome, DSH_TELEMETRY_DISABLED: '1' },
       timeout: 90_000,

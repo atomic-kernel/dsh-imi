@@ -53,6 +53,8 @@
 1. **HostEvent**：宿主监听收到的事件——`session/event`、`agent/status`、
    `agent/inbox/*`、`agent/disposed` 等。回合错误只从 `session/event` 的 `turn/end` 取
    （回合结束提示），不监听 `agent/error`。
+   其中 `surfaceOp` 为 `{ op: 'replace' }` 的 `tool/result` 是宿主的模型侧替换副本
+   （压缩时的工具结果修剪），不是工具结果：`onSessionEvent` 在分发前丢弃（§8 假设 5）。
 2. **Inbound**：backend `input` 回调带来的一条用户气泡（文字 / 图片 / 文件部件数组 + 可选引用块，见 [媒体](media.md)）。
 3. **Tick**：timer 到点——flush interval、A/B 工具窗口 deadline。timer 回调只入队。
 4. **Sent(seq, ok)**：send actor 完成一次逻辑消息发送。
@@ -149,6 +151,7 @@
 | 2 | `agent/inbox/discarded` 在 cancel/drop/`inbox.remove` 调用栈内同步 emit | 丢失提示顺序与 idle 撤回（§7） |
 | 3 | `compaction/start` 在压缩启动调用的首个 await 前同步 append | 压缩零间隔时序 |
 | 4 | 宿主监听器按注册序同步触发；dsh-imi 的 `agent/status` 监听 prepend 注册在最前 | 入队序保证（§3） |
+| 5 | 模型侧的表层替换副本在事件信封上带 `surfaceOp: { op: 'replace' }`；正常追加是 `'append'`（两者都带 `sourceEventSeqs`，不能用它判别） | 替换 `tool/result` 的丢弃：不进入 `onToolResult`，不会被当成非预期工具事件（research dsh-compaction-events §2.6） |
 
 违反任一条属宿主行为变化，按异常路径处理（不保证顺序，只保证异常提示可见）。
 
@@ -157,6 +160,7 @@
 **保留**（语义不变，以 requirements 为准，机制改写为事件驱动）：
 
 - 块模型：A/B/C/E/N/回合结束提示完整块 → FIFO → flush 聚合、一条逻辑消息一个 footer；压缩块 K 与非预期工具事件提示走实时旁路（无 footer）；
+- 模型侧的表层替换副本（`surfaceOp: replace` 的 `tool/result`）不作为工具事件消费；
 - 临时零间隔原因集合（user/turn/interaction/compaction）与目标 A；
 - 投递台账、`runAnchor`、广义成功、idle 标记、自动唤醒标记；
 - N 白名单、实时旁路集合、`/show-*` 只影响渲染；

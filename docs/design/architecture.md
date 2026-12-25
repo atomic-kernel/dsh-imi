@@ -118,6 +118,12 @@ profile 的 `@deepseek-harness-imi/dsh-imi/preset-patch` 行，按 row id 替换
 DSH `agentPresets` 负责编译、激活、挂载和会话记录。dsh-imi 不实现工具/提示词，也不在会话
 切换时重放历史 preset 组成。
 
+老版 DSH（≤ 0.2.1 线）的官方声明里，`tool-subagent` 行要求 Host scope 已经有 `subagentModelSelection` 服务，
+而提供该服务的行只在 web-app bundle 里，dsh-base 不挂。dsh-imi 在注册这类声明**之前**按需补挂：宿主里没有
+官方行（`subagent-model-selection-settings`）时，用 loader API 在内存树上挂同一模块的一行（id 带 dsh-imi 前缀，
+随 dsh-imi 插件卸载，不写 profile，不给配置——服务默认关闭）；声明里没有这个要求（0.2.2 起）或宿主已有官方行时
+什么都不做。实现见 [subagent-model-selection-settings](../impl/subagent-model-selection-settings.md)。
+
 Computer Use（cua）的实现边界：开关载体行 `ui-cua` 由 dsh-imi 的 bundle 层声明（与 dsh-web-app 声明的是同一行），
 `/cua on|off`、`/cua system-input on|off` 经宿主 config editor 改它的配置，覆盖项写进 profile 自己的
 `cordis.patch.yml`——与 dsh web 同一条通路，dsh-imi 不自己改写该文件。其余 cua 行（`cua-runtime` 分组）在启动时
@@ -131,7 +137,7 @@ backend 不负责：创建/恢复会话、解析命令、审批/问答业务语�
 
 ## 5. 安全与限制
 
-- fake-tui/本地服务只监听回环；生产环境使用真实 IM 网关时由 backend 负责安全。
+- 生产环境使用真实 IM 网关时由 backend 负责安全。
 - `allowedUsers` 为空表示不限制，个别 backend 在为空时有更安全的默认值（见该 backend 的文档）；
   生产环境应填白名单。过滤在 backend 做。
 - **`allowedUsers` 同时是窗口固定的安全边界**：名单为空时，任何能驱动 bot 的聊天
@@ -157,4 +163,3 @@ backend 不负责：创建/恢复会话、解析命令、审批/问答业务语�
 - [媒体](media.md)：图片 / 文件的数据流、核心内部接口、暂存文件规则、正文抽图、失败语义、决策记录。
 - [需求索引](../requirements/README.md)：窗口/会话、输入/插话/`/esc`、交互、输出、底栏、工具、命令。
 - [研究索引](../research/README.md)：DSH 事件序列、异步消息、dsh-tui 行为证据。
-- [fake-tui backend](../../backends/fake-tui/README.md)：本地聊天环境、配置、验证。

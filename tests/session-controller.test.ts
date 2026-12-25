@@ -555,6 +555,7 @@ test('listSessions uses the live snapshot for the current row without persisted 
     ev(0, 'session', {}),
     ev(1, 'session/title', { title: 'live 标题' }),
   ]
+  env.agent.session.snapshotEvents = () => [...(env.agent.session.events ?? [])]
   env.ctx.sessionPersistence.list = async () => [{ header: { id: 'active', createdAt: 1, cwd: env.startCwd } }]
   const opened: string[] = []
   env.ctx.sessionPersistence.open = async (id) => {
@@ -624,6 +625,9 @@ test('listSessions falls back to the persisted log when the live snapshot is una
 
 test('statusFields nulls unreadable active fields and keeps header cwd fallback', async (t) => {
   const env = await makeEnv(t)
+  const prefs = new PrefsStore(env.prefsDir)
+  await prefs.writeModel({ provider: 'saved-p', model: 'saved-m' })
+  await prefs.writeEffort('low')
   await env.controller.init()
   await env.controller.ensureSession()
   // @ts-expect-error 故意置 null：controller 持有创建时的引用，验证不受影响
@@ -636,8 +640,9 @@ test('statusFields nulls unreadable active fields and keeps header cwd fallback'
   })
   const fields = env.controller.statusFields()
   assert.equal(fields.hasSession, true)
-  assert.equal(fields.model, null)
-  assert.equal(fields.effort, null)
+  // 读不到 agent.model（老版 DSH 上 agent 没有这个成员，读取抛错）：回退到本窗口保存的设置，而不是 `--`。
+  assert.deepEqual(fields.model, { provider: 'saved-p', model: 'saved-m' })
+  assert.equal(fields.effort, 'low')
   assert.equal(fields.permission, null)
   assert.equal(fields.running, null)
   assert.equal(fields.cwd, env.startCwd)
@@ -661,10 +666,12 @@ test('inTurn gates on an open turn: running + open projection only; failures ref
   const env = await makeEnv(t)
   await env.controller.init()
   assert.equal(env.controller.inTurn(), false) // 无会话
+  assert.equal(env.controller.pendingSupported(), false) // 宿主缺 turnBoundaryOf（DSH < 0.2.2-alpha.2）
 
   await env.controller.ensureSession()
   assert.equal(env.agent.status, 'idle')
   assert.equal(env.controller.inTurn(), false) // idle
+  assert.equal(env.controller.pendingSupported(), false) // 有会话但宿主仍缺投影
 
   env.agent.status = 'running'
   assert.equal(env.controller.inTurn(), false) // 宿主缺 turnBoundaryOf：TypeError → 拒绝
@@ -672,11 +679,13 @@ test('inTurn gates on an open turn: running + open projection only; failures ref
   let boundary: TurnBoundary = { openTurnStartSeq: 7, lastTurn: 1 }
   env.ctx.agents.turnBoundaryOf = () => boundary
   assert.equal(env.controller.inTurn(), true) // running + 开放回合
+  assert.equal(env.controller.pendingSupported(), true) // 只看方法在不在，不看投影读不读得出
 
   boundary = { openTurnStartSeq: null, lastTurn: 1 }
   assert.equal(env.controller.inTurn(), false) // turn 间隙/退场窗口
   env.ctx.agents.turnBoundaryOf = () => undefined
   assert.equal(env.controller.inTurn(), false) // 投影缺失
+  assert.equal(env.controller.pendingSupported(), true) // 投影返回 undefined 时方法仍在：不算「宿主缺投影」
   env.ctx.agents.turnBoundaryOf = () => { throw new Error('projection down') }
   assert.equal(env.controller.inTurn(), false) // 读取失败按拒绝
 

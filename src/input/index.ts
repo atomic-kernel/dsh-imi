@@ -121,12 +121,15 @@ export function createInputController({ ctx, logger, session, output, interactio
   }
 
   /** raw = 原样发送；fence = markdown 下整体放进 text 代码块（/trees 树文本），plain 下与 raw 相同；
-   *  其余回复在 markdown 下按空行分段（paragraphLines）。气泡（/pending list 出图）只对每个 text 部件分段。 */
-  function reply(text: string | Bubble, options: { raw?: boolean; fence?: boolean } = {}) {
+   *  其余回复在 markdown 下按空行分段（paragraphLines）。气泡（/pending list 出图）只对每个 text 部件分段。
+   *  lead = 字符串正文前的固定引导行（输入框编辑气泡）：markdown 下与正文空行分隔（渲染成两段）、
+   *  plain 单换行；不改变正文成形（raw 原样、不进代码块）。 */
+  function reply(text: string | Bubble, options: { raw?: boolean; fence?: boolean; lead?: string } = {}) {
     if (closed) return
     const markdown = isMarkdown() && options.raw !== true
+    const lead = options.lead === undefined ? '' : `${options.lead}${isMarkdown() ? '\n\n' : '\n'}`
     const bubble = typeof text === 'string'
-      ? textBubble(!markdown ? text : options.fence === true ? fenced(text, 'text') : paragraphLines(text))
+      ? textBubble(`${lead}${!markdown ? text : options.fence === true ? fenced(text, 'text') : paragraphLines(text)}`)
       : markdown ? text.map(part => (part.type === 'text' ? textPart(paragraphLines(part.text)) : part)) : text
     try {
       void Promise.resolve(output.sendRealtime(bubble)).catch(() => {})

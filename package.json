@@ -49,7 +49,6 @@
   },
   "files": [
     "dist",
-    "!dist/backends/fake-tui/app",
     "!dist/backends/**/*.d.ts",
     "backends/*/README.md",
     "backends/README.md",
@@ -61,7 +60,7 @@
   "scripts": {
     "build": "node scripts/clean-dist.mjs && tsc -p tsconfig.build.json",
     "typecheck:test": "tsc -p tsconfig.json",
-    "test:core": "node --import tsx/esm --test tests/*.test.ts tests/acceptance/*.test.ts tools/*/tests/*.test.ts",
+    "test:core": "node --import tsx/esm --test tests/*.test.ts tests/acceptance/*.test.ts",
     "test:backends": "node --import tsx/esm --test backends/*/tests/*.test.ts",
     "test": "npm run build && npm run typecheck:test && npm run test:core && npm run test:backends",
     "test:l4": "npm run build && node --import tsx/esm --test tests/l4/*.test.ts tests/l4/lib/*.test.ts tests/l4/model/*.test.ts",

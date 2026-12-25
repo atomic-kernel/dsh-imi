@@ -1,9 +1,9 @@
 # dsh-tui Agent preset 研究名册、preset-patch 与 `/preset`
 
-> 研究记录，基于 dsh-tui 0.21.3 / DSH 0.3.0-rc.2。路径缩写见 [README](README.md)。
-> 本文 2026-12-13 新写：0.20.2 的 `lib/types/*.js` 已不在盘上，**没有 0.20.2 行号可对照**；文中行号全部对应 0.21.3 的
-> bundle chunk。chunk 文件名是 hash、每个版本都会变，所以每节另附「稳定定位锚」（函数名 / 字面量，`grep` 即可重新定位）。
-> `lib/types/preset-patch.d.ts` 是公开类型面，仍在。
+> 研究记录，按 dsh-tui v0.21.3（TUI = /tmp/dsh-TUI）与 DSH dsh-v0.4.0-alpha.1（DSH = /tmp/dsh-tag）核验（2026-12-24）；
+> 行号对应各自 tag checkout。路径缩写见 [README](README.md)。
+> 结论概述：dsh-tui 自行注册官方 preset 名册、自行实现 preset-patch 行与 `/preset` 命令，落点是宿主 `agentPresets`
+> 服务；DSH 侧 `chat.patch.yml` 的插件组成有版本差异（见 §7）。
 > 本文只记录 dsh-tui / DSH 事实，不是 dsh-imi 的需求或设计；dsh-imi 的取舍见
 > [Agent presets 与 `/preset`](../requirements/agent-presets.md) 和 [架构 §4](../design/architecture.md)。
 > **2026-12-14 起本文同时是 dsh-imi preset 运行时读取实现的直接依据**（§8：逐函数移植清单 + 有意偏差）。
@@ -17,23 +17,25 @@ preset-patch 行（按 row id 整体替换 preset 内某一行的 `config`）、
 
 ## 1. 名册
 
-`TUI/lib/bundle/chunks/chunk-IGTC5ICZ.js`（源文件 `src/dsh-adapter/bundled-presets.ts`，边界注释 `:4063`）：
+`TUI/src/dsh-adapter/bundled-presets.ts`：
 
-```js
-var UPSTREAM_PRESET_IDS = ["standard", "ptc", "minimal", "cordis"];                     // :4069
-var BUNDLED_PRESET_IDS = new Set([...UPSTREAM_PRESET_IDS, "liangshen"]);                // :4070
-function canonicalBundledId(id) {                                                       // :4078
-  if (id === void 0) return void 0;
-  if (id === "code") return "ptc";   // 旧名别名
-  return BUNDLED_PRESET_IDS.has(id) ? id : void 0;
+```ts
+const UPSTREAM_PRESET_IDS: readonly string[] = ['standard', 'ptc', 'minimal', 'cordis']              // :12
+const BUNDLED_PRESET_IDS: ReadonlySet<string> = new Set([...UPSTREAM_PRESET_IDS, 'liangshen'])       // :13
+function canonicalBundledId(id: string | undefined): string | undefined {                            // :43
+  if (id === undefined) return undefined
+  if (id === 'code') return 'ptc'   // 旧名别名                                                      // :45
+  return BUNDLED_PRESET_IDS.has(id) ? id : undefined
 }
 ```
 
-- 上游四个 id **硬编码**；`liangshen` 是 dsh-tui 自带的 packaged preset（`src/dsh-adapter/packaged-presets.ts` `:3976`，
-  `packagedPresetRoot()` `:4002`），guide 标为「已弃用，0.22.0 移除」。
-- **`chat` 不在名册**：DSH 0.3.0-rc.2 的 `dsh-web-app/presets/` 有 `chat.patch.yml`（`order: 2`，4 个插件），dsh-tui 不注册它。
-- guide：`TUI/guide/dsh-tui-guide/user-guide.md:378,480,691`（`/preset <id>` / `status`；可选项；「已开始的会话不可切换」；
-  持久化 `~/.dsh-tui/agent-preset.json`）。
+- 上游四个 id **硬编码**；`liangshen` 是 dsh-tui 自带的 packaged preset（`TUI/src/dsh-adapter/packaged-presets.ts:54`
+  `packagedPresetRoot()`、`:79` `ensurePackagedPresets()`，资产在 `TUI/presets/liangshen/`），guide 标为
+  「已弃用，0.22.0 移除」（`TUI/guide/dsh-tui-guide/configuration.md:238`）。
+- **`chat` 不在名册**：DSH dsh-v0.4.0-alpha.1 的 `dsh-web-app/presets/` 有 `chat.patch.yml`（`order: 2`，
+  6 个顶层插件行），dsh-tui 不注册它。
+- guide：`TUI/guide/dsh-tui-guide/user-guide.md:378,480,701`（`/preset <id>` / `status`；可选项；
+  「已开始的会话不可切换」；持久化 `~/.dsh-tui/agent-preset.json`）。
 
 稳定定位锚：`UPSTREAM_PRESET_IDS`、`canonicalBundledId`、`BUNDLED_PRESET_IDS`。
 
@@ -41,27 +43,34 @@ function canonicalBundledId(id) {                                               
 
 ### 2.1 读取一份上游声明
 
-`readPresetPatch(path)` `:4096-4105`：用 `yaml` 包解析，`!!js` 标量经 `customTags` 解析成 `{ __jsExpr: "<源码>" }`（**不求值**）；
-形状校验：顶层恰一条 `insert[0]`，`name === "@deepseek-ai/dsh-agent-preset"`、`config.id` 为字符串、`config.plugins` 为数组，
-否则 `throw "dsh-tui: invalid upstream preset declaration: <path>"`。
+`readPresetPatch(path)` `TUI/src/dsh-adapter/bundled-presets.ts:76-88`：用 `yaml` 包解析，`!!js` 标量经 `customTags`
+解成 `{ __jsExpr: "<源码>" }`（**不求值**，`:78`）；形状校验：顶层恰一条 `insert[0]`，
+`name === "@deepseek-ai/dsh-agent-preset"`、`config.id` 为字符串、`config.plugins` 为数组（`:80-86`），
+否则 `throw "dsh-tui: invalid upstream preset declaration: <path>"`（`:87`）。
 
-### 2.2 `registerBundledPresets(ctx, options)` `:4141-4241`
+### 2.2 `registerBundledPresets(ctx, options)` `:145-251`
 
-1. `agentPresets` 未就绪 → `ctx.inject(["agentPresets"], …)` 等就绪再注册，返回 `false`（`:4145-4149`）。
-   `declarativePresets(ctx)` `:4092-4095` 鸭子检查：服务对象带 `register` 函数才算有名册。
-2. **已声明集合**：遍历 `loader.entries()`，`name === "@deepseek-ai/dsh-agent-preset"` 且未 `disabled` 的行取 `config.id`（`:4154-4160`）；
-   这些 id 不再由 dsh-tui 重复注册（`allIds = [...UPSTREAM_PRESET_IDS, "liangshen"].filter(!declared.has)` `:4183`）。
-3. `registerOne(id)` `:4163-4182`：
+1. `agentPresets` 未就绪 → `ctx.inject(["agentPresets"], …)` 等就绪再注册，返回 `false`（`:146-151`）。
+   `declarativePresets(ctx)` `:67-73` 鸭子检查：服务对象带 `register` 函数才算有名册。
+2. **已声明集合**：遍历 `loader.entries()`，`name === "@deepseek-ai/dsh-agent-preset"` 且未 `disabled` 的行取
+   `config.id`（`:154-162`）；这些 id 不再由 dsh-tui 重复注册
+   （`allIds = [...UPSTREAM_PRESET_IDS, "liangshen"].filter(!declared.has)` `:190`）。
+3. `registerOne(id)` `:166-188`：
    - `liangshen`：读 packaged 目录的 `preset.yml` 元数据，注册一个 `@deepseek-ai/cordis-plugin-include` 行，
-     把该 preset 的 preset-patch 以 `{ id: rowId, config }` 形式转交给 include 的 `patches`；
-   - 其它：`createRequire(ctx.baseUrl).resolve("@deepseek-ai/dsh-web-app/presets/<id>.patch.yml")`，
-     **`ctx.extend({ baseUrl: pathToFileURL(path).href })`**，再 `register(patchDefinition(ctx, readPresetPatch(path), patches.get(id)))`。
-4. `deferRest !== true`：逐个注册并 `ctx.effect(() => dispose)`；否则先注册 `priorityId`，其余**后台并行**注册，单个失败只
-   `warn "background registration of bundled preset … failed"`（`:4184-4233`）。
-5. 未知 preset 的 preset-patch 行：`warn "preset-patch row names a preset dsh-tui does not register"`（`:4235-4239`）。
+     把该 preset 的 preset-patch 以 `{ id: rowId, config }` 形式转交给 include 的 `patches`（`:167-184`）；
+   - 其它：`createRequire(ctx.baseUrl ?? import.meta.url)`（`:164`）
+     `.resolve("@deepseek-ai/dsh-web-app/presets/<id>.patch.yml")`（`:185`），
+     **`ctx.extend({ baseUrl: pathToFileURL(path).href })`**（`:186`），再
+     `register(patchDefinition(ctx, readPresetPatch(path), patches.get(id)))`（`:187`）。
+4. `deferRest !== true`：逐个注册并 `ctx.effect(() => dispose)`（`:192-196`）；否则先注册 `priorityId`，
+   其余**后台并行**注册，单个失败只 `warn "background registration of bundled preset … failed"`（`:197-242`，
+   warn 在 `:224`）。
+5. 未知 preset 的 preset-patch 行：`warn "preset-patch row names a preset dsh-tui does not register"`
+   （`:247-250`）。
 
-**`baseUrl` 为什么是关键**：`standard` / `ptc` 的 `skill-filesystem` 行里 `customSkillDirs` 是
-`__jsExpr`（`createRequire(baseUrl).resolve('@deepseek-ai/dsh-agent-preset/package.json')`），由 Cordis loader 在行的
+**`baseUrl` 为什么是关键**：`standard` / `ptc` / `cordis` 的 `skill-filesystem` 行里 `customSkillDirs` 是
+`__jsExpr`（内含 `createRequire(baseUrl).resolve('@deepseek-ai/dsh-agent-preset/package.json')`，
+`DSH/packages/bundle/web-app/presets/standard.patch.yml:42-43`），由 Cordis loader 在行的
 `baseUrl` 下求值；`baseUrl` 指向 DSH 安装内的 yml 文件，表达式才能解析到安装里的包。
 
 稳定定位锚：`readPresetPatch`、`registerBundledPresets`、`invalid upstream preset declaration`。
@@ -69,40 +78,46 @@ function canonicalBundledId(id) {                                               
 ### 2.3 yml 解析入口的部署形态（2026-12-14 实测补充）
 
 - dsh-tui 0.21.3 的 `@deepseek-ai/dsh-web-app` 是 **optional peerDependency**（值是逐版本枚举的多版本
-  range，覆盖 0.1.x 至 0.3.0-rc.2）+ devDependency；`dependencies` 里只有 `yaml`。
-- **并排安装**（`npm install` 把 dsh 与 dsh-tui 装进同一 node_modules，官方 `npm i -g` 两包同装的形态）：
+  range，不含 dsh-v0.4.0-alpha.1 时代的 web-app 版本）+ devDependency；`dependencies` 里只有 `yaml`
+  （`TUI/package.json:351,520,615`）。
+- **并排安装**（`npm install` 把 dsh 与 dsh-tui 装进同一安装目录，官方 `npm i -g` 两包同装的形态）：
   实测从 dsh-tui 包位置可以 resolve 到兄弟树里 dsh 的 `dsh-web-app/presets/*.patch.yml`——官方安装指引
   要求两个包并排安装，解析入口即依赖这一形态。
 - **纯 profile 树形态**（`dsh plugin add` 装进 profile；profile pnpm `autoInstallPeers: false`，optional
   peer 不安装）：实测 profile 树内没有 `dsh-web-app`，从 profile 目录与插件目录都 resolve 不到
   （MODULE_NOT_FOUND）。
-  - **2026-12-19 修正**：此结论与宿主的解析拦截矛盾（[profile 解析](dsh-profile-resolution.md)）——rc.4 实测
-    `dsh-web-app` 是 `@deepseek-ai/dsh` 的直接依赖，按机制应可从 profile 树内解析；当时实测很可能是在
-    dsh 进程外用裸 node 做的。待在 dsh 进程内复测后改写本条。
+  - **2026-12-19 修正**：此结论与宿主的解析拦截矛盾（[profile 解析](dsh-profile-resolution.md)）——
+    `dsh-web-app` 是 `@deepseek-ai/dsh` 的直接依赖（`DSH/apps/cli/package.json:94`），按机制应可从
+    profile 树内解析；当时实测很可能是在 dsh 进程外用裸 node 做的。待在 dsh 进程内复测后改写本条。
 
 ## 3. preset-patch 行
 
-模块 `src/preset-patch.ts` → `TUI/lib/bundle/chunks/chunk-L2ZXGI7N.js:1-3`：
+模块 `TUI/src/preset-patch.ts`：
 
-```js
-var name = "dsh-tui-preset-patch";
-var PRESET_PATCH_MODULE = "@deepseek-harness-tui/dsh-tui/preset-patch";
-// apply() 空操作：行本身不做事，只承载配置
+```ts
+export const name = 'dsh-tui-preset-patch'                                                   // :12
+export const PRESET_PATCH_MODULE = '@deepseek-harness-tui/dsh-tui/preset-patch'              // :15
+export function apply(): void {}   // 行本身不做事，只承载配置                                 // :25
 ```
 
-类型面 `TUI/lib/types/preset-patch.d.ts`：`PresetPatchConfig { preset: string; config: Record<string, unknown> }`，
+类型面 `PresetPatchConfig { preset: string; config: Record<string, unknown> }`（`TUI/src/preset-patch.ts:18-24`），
 注释写明「Rows inside a preset live in its own realm, out of reach of an id-targeted cordis patch; a row naming this
-module replaces their `config` by id instead」。
+module replaces their `config` by id instead」（`:3-8`）。
 
-读取 `presetPatches(ctx, loader)` `:4107-4121`：
+读取 `presetPatches(ctx, loader)` `TUI/src/dsh-adapter/bundled-presets.ts:93-108`：
 
-- `entry.options.name !== PRESET_PATCH_MODULE || entry.disabled` → 跳过。**模块名精确匹配单一常量**，不接受别名；
-- `config.preset` 非字符串，或 `config.config` 不是非数组对象 → `warn "ignoring a preset-patch row without `preset` and a `config` map"`，跳过；
-- 产物 `Map<preset, Map<rowId, config>>`：同一 preset 的多行按 row id 叠加，**后出现的行覆盖先出现的**。
+- `entry.options.name !== PRESET_PATCH_MODULE || entry.disabled` → 跳过（`:96`）。**模块名精确匹配单一常量**，
+  不接受别名；
+- `config.preset` 非字符串，或 `config.config` 不是非数组对象 →
+  `warn "ignoring a preset-patch row without `preset` and a `config` map"`（`:100`），跳过；
+- 产物 `Map<preset, Map<rowId, config>>`：同一 preset 的多行按 row id 叠加，**后出现的行覆盖先出现的**
+  （`:103-105`）。
 
-应用 `withRowConfigs(rows, configs, matched)` `:4122-4131`：`row.id` 命中 → `{ ...row, config: configs.get(row.id) }`
-（**整体替换，不深合并**）；`row.group === true && Array.isArray(row.config)` → 递归进 group。
-`patchDefinition(ctx, definition, configs)` `:4132-4140`：未命中的 row id → `warn "preset-patch row "<id>" not found in preset "<preset>""`。
+应用 `withRowConfigs(rows, configs, matched)` `:111-121`：`row.id` 命中 →
+`{ ...row, config: configs.get(row.id) }`（**整体替换，不深合并**，`:114-117`）；
+`row.group === true && Array.isArray(row.config)` → 递归进 group（`:118`）。
+`patchDefinition(ctx, definition, configs)` `:123-131`：未命中的 row id →
+`warn "preset-patch row "<id>" not found in preset "<preset>""`（`:128`）。
 
 - 只在注册时应用一次：已开始的会话保留启动时的组成；改 profile 需重载。
 - 只改 `config`；`disabled`、`name`、`isolate` 等字段不可由 preset-patch 触达。
@@ -112,70 +127,77 @@ module replaces their `config` by id instead」。
 
 ## 4. `/preset` 命令
 
-命令处理 `TUI/lib/bundle/dsh-adapter/plugin.js:21892-21931`（`case "preset"`）：
+命令处理 `TUI/src/screens/Chat.tsx:3470-3519`（`case 'preset'`）：
 
-```js
-const parts = rawInput.trim().split(/\s+/).filter(Boolean);
-if (parts[0] === "status") { /* 本地文本：当前 preset + 提示 */ }
-else if (parts.length > 0) { void channel.switchPreset(parts[0]); }
+```ts
+const parts = rawInput.trim().split(/\s+/).filter(Boolean)                                  // :3477
+if (parts[0] === 'status') { /* 本地文本：当前 preset + 提示 */ }                             // :3478-3488
+else if (parts.length > 0) { void channel.switchPreset(parts[0]) }                           // :3490-3493
 else { /* 打开选择器 overlay，channel.listPresets()；空名册 → notify "preset-roster-unmounted" */ }
+                                                                                             // :3495-3517
 ```
 
-- `/preset status` 文案（`:21896-21905`，i18n 在 `chunks/chunk-ZGRUS63J.js:485-490`）：
+- `/preset status` 文案（`:3481-3487`，i18n 在 `TUI/src/i18n.ts:553-558`）：
   `preset-current`「当前 preset  {{name}}」（名册未挂载时 `preset-roster-missing`「（未挂载名册）」）、
   `preset-switch-hint`「切换        /preset（选择器）或 /preset <id>」、
   `preset-persist-hint`「持久化      ~/.dsh-tui/agent-preset.json（重启后仍生效；cordis.yml preset 优先）」、
-  `preset-lock-hint`「锁定规则    已开始的会话不可切换（官方 blank-only 规则）」；目标已弃用时另加一条弃用提示。
+  `preset-lock-hint`「锁定规则    已开始的会话不可切换（官方 blank-only 规则）」；目标已弃用时另加一条弃用提示
+  （`presetDeprecationMessage`，`TUI/src/preset-deprecation.ts:56`）。
 - 无参打开的是**选择器 overlay**（dsh-imi 没有 overlay，这一点映射不了）。
-- `/` 补全：`plugin.js:3150`（`path[0] === "preset"` 时预热选项）。
-- 适配器面：`channel.listPresets()` / `channel.switchPreset(id)`（就绪实现 `plugin.js:1667-1668`，未就绪 `:1772-1773` 拒绝）。
+- `/` 补全：`TUI/src/dsh-adapter/channel/command-completions.ts:73`（`'preset'.startsWith(head)` 时预热选项）、
+  `:105-106`（`path[0] === 'preset'`）。
+- 适配器面：`channel.listPresets()` / `channel.switchPreset(id)`
+  （就绪实现 `TUI/src/dsh-adapter/channel/action-readiness.ts:120-121`，未就绪 `:241-242` 拒绝）。
 
-稳定定位锚：`case "preset"`、`"preset-switch-hint"`、`preset-roster-unmounted`。
+稳定定位锚：`case 'preset'`、`"preset-switch-hint"`、`preset-roster-unmounted`。
 
-## 5. `switchPreset`（`chunks/extensions-5IXX4WWY.js:4303-4380`）
+## 5. `switchPreset`（`TUI/src/dsh-adapter/channel/model-actions.ts:379-435`）
 
 按顺序判定，命中即返回：
 
 | # | 条件 | 结果（i18n 键，zh） | 返回 |
 |---|---|---|---|
-| 1 | `rosterOf(ctx) === undefined`（`:4313`） | `preset-unavailable`「Preset 不可用——当前组合未挂载 agent-presets 名册」 | `false` |
-| 2 | `state.working` | `WORKING_GATE_NOTICES.preset = "preset-agent-running"`（`chunks/chunk-CK54PSTV.js:225`） | `false` |
-| 3 | `resolveCompatiblePreset(presets, id)` 抛错 | `preset-not-found`「Preset「{{id}}」不存在 · {{err}}」 | `false` |
-| 4 | `target.broken !== undefined` | `preset-load-failed`「Preset「{{id}}」无法加载 · {{broken}}」 | `false` |
-| 5 | `target.id === state.agentPreset` | `migratePresetPref`；失败 `preset-switched-pref-failed`，否则 `preset-already-current`「当前 preset 已是：{{id}}」 | `true` |
-| 6 | 会话事件里有 `turn/start`（`snapshotLiveSessionEvents(session).some(...)`） | `writePresetPref`；失败 `preset-pref-write-failed`「无法写入 ~/.dsh-tui/agent-preset.json，选择未保存」(`false`)，否则 `preset-locked-saved-default`「会话已开始，preset 已锁定（当前：{{current}}）· 已保存为默认：{{id}}（/new 或下次启动生效）」 | `true` |
-| 7 | `presets.recompose(targetAgent.ctx, id)` 抛错 | `preset-switch-failed` | `false` |
-| 8 | 成功 | `targetSession.append("agent-preset/selected", { agentPreset })` → `state.agentPreset = id` → `onPresetChanged` → `writePresetPref` → `preset-switched-saved` / `preset-switched-pref-failed` | `true` |
+| 1 | `rosterOf(ctx) === undefined`（`:380-381`） | `preset-unavailable`「Preset 不可用——当前组合未挂载 agent-presets 名册」（`TUI/src/i18n.ts:114`） | `false` |
+| 2 | `state.working` | `WORKING_GATE_NOTICES.preset = "preset-agent-running"`（`TUI/src/commands.ts:341`） | `false` |
+| 3 | `resolveCompatiblePreset(presets, id)` 抛错（`:389`） | `preset-not-found`「Preset「{{id}}」不存在 · {{err}}」 | `false` |
+| 4 | `target.broken !== undefined`（`:391`） | `preset-load-failed`「Preset「{{id}}」无法加载 · {{broken}}」 | `false` |
+| 5 | `target.id === state.agentPreset`（`:416-418`） | `migratePresetPref`；失败 `preset-switched-pref-failed`，否则 `preset-already-current`「当前 preset 已是：{{id}}」 | `true` |
+| 6 | 会话事件里有 `turn/start`（`snapshotLiveSessionEvents(session).some(...)`，`:420`） | `writePresetPref`；失败 `preset-pref-write-failed`「无法写入 ~/.dsh-tui/agent-preset.json，选择未保存」(`false`)，否则 `preset-locked-saved-default`「会话已开始，preset 已锁定（当前：{{current}}）· 已保存为默认：{{id}}（/new 或下次启动生效）」 | `true` |
+| 7 | `presets.recompose(targetAgent.ctx, id)` 抛错（`:426`） | `preset-switch-failed` | `false` |
+| 8 | 成功（`:428-435`） | `targetSession.append("agent-preset/selected", { agentPreset })` → `state.agentPreset = id` → `onPresetChanged` → `writePresetPref` → `preset-switched-saved` / `preset-switched-pref-failed` | `true` |
 
-- 竞态防护：`operation` 计数 + `binding.capture()/isCurrent()` + 目标 agent/session 身份比对（`:4289-4292`），每个 `await` 后重检 `current()`。
-- 「已开始」的判定是**dsh-tui 自己扫会话事件找 `turn/start`**，不经宿主 `select()`；第 7 步直接调 `recompose`，`agent-preset/selected` 事件也由 dsh-tui 自己 append。
-- 持久化 `src/presetPrefs.ts`（边界 `:3937`）：`~/.dsh-tui/agent-preset.json`，读 `:3958`、写 `writePresetPref()` `:3963`、
-  别名迁移 `migratePresetPref()` `:3972`；`PRESET_ALIASES` `:3254`。
+- 竞态防护：`operation` 计数 + `binding.capture()/isCurrent()` + 目标 agent/session 身份比对（`:383-387`），
+  每个 `await` 后重检 `current()`。
+- 「已开始」的判定是**dsh-tui 自己扫会话事件找 `turn/start`**（`snapshotLiveSessionEvents`，
+  `TUI/src/dsh-adapter/compat/liveSession.ts:66`），不经宿主 `select()`；第 7 步直接调 `recompose`，
+  `agent-preset/selected` 事件也由 dsh-tui 自己 append。
+- 持久化 `TUI/src/presetPrefs.ts`：`~/.dsh-tui/agent-preset.json`，读 `readPresetPref()` `:57`、写
+  `writePresetPref()` `:71`、别名迁移 `migratePresetPref()` `:83`；`PRESET_ALIASES`
+  （`code` ↔ `ptc` 双向）`TUI/src/dsh-adapter/backend/translate.ts:139`。
 
 稳定定位锚：`switchPreset`、`preset-locked-saved-default`、`writePresetPref`。
 
-## 6. 宿主服务 `agentPresets`（DSH 0.3.0-rc.2，`dsh-agent-preset-registry/src/index.ts`）
+## 6. 宿主服务 `agentPresets`（DSH dsh-v0.4.0-alpha.1，`DSH/packages/preset/agent-preset-registry/src/index.ts`）
 
 | 方法 | 行 | 备注 |
 |---|---|---|
-| `register(definition)` | `:123` | 返回 disposer；dsh-tui 用 `ctx.effect` 挂上 |
-| `list()` | `:219` | 含 `broken` 字段（无法加载时给原因） |
-| `resolve(id?)` | `:247` | |
-| `recompose(ctx, id)` | `:386` | 在给定 agent ctx 上重组 preset |
-| `mount(ctx, id?)` | `:324` | 会话 setup 钩子用 |
-| `select(agent, id)` | `:404` | 先查锁定，再 `recompose(agent.ctx, id)`（`:413`）；已开始抛 `RemoteError('agent-preset/locked', 'This session has already started')`（`:401-408`） |
-| `presetForSession(session)` | `:115` | 从会话记录读当前 preset |
-| `defaultId` | `:97` | `selectedDefault ?? config.default` |
+| `register(definition)` | `:124` | 返回 disposer；dsh-tui 用 `ctx.effect` 挂上 |
+| `list()` | `:220` | 含 `broken` 字段（无法加载时给原因） |
+| `resolve(id?)` | `:248` | |
+| `recompose(ctx, id)` | `:404` | 在给定 agent ctx 上重组 preset |
+| `mount(ctx, id?)` | `:325` | 会话 setup 钩子用 |
+| `select(agent, id)` | `:422` | 先查锁定（`:425-427`），再 `recompose(agent.ctx, id)`（`:431`）；已开始抛 `RemoteError('agent-preset/locked', 'This session has already started')`（`:426`） |
+| `presetForSession(session)` | `:116` | 从会话记录读当前 preset |
+| `defaultId` | `:98` | `selectedDefault ?? config.default` |
 
 dsh-tui 的 `switchPreset` 绕过 `select()`（自己做锁定判定、自己 append 选中事件），只用 `recompose`。
 
-## 7. 版本差异
+## 7. 版本沿革
 
-- 本文按 0.21.3 的 bundle 写成（`src/...` 源码行号对应 0.21.2 源码，0.21.3 未重核），没有 0.20.2 的源码行号；`lib/types/preset-patch.d.ts` 的类型面与 0.20.2 一致。
-- DSH 0.3.0-rc.2 的 `dsh-web-app/presets/`：`standard` / `ptc` / `minimal` / `cordis` / `chat`；`chat` 不被 dsh-tui 注册。
-- DSH 0.2.2-rc.5 的 `dsh-web-app/presets/` 同样只有前四个 yml（无 `chat`）；`readPresetPatch` 的形状校验与
-  `!!js` 标签用法在两版一致（2026-12-14 实测：4 个 yml 全部通过同一校验）。
-- chunk 名随版本变；重新定位时优先用各节「稳定定位锚」的函数名 / 字面量。
+- `dsh-web-app/presets/`：`chat.patch.yml` 自 dsh-v0.3.0-alpha.1 起存在（dsh-v0.2.2-rc.5 时只有四个 yml）；
+  自 dsh-v0.3.0-rc.3 起新增 `tool-registry-native`（`web_search`/`web_fetch` 白名单）与
+  `optional-working-directory-context` 两个插件行（4 → 6 个顶层插件行）。dsh-tui 始终不注册 `chat`，
+  名册五个 yml 的 `!!js` 标签用法与 `readPresetPatch` 形状校验不变。
 
 ## 8. 与 dsh-imi 的对应（实现依据）
 

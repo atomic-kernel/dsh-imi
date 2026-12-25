@@ -1,6 +1,7 @@
 // L2 acceptance: /rewind、/fork、/trees、/tree 的用户可见行为（fake host
-// services，真实 session/input/output 装配）。fake agents.create 尊重
-// seed/meta/inheritedEventCount 合同，persistence.open 支持读回事件。
+// services，真实 session/input/output 装配）。fake sessionData/readonlyView 提供
+// 可 fork 的数据视图（fakeFork 复刻宿主 buildForkSeed 合同），agents.createFromData
+// 从数据视图建会话，persistence.open 支持读回事件。
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -9,6 +10,7 @@ import { createWindowHost } from '../helpers/acceptance-host.js'
 import type { FakeAgent, WindowHost, WindowHostOptions } from '../helpers/acceptance-host.js'
 import { assistantMessage, textStream } from '../helpers/acceptance-events.js'
 import { textOf } from '../input-helpers.js'
+import { EDIT_BUBBLE_LEAD_TEXT, UPGRADE_REQUIRED_TEXT } from '../helpers/golden-texts.js'
 
 async function host(options?: WindowHostOptions): Promise<WindowHost> {
   return createWindowHost(options)
@@ -79,12 +81,12 @@ test('/rewind lists candidates newest first, then rewinds with receipt + edit bu
     assert.notEqual(newId, oldId)
     assert.deepEqual(h.texts.slice(-2), [
       `已回退到该消息之前。新会话 ${newId}；原会话保留，可用 /resume 切回。`,
-      'second message',
+      `${EDIT_BUBBLE_LEAD_TEXT}\nsecond message`,
     ])
 
-    // 新分支的日志 = 旧 turn1 前缀 + 标记（inheritedEventCount = 前缀长）
+    // 新分支的日志 = 旧 turn1 前缀 + 标记（inheritedEventCount = 前缀长；领取锚定 at = turn2.start−1）
     assert.equal(h.agent.session.header.parentSession, oldId)
-    assert.equal(h.agent.session.inheritedEventCount, 5)
+    assert.equal(h.agent.session.inheritedEventCount, 7)
     assert.equal(h.agent.session.events.at(-1)!.type, 'session/end-seed')
     assert.ok(h.services.disposeCalls.includes(oldId))
 
@@ -227,18 +229,21 @@ test('/trees renders the family tree with windows; /tree rewinds rows (0-based l
     assert.notEqual(aBranchId, branchId)
     assert.equal(h.texts.at(-1), `已回退到该回复之后。新会话 ${aBranchId}；原会话保留，可用 /resume 切回。`)
     assert.equal(h.agent.session.header.parentSession, rootId)
-    assert.equal(h.agent.session.inheritedEventCount, 5)
-    assert.equal(h.agent.session.events.at(-1)!.type, 'session/end-seed')
+    assert.equal(h.agent.session.inheritedEventCount, 6) // a 行切口 = 该步 step/end（seq 5）
+    // 轮仍开着 → 宿主补 turn/end{forked} 闭合（子日志末事件不再是标记）。
+    assert.equal(h.agent.session.events.at(-2)!.type, 'session/end-seed')
+    assert.equal(h.agent.session.events.at(-1)!.type, 'turn/end')
+    assert.deepEqual(h.agent.session.events.at(-1)!.data, { turn: 1, reason: { kind: 'forked' } })
 
     // /tree u 行（树上的用户消息行）：与 /rewind 同款回执 + 编辑气泡，parent = 行所属会话
     await h.inputText('/tree 2')
     const uBranchId = h.agent.session.header.id
     assert.deepEqual(h.texts.slice(-2), [
       `已回退到该消息之前。新会话 ${uBranchId}；原会话保留，可用 /resume 切回。`,
-      'second message',
+      `${EDIT_BUBBLE_LEAD_TEXT}\nsecond message`,
     ])
     assert.equal(h.agent.session.header.parentSession, rootId)
-    assert.equal(h.agent.session.inheritedEventCount, 5)
+    assert.equal(h.agent.session.inheritedEventCount, 7)
     assert.equal(h.agent.session.events.at(-1)!.type, 'session/end-seed')
 
     // /tree 第一轮（根会话首条消息所在轮）不可回退；越界与用法
@@ -305,6 +310,155 @@ test('markdown /trees sends the whole tree inside one text code block; other rep
     const fence = '`'.repeat(4)
     await h.inputText('/trees')
     assert.equal(h.texts.at(-1), `${fence}text\n${tree}\n${fence}`)
+
+    // u 行回退的编辑气泡（markdown）：固定引导行与原文空行分隔，原文不进代码块、逐字发送
+    await h.inputText('/rewind 0')
+    assert.match(h.texts.at(-2)!, /^已回退到该消息之前。新会话 .+?；原会话保留，可用 \/resume 切回。$/u)
+    assert.equal(h.texts.at(-1), `${EDIT_BUBBLE_LEAD_TEXT}\n\nsecond message`)
+  } finally {
+    await h.close()
+  }
+})
+
+// ---------------------------------------------------------------- 新切口与压缩行（fork-api-and-tree-cuts）
+
+test('rewind on a steer message keeps the completed steps before it (claim anchoring)', async () => {
+  const h = await host()
+  try {
+    await h.inputText('first msg')
+    const agent = h.agent!
+    h.setAgentStatus(agent, 'running')
+    let messages = h.claimNext(agent, { turn: 1 })
+    h.step(agent, { turn: 1, step: 1 })
+    for (const message of messages) h.showMessage(agent, message)
+    h.assistant(agent, assistantMessage({
+      turn: 1, step: 1, text: 'step one reply',
+      time: h.clock.now() + 100,
+      stream: textStream([{ at: h.clock.now() + 50, text: 'step one reply' }]),
+      usage: { outputTokens: 2 },
+    }))
+    // 插话：step 1 执行期间到达（steer 入 next-step）。real-host 顺序：
+    // step/end(1) → 领取（spliced）→ step/start(2) → user/message。
+    h.stepEnd(agent, { turn: 1, step: 1 })
+    await h.inputText('steer msg')
+    messages = h.claimNext(agent, { turn: 1 })
+    h.step(agent, { turn: 1, step: 2 })
+    for (const message of messages) h.showMessage(agent, message)
+    h.assistant(agent, assistantMessage({
+      turn: 1, step: 2, text: 'step two reply',
+      time: h.clock.now() + 100,
+      stream: textStream([{ at: h.clock.now() + 50, text: 'step two reply' }]),
+      usage: { outputTokens: 2 },
+    }))
+    h.finishTurn(agent, 'completed')
+    await h.settle()
+
+    // 列表最新在前：0 = steer msg；回退它 = 保留 step 1、丢弃 step 2。
+    await h.inputText('/rewind 0')
+    const receipt = h.texts.at(-2)!
+    assert.ok(receipt.startsWith('已回退到该消息之前。'))
+    assert.equal(h.texts.at(-1), `${EDIT_BUBBLE_LEAD_TEXT}\nsteer msg`)
+    const log = JSON.stringify(h.agent!.session.events)
+    assert.ok(log.includes('first msg'))
+    assert.ok(log.includes('step one reply'))
+    assert.ok(!log.includes('steer msg'), 'the rewound steer must not reach the branch log')
+    assert.ok(!log.includes('step two reply'))
+    // 切口 = step 1 的 step/end（含）：其后的 claim/step 2 一起丢弃。
+    const stepOneEnd = h.agent!.session.events.filter(event => event.type === 'step/end')[0]!
+    assert.equal(h.agent!.session.inheritedEventCount, stepOneEnd.seq + 1)
+  } finally {
+    await h.close()
+  }
+})
+
+test('/trees prints compaction rows between own rows; line numbers stay u/a only', async () => {
+  const h = await host()
+  try {
+    await h.inputText('first msg')
+    await completeTurn(h, { reply: 'first reply', turn: 1 })
+    await h.inputText('/compact')
+    await h.settle()
+    assert.ok(h.texts.some(text => text.includes('压缩已结束')))
+    await h.inputText('second msg')
+    await completeTurn(h, { reply: 'second reply', turn: 2 })
+
+    await h.inputText('/trees abs 0 -1')
+    const tree = h.texts.at(-1)!
+    // 行号只覆盖 u/a（0..3 连续）；压缩行不占行号，预览取摘要首行（fake 宿主的 compact 摘要 'summary'）。
+    assert.ok(tree.includes('      0  u first msg'))
+    assert.ok(tree.includes('      1  a first reply'))
+    assert.ok(tree.includes('         c summary'))
+    assert.ok(tree.includes('      2  u second msg'))
+    assert.ok(tree.includes('      3  a second reply ◀'))
+    // 窗口裁剪：压缩行随其后紧邻的自有行（行 2）显隐。
+    await h.inputText('/trees abs 0 1')
+    assert.ok(!h.texts.at(-1)!.includes('c summary'))
+    await h.inputText('/trees abs 2 3')
+    assert.ok(h.texts.at(-1)!.includes('c summary'))
+    // /tree 寻址不受压缩行影响。
+    await h.inputText('/tree 2')
+    assert.ok(h.texts.at(-2)!.startsWith('已回退到该消息之前。'))
+    assert.equal(h.texts.at(-1), `${EDIT_BUBBLE_LEAD_TEXT}\nsecond msg`)
+  } finally {
+    await h.close()
+  }
+})
+
+test('/trees previews a textless assistant row with its tool-call summary', async () => {
+  const h = await host()
+  try {
+    await h.inputText('run tools')
+    const agent = h.agent!
+    const messages = h.claimNext(agent, { turn: 1 })
+    h.step(agent, { turn: 1, step: 1 })
+    for (const message of messages) h.showMessage(agent, message)
+    // ContentPart 的类型面只有 text；tool-call 块按宿主原始形状写入（family 的
+    // toolNamesOf 只读 type/name），经视图收窄绕开测试类型。
+    h.assistant(agent, assistantMessage({
+      turn: 1, step: 1,
+      content: [
+        { type: 'tool-call', id: 'c1', name: 'bash', arguments: '{}' },
+        { type: 'tool-call', id: 'c2', name: 'read', arguments: '{}' },
+        { type: 'tool-call', id: 'c3', name: 'read', arguments: '{}' },
+      ] as unknown as import('../../src/output/blocks.js').ContentPart[],
+      time: h.clock.now() + 100,
+    }))
+    h.finishTurn(agent, 'completed')
+    await h.settle()
+
+    await h.inputText('/trees abs 0 -1')
+    const tree = h.texts.at(-1)!
+    assert.ok(tree.includes('      0  u run tools'))
+    assert.ok(tree.includes('      1  a bash、read、read ◀'))
+  } finally {
+    await h.close()
+  }
+})
+
+test('pre-fork host (DSH < 0.2.3-alpha.4): executors reply upgrade-required; list and trees still work', async () => {
+  const h = await host({ hostShape: 'pre-fork' })
+  try {
+    await h.inputText('first msg')
+    await completeTurn(h, { reply: 'first reply', turn: 1 })
+    await h.inputText('second msg')
+    await completeTurn(h, { reply: 'second reply', turn: 2 })
+
+    await h.inputText('/rewind 0')
+    await h.inputText('/fork')
+    await h.inputText('/tree 0')
+    assert.deepEqual(h.texts.slice(-3), Array.from({ length: 3 }, () => UPGRADE_REQUIRED_TEXT))
+
+    // 列表照常：live 读 gated 回退 snapshotEvents（deprecated 例外路径）；
+    // 'first msg' 是根会话第一轮（其 turn/start 之前没有任何事件）→ 预过滤不列出。
+    await h.inputText('/rewind')
+    assert.equal(h.texts.at(-1), '可回退的消息：\n0. second msg')
+
+    // /trees 渲染照常：live 走 gated 回退、成员走 persistence 回退（无 sessionData）。
+    await h.inputText('/trees abs 0 -1')
+    const tree = h.texts.at(-1)!
+    assert.ok(tree.startsWith('会话树（1 个会话）：'))
+    assert.ok(tree.includes('      0  u first msg'))
+    assert.ok(tree.endsWith('      3  a second reply ◀'))
   } finally {
     await h.close()
   }

@@ -12,11 +12,11 @@ function expectInvalid(raw: unknown, pattern: RegExp) {
 }
 
 test('parseConfig applies core defaults and keeps raw untouched', () => {
-  const input = { backend: 'fake-tui', server: '127.0.0.1:1', allowedUsers: [] }
+  const input = { backend: 'telegram', platformOption: 'kept', allowedUsers: [] }
   const { raw, core } = parseConfig(input)
 
   assert.deepEqual(core, {
-    backend: 'fake-tui',
+    backend: 'telegram',
     toolSettleDelayMs: 500,
     outputIntervalSec: 0,
     argsLineWidth: 150,
@@ -25,19 +25,19 @@ test('parseConfig applies core defaults and keeps raw untouched', () => {
     separator: '〰︎〰︎ .｡oO ( 🐳 ) 〰︎〰︎',
     markdown: false,
   })
-  assert.equal(raw.server, '127.0.0.1:1')
+  assert.equal(raw.platformOption, 'kept')
   assert.deepEqual(raw.allowedUsers, [])
   assert.equal(Object.isFrozen(raw), true)
   assert.equal(Object.isFrozen(core), true)
   // The input object is not modified or frozen.
   assert.equal(Object.isFrozen(input), false)
   input.backend = 'mutated'
-  assert.equal(raw.backend, 'fake-tui')
+  assert.equal(raw.backend, 'telegram')
 })
 
 test('parseConfig accepts boundary values and unknown keys', () => {
   const { raw, core } = parseConfig({
-    backend: 'fake-tui',
+    backend: 'telegram',
     toolSettleDelayMs: 0,
     outputIntervalSec: 86400,
     argsLineWidth: 1,
@@ -59,7 +59,7 @@ test('parseConfig accepts boundary values and unknown keys', () => {
 })
 
 test('the removed toolArgMaxChars key is ignored, not validated', () => {
-  const { raw, core } = parseConfig({ backend: 'fake-tui', toolArgMaxChars: 0 })
+  const { raw, core } = parseConfig({ backend: 'telegram', toolArgMaxChars: 0 })
   assert.equal(raw.toolArgMaxChars, 0)
   assert.equal('toolArgMaxChars' in core, false)
   assert.equal(core.argsLineWidth, 150)
@@ -67,7 +67,7 @@ test('the removed toolArgMaxChars key is ignored, not validated', () => {
 
 test('parseConfig optional strings: present non-empty kept, empty is absent', () => {
   const { core } = parseConfig({
-    backend: 'fake-tui',
+    backend: 'telegram',
     provider: 'deepseek-official',
     model: 'deepseek-chat',
     reasoningEffort: 'high',
@@ -78,7 +78,7 @@ test('parseConfig optional strings: present non-empty kept, empty is absent', ()
     ['deepseek-official', 'deepseek-chat', 'high', 'workspace-write'],
   )
   const { core: empty } = parseConfig({
-    backend: 'fake-tui',
+    backend: 'telegram',
     provider: '',
     model: '',
     reasoningEffort: '',
@@ -93,7 +93,7 @@ test('parseConfig rejects a missing/empty/non-string backend with the key name',
   expectInvalid(undefined, /invalid config: expected an object/)
   expectInvalid(null, /invalid config: expected an object/)
   expectInvalid([], /invalid config: expected an object/)
-  expectInvalid('fake-tui', /invalid config: expected an object/)
+  expectInvalid('telegram', /invalid config: expected an object/)
   expectInvalid({}, /invalid config "backend"/)
   expectInvalid({ backend: '' }, /invalid config "backend"/)
   expectInvalid({ backend: 7 }, /invalid config "backend"/)
@@ -101,45 +101,45 @@ test('parseConfig rejects a missing/empty/non-string backend with the key name',
 
 test('parseConfig numeric validation reports the offending key', () => {
   for (const value of [-1, NaN, Infinity, '1', null, true]) {
-    expectInvalid({ backend: 'fake-tui', toolSettleDelayMs: value }, /invalid config "toolSettleDelayMs"/)
+    expectInvalid({ backend: 'telegram', toolSettleDelayMs: value }, /invalid config "toolSettleDelayMs"/)
   }
   for (const value of [-0.1, 86400.1, NaN, Infinity, '0', null]) {
-    expectInvalid({ backend: 'fake-tui', outputIntervalSec: value }, /invalid config "outputIntervalSec"/)
+    expectInvalid({ backend: 'telegram', outputIntervalSec: value }, /invalid config "outputIntervalSec"/)
   }
 })
 
 test('parseConfig width validation requires an integer >= 1', () => {
   for (const key of ['argsLineWidth', 'toolResultsLineWidth', 'textResultsLineWidth']) {
     for (const value of [0, -1, 1.5, NaN, Infinity, '10', null, true]) {
-      expectInvalid({ backend: 'fake-tui', [key]: value }, new RegExp(`invalid config "${key}"`))
+      expectInvalid({ backend: 'telegram', [key]: value }, new RegExp(`invalid config "${key}"`))
     }
   }
 })
 
 test('parseConfig separator must be a single-line string', () => {
   for (const value of [1, false, {}, null]) {
-    expectInvalid({ backend: 'fake-tui', separator: value }, /invalid config "separator"/)
+    expectInvalid({ backend: 'telegram', separator: value }, /invalid config "separator"/)
   }
-  expectInvalid({ backend: 'fake-tui', separator: 'a\nb' }, /invalid config "separator"/)
-  expectInvalid({ backend: 'fake-tui', separator: 'a\rb' }, /invalid config "separator"/)
+  expectInvalid({ backend: 'telegram', separator: 'a\nb' }, /invalid config "separator"/)
+  expectInvalid({ backend: 'telegram', separator: 'a\rb' }, /invalid config "separator"/)
 })
 
 test('parseConfig markdown must be a boolean', () => {
   for (const value of [1, 0, 'true', null]) {
-    expectInvalid({ backend: 'fake-tui', markdown: value }, /invalid config "markdown"/)
+    expectInvalid({ backend: 'telegram', markdown: value }, /invalid config "markdown"/)
   }
 })
 
 test('parseConfig rejects non-string optional string keys', () => {
-  expectInvalid({ backend: 'fake-tui', provider: 1 }, /invalid config "provider"/)
-  expectInvalid({ backend: 'fake-tui', model: {} }, /invalid config "model"/)
-  expectInvalid({ backend: 'fake-tui', reasoningEffort: false }, /invalid config "reasoningEffort"/)
-  expectInvalid({ backend: 'fake-tui', permissionPreset: 1 }, /invalid config "permissionPreset"/)
+  expectInvalid({ backend: 'telegram', provider: 1 }, /invalid config "provider"/)
+  expectInvalid({ backend: 'telegram', model: {} }, /invalid config "model"/)
+  expectInvalid({ backend: 'telegram', reasoningEffort: false }, /invalid config "reasoningEffort"/)
+  expectInvalid({ backend: 'telegram', permissionPreset: 1 }, /invalid config "permissionPreset"/)
 })
 
 test('parseConfig error messages do not dump the rest of the config', () => {
   try {
-    parseConfig({ backend: 'fake-tui', passwordEnv: 'MY_SECRET_NAME', argsLineWidth: 0 })
+    parseConfig({ backend: 'telegram', botTokenEnv: 'MY_SECRET_NAME', argsLineWidth: 0 })
     assert.fail('should throw')
   } catch (error) {
     assert.ok(error instanceof Error) // parseConfig 抛的是 Error

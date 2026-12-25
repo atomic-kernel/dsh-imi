@@ -132,3 +132,39 @@ test('without observed progress, or without turn/step on the event, nothing is j
   await h.settle()
   assert.deepEqual(firstLines(h.sent.slice(before)), ['[tool] bash', '[result] bash'])
 })
+
+test('a model-side surface replacement (surfaceOp: replace) is not a tool result: no bubble, no warning', async () => {
+  const h = createHarness({ toolSettleDelayMs: 0 })
+  h.turnStart(1)
+  h.stepStart(1, 1)
+  h.toolCall({ turn: 1, step: 1, callId: 'c1', name: 'bash' })
+  h.toolResult({ turn: 1, step: 1, callId: 'c1', text: 'full output' })
+  h.stepEnd(1, 1)
+  h.stepStart(1, 2)
+  await h.settle() // the earlier blocks are delivered before the baseline is taken
+  const before = h.sent.length
+  const warningsBefore = h.warnings.length
+  const data = {
+    turn: 1,
+    step: 1,
+    message: { role: 'tool', content: [{ type: 'text', text: 'pruned output' }], source: { kind: 'tool', callId: 'c1' }, isError: false },
+  }
+
+  // The host's tool-result pruner: the original turn/step/callId, pruned content, a replace op
+  // pointing back at the replaced event.
+  h.emitSession({
+    type: 'tool/result', time: h.clock.now(), data,
+    surfaceOp: { op: 'replace', startSeq: 22, endSeq: 22 }, sourceEventSeqs: [22],
+  })
+  await h.settle()
+  assert.deepEqual(h.sent.slice(before), [])
+  assert.equal(h.warnings.length, warningsBefore)
+  assert.equal(h.inspect().calls, 0) // the already-settled call stays settled
+
+  // `sourceEventSeqs` alone is not the discriminator: an ordinary append is still a tool/result
+  // (here a duplicate, i.e. unexpected as before).
+  h.emitSession({ type: 'tool/result', time: h.clock.now(), data, surfaceOp: 'append', sourceEventSeqs: [19] })
+  await h.settle()
+  assert.deepEqual(h.sent.slice(before), ['unexpected-result:callId c1'])
+  assert.equal(h.warnings.length, warningsBefore + 1)
+})

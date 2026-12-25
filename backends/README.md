@@ -44,7 +44,7 @@ backends/
 
 ```sh
 npm run build          # 一次 tsc：核心与 backends 的源码按仓库目录镜像编译到 dist/
-npm test               # 构建、测试类型检查、核心单测与验收、backend 测试、tools
+npm test               # 构建、测试类型检查、核心单测与验收、backend 测试
 npm run test:backends  # 只跑 backend 的测试
 ```
 
@@ -53,8 +53,8 @@ npm run test:backends  # 只跑 backend 的测试
   同一次 `tsc -p tsconfig.build.json` 按仓库目录镜像编译：`backends/<短名>/src/index.ts` 的产物是
   `dist/backends/<短名>/src/index.js`。源码目录里不产生 `.js`；`dist/` 已加入 `.gitignore`，不提交。
 - 核心按 `dist/backends/<短名>/src/index.js` 加载 backend，所以源码入口 `src/index.ts` 的文件名不能变。
-- 发布包只带 backend 的 `src/` 与 `login/` 的编译产物；fake-tui 的 `app/` 的产物和 backend 的
-  `.d.ts` 由 `package.json` 的 `files` 排除规则挡在包外。
+- 发布包只带 backend 的 `src/` 与 `login/` 的编译产物；backend 的 `.d.ts` 由 `package.json` 的
+  `files` 排除规则挡在包外。
 - 源码里的相对 import 一律写 `.js` 后缀（NodeNext 约定），不写 `.ts`。
 - 测试不编译，直接运行源码：`tests/*.test.ts` 用 `node:test` 与 `node:assert/strict`，由
   `npm run test:backends`（`node --import tsx/esm --test backends/*/tests/*.test.ts`）运行；
@@ -63,7 +63,7 @@ npm run test:backends  # 只跑 backend 的测试
 - 测试用 `process.execPath` 启动子进程运行 `.ts` 源码时，要给子进程带上 tsx 加载器。裸说明符
   `tsx/esm` 相对子进程的工作目录解析，而子进程可能运行在临时目录里，所以要用解析后的绝对路径。
 - 单独跑一个 backend 的测试：`node --import tsx/esm --test backends/<短名>/tests/*.test.ts`。
-- 核心 / 验收 / L4 / tools 的测试同样是 `.ts`，由 tsx 直接运行（`npm run test:core`、
+- 核心 / 验收 / L4 的测试同样是 `.ts`，由 tsx 直接运行（`npm run test:core`、
   `npm run test:l4`）；它们的运行时值仍取自 `dist/`，所以要先 `npm run build`。
 
 ## 4. `/set-window-here`（唯一的 backend 命令）

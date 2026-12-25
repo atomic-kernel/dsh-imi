@@ -28,12 +28,16 @@ export interface AgentModel {
 
 /** 会话事件（只读消费：presets 判 turn/start、family 切口/行枚举）。
  * seq 连续从 0（`seq = log.length` 宿主合同）；真实宿主无 `events` 属性，
- * 只有 `snapshotEvents()`（TUI liveSession 同款 feature-detect）。 */
+ * live 读取走 `readEvents()`（DSH ≥ 0.2.3-alpha.4），缺失时 gated 回退 `snapshotEvents()`。 */
 export interface SessionEvent {
   type?: string
   seq?: number
   time?: number
   data?: unknown
+  /** 宿主 append 的表层操作：正常追加为 `'append'`；模型侧替换副本为 `{ op: 'replace', startSeq, endSeq }`。 */
+  surfaceOp?: string | { op?: string; startSeq?: number; endSeq?: number }
+  /** 结果 / 替换副本指向的来源事件 seq：正常工具结果指向 `tool/call`，替换副本指向被替换的事件。 */
+  sourceEventSeqs?: number[]
 }
 
 /** DSH agent 的 session 引用（只读消费面）。 */
@@ -48,10 +52,18 @@ export interface SessionRef {
     delegationDepth?: number
     isSeeded?: boolean
   }
-  /** 旧 fake/兼容形状；真实宿主为 undefined，live 快照走 snapshotEvents()。 */
+  /** 旧 fake/兼容形状（presets 的 turnBoundaryOf 缺失回退消费）；真实宿主为 undefined。
+   *  live 读取不使用本成员（走 readEvents，缺失时 gated 回退 snapshotEvents）。 */
   events?: SessionEvent[]
-  /** 完整日志（含继承前缀）的冻结快照；真实宿主合同。 */
+  /** 完整日志（含继承前缀）的冻结快照。@deprecated——本仓库唯一调用点是 readLiveSource
+   *  的 gated 回退（AGENTS.md 原则 4：readEvents 缺失的旧宿主替代路径），不新增调用。 */
   snapshotEvents?(): unknown
+  /** 完整日志（含继承前缀）的异步只读快照（范围在调用开始时冻结）；DSH ≥ 0.2.3-alpha.4
+   *  提供，live 读取首选。 */
+  readEvents?(): Promise<readonly SessionEvent[]>
+  /** fork 数据视图（宿主 ReadonlySessionData 的本地形状，live Session 与 read-open data 同形）；
+   *  DSH ≥ 0.2.3-alpha.4 提供，分叉能力按方法存在性探测。 */
+  readonlyView?(): unknown
   /** fork 继承前缀长度（含标记位）；0.2.2-rc.5/0.3.0-rc.1 均为公开只读属性。 */
   inheritedEventCount?: number
 }
@@ -104,6 +116,29 @@ export interface SessionReadHandle {
   inheritedEventCount?: number
   read(): Promise<{ events?: SessionEvent[] }>
   close(): Promise<void>
+}
+
+/** 宿主 ReadonlySessionData 的本地视图：live `readonlyView()` 与
+ *  `ctx.sessionData.open(id, { mode: 'read' })` 的返回同形。header 与 inheritedEventCount
+ *  用于家族成员；readEvents 喂 family；fork 是分叉源（按方法存在性探测）。 */
+export interface SessionDataView {
+  readonly header?: {
+    id?: string
+    cwd?: string
+    parentSession?: string
+    createdAt?: number
+    origin?: string
+    delegationDepth?: number
+    agentPreset?: string
+  }
+  readonly inheritedEventCount?: number
+  readEvents?(): Promise<readonly unknown[]>
+  fork?(childId: string, options: { at: number; meta?: Record<string, unknown> }): Promise<unknown>
+}
+
+/** ctx.get('sessionData') 使用面（可选注入，与 /cua 的 configEditor 访问法相同）。 */
+export interface SessionDataServiceView {
+  open(id: string, options: { mode: 'read' }): Promise<unknown>
 }
 
 /** ctx.llm 使用面。 */
@@ -164,6 +199,13 @@ export interface TurnBoundary {
 export interface AgentsService {
   create(options: Record<string, unknown>): Promise<AgentHandle>
   resume(options: Record<string, unknown>): Promise<AgentHandle>
+  /** 宿主分叉接口上层（DSH ≥ 0.2.3-alpha.4）：`data.fork` 的返回交给它建 agent。
+    * 0.3.0-rc.3 必填 `mode: 'create'`；0.4.0-alpha.1 忽略但接受。 */
+  createFromData?(data: unknown, options: {
+    mode: 'create'
+    agentOptions?: unknown
+    setup?: unknown
+  }): Promise<AgentHandle>
   turnBoundaryOf(session: SessionRef): TurnBoundary | undefined
 }
 
@@ -181,11 +223,11 @@ export interface PressureView {
 }
 
 /** ctx.sessionProjections 使用面。getProjections 自 DSH 0.3.0-rc.1 起取代已 @deprecated 的
- * snapshot()，调用形状相同；0.2.2-rc.5 仅有 snapshot()。两者声明为可选，消费点
- * （machine currentCtx）按方法调用形式 feature-detect 以保 this。 */
+ * snapshot()（本仓库不再声明/调用 snapshot：目标宿主都有 getProjections，缺失时
+ * currentCtx 走 tokenMeter/lastUsage 回退链）。声明为可选，消费点按方法调用形式
+ * feature-detect 以保 this。 */
 export interface SessionProjectionsService {
   getProjections?(session: SessionRef, fields: string[]): PressureView | undefined
-  snapshot?(session: SessionRef, fields: string[]): PressureView | undefined
 }
 
 export interface TokenMeterService {
@@ -283,7 +325,8 @@ export interface AttachmentService {
 
 /**
  * Cordis 宿主 ctx（使用面子集）。on/extend/effect 是 Cordis 插件机制的合同；
- * 其余是 inject 声明的 13 个服务。类型只覆盖本仓库实际调用过的成员。
+ * 其余是 inject 声明的 12 个服务，加可选访问的 workingDirectory（DSH ≥ 0.2.1-alpha.2 提供，
+ * 不在 inject 里）。类型只覆盖本仓库实际调用过的成员。
  */
 export interface HostContext {
   logger: Logger

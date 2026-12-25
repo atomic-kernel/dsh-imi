@@ -14,8 +14,9 @@ import {
   readPresetPatch,
   resolvePresetYml,
 } from '../dist/src/presets/index.js'
+import { DSH_IMI_SUBAGENT_MODEL_SELECTION_ROW_ID } from '../dist/src/presets/host-rows.js'
 import { PrefsStore } from '../dist/src/window/prefs.js'
-import type { Agent, HostContext, Logger, TurnBoundary } from '../src/host.js'
+import type { Agent, HostContext, LoaderRowOptions, Logger, TurnBoundary } from '../src/host.js'
 import type { PatchLoader, PresetController, PresetCreateOptions, PresetDefinition, PresetRow } from '../src/presets/index.js'
 
 /** loader 行视图（src/presets/index.ts 的局部 LoaderRow 未导出；这里是同一形状）。 */
@@ -41,11 +42,17 @@ function logger(): Logger & { warnings: string[] } {
   return { warnings, warn: (message: string) => warnings.push(String(message)), info: () => {} }
 }
 
+/** presets 消费的 loader 面：读 preset-patch 行（entries）+ host-rows.ts 补挂行（create/remove）。 */
+interface FakeLoader extends PatchLoader {
+  create(options: LoaderRowOptions): Promise<string>
+  remove(id: string): void
+}
+
 /** 假宿主 ctx：只实现 presets 消费的成员（agentPresets/loader/agents/effect/extend + 可选 sessionPersistence），
  *  缺 logger/on/baseUrl 等，注入时按 HostContext 视图收窄。 */
 interface FakePresetCtx {
   agentPresets: FakeRegistry
-  loader: PatchLoader
+  loader: FakeLoader
   agents: { turnBoundaryOf: () => TurnBoundary }
   get(name: string): unknown
   effect(fn: () => unknown): unknown
@@ -62,18 +69,35 @@ interface FakeCtxOptions {
 function fakeCtx({ registry, entries = [], turn = { openTurnStartSeq: null, lastTurn: 0 } }: FakeCtxOptions = {}) {
   const effects: unknown[] = []
   const extended: Array<string | undefined> = []
+  /** host-rows.ts 补挂的行：记录创建与移除；创建后 entries() 里就能看到它，get 也能读到它提供的服务（宿主语义）。 */
+  const mounted = { created: [] as LoaderRowOptions[], removed: [] as string[] }
+  const base = loader(entries)
   const ctx: FakePresetCtx = {
     agentPresets: registry as FakeRegistry,
-    loader: loader(entries),
+    loader: {
+      entries: () => [...base.entries!(), ...mounted.created.map(options => ({ options }))],
+      async create(options) {
+        mounted.created.push(options)
+        return options.id ?? ''
+      },
+      remove(id) {
+        mounted.removed.push(id)
+      },
+    },
     agents: { turnBoundaryOf: () => turn },
-    get: name => (name === 'agentPresets' ? registry : undefined),
+    get: (name) => {
+      if (name === 'subagentModelSelection') {
+        return mounted.created.length > 0 ? {} : undefined
+      }
+      return name === 'agentPresets' ? registry : undefined
+    },
     effect: (fn) => { effects.push(fn()); return effects.at(-1) },
     extend: (options) => {
       extended.push(options?.baseUrl)
       return { get: name => (name === 'agentPresets' ? registry : undefined) }
     },
   }
-  return { ctx, effects, extended }
+  return { ctx, effects, extended, mounted }
 }
 
 /** fake agentPresets registry（用例按需覆盖成员）。 */
@@ -246,6 +270,107 @@ test('init leaves a profile-declared preset alone', async () => {
     })
     await controller.init()
     assert.deepEqual(calls.register.map(definition => definition.id), ['ptc', 'minimal', 'cordis'])
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+/** 老版 standard / ptc 声明里的 delegation 分组：tool-subagent 行要求 subagentModelSelection（host-rows.ts）。 */
+const DELEGATION_ROWS = [
+  { id: 'tool-subagent-control', name: '@deepseek-ai/dsh-tool-subagent-control' },
+  { id: 'tool-subagent', name: '@deepseek-ai/dsh-tool-subagent', config: { modelSelectionSettings: true } },
+]
+
+test('init mounts the host row a declaration needs before registering it: once, owned by an effect', async () => {
+  const base = registryDouble()
+  const log = logger()
+  /** 每次注册时已经补挂的行数：老 registry 的 register() 会立即挂载声明，所以行必须先于注册到位。 */
+  const rowsAtRegister: number[] = []
+  const { ctx, effects, mounted } = fakeCtx({
+    registry: { ...base.registry, async register(definition: PresetDefinition) { rowsAtRegister.push(mounted.created.length); return base.registry.register(definition) } },
+  })
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-imi-preset-host-row-'))
+  try {
+    const controller = createPresetController({
+      ctx: ctx as unknown as HostContext, // 假 ctx（见 fakeCtx）
+      logger: log, prefsDir: dir,
+      // standard 与 ptc 的声明都带这一行：只补挂一次。
+      readDeclaration: id => ({
+        definition: {
+          id,
+          plugins: id === 'standard' || id === 'ptc'
+            ? [{ id: 'delegation', name: 'cordis:group', group: true, config: DELEGATION_ROWS }]
+            : [],
+        },
+      }),
+    })
+    await controller.init()
+
+    assert.equal(base.calls.register.length, PRESET_IDS.length)
+    assert.deepEqual(mounted.created, [{
+      id: DSH_IMI_SUBAGENT_MODEL_SELECTION_ROW_ID,
+      name: '@deepseek-ai/dsh-tool-subagent/model-selection-settings',
+    }])
+    // standard 是第一个注册的声明：注册它之前行已经在了；之后只注册一次，不再重复补挂。
+    assert.deepEqual(rowsAtRegister, PRESET_IDS.map(() => 1))
+    assert.equal(effects.length, PRESET_IDS.length + 1) // 四个注册的 disposer + 这一行
+    assert.deepEqual(log.warnings, [])
+
+    // 这一行与 dsh-imi 插件同寿：dsh-imi fiber 卸载时（全部 disposer 运行）只移除它。
+    for (const dispose of effects) (dispose as () => void)()
+    assert.deepEqual(mounted.removed, [DSH_IMI_SUBAGENT_MODEL_SELECTION_ROW_ID])
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('init mounts nothing unless a registered declaration asks for the service', async () => {
+  const declarations: Array<[string, PresetDefinition['plugins']]> = [
+    // 0.4.0 起的键名是 modelSelection：不命中。
+    ['renamed key', [{ id: 'tool-subagent', name: '@deepseek-ai/dsh-tool-subagent', config: { modelSelection: true } }]],
+    ['no such row', []],
+  ]
+  for (const [label, plugins] of declarations) {
+    const { registry } = registryDouble()
+    const log = logger()
+    const { ctx, effects, mounted } = fakeCtx({ registry })
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-imi-preset-no-row-'))
+    try {
+      const controller = createPresetController({
+        ctx: ctx as unknown as HostContext, // 假 ctx（见 fakeCtx）
+        logger: log, prefsDir: dir,
+        readDeclaration: id => ({ definition: { id, plugins } }),
+      })
+      await controller.init()
+
+      assert.deepEqual(mounted.created, [], label)
+      assert.equal(effects.length, PRESET_IDS.length, label)
+      assert.deepEqual(log.warnings, [], label)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  }
+
+  // profile 的 preset-patch 把这一行改成 false：按套用后的声明判断，不补挂。
+  const { registry } = registryDouble()
+  const { ctx, mounted } = fakeCtx({
+    registry,
+    entries: [entry({ preset: 'standard', config: { 'tool-subagent': { modelSelectionSettings: false } } })],
+  })
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-imi-preset-patched-out-'))
+  try {
+    const controller = createPresetController({
+      ctx: ctx as unknown as HostContext, // 假 ctx（见 fakeCtx）
+      logger: logger(), prefsDir: dir,
+      readDeclaration: id => ({
+        definition: {
+          id,
+          plugins: id === 'standard' ? [{ id: 'delegation', name: 'cordis:group', group: true, config: DELEGATION_ROWS }] : [],
+        },
+      }),
+    })
+    await controller.init()
+    assert.deepEqual(mounted.created, [])
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

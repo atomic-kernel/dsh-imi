@@ -1,15 +1,15 @@
 // L4 black-box (real DSH): /rewind、/fork、/trees、/tree against the real
-// host seed contract（markedSeed 子会话的真实续聊验证：被丢的消息不出现在
-// 模型请求历史里；/fork 副本可被 /resume 重新驱动）。
+// host fork contract（data.fork + createFromData 子会话的真实续聊验证：被丢的
+// 消息不出现在模型请求历史里；/fork 副本可被 /resume 重新驱动；插话回退保留
+// 其前已完成的步骤；/trees 打印压缩行且行号只覆盖 u/a；无正文 a 行预览工具摘要）。
 // 注意：真实宿主首轮 turn/start 之前有内部上下文事件（agent-instructions
-// 等），因此根会话第一条用户消息的 turnBoundary ≥ 0、可回退——与 TUI 同判
-// 定（turn/start 在 seq 0 才是第一轮）；「不能回退到第一条消息之前」在
-// 真实宿主不可达，由 L1/L2 的 0 起最小日志覆盖。
+// 等），因此根会话第一条用户消息的领取锚定 at ≥ 0、可回退；「不能回退到
+// 第一条消息之前」在真实宿主不可达，由 L1/L2 的 0 起最小日志覆盖。
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { startHarness, exact, includes, startsWith, text, toolCall } from './lib/index.js'
+import { startHarness, exact, hold, includes, startsWith, text, toolCall } from './lib/index.js'
 
 test('rewind lists (0-based), rewinds with receipt + edit bubble, and truncates real history', { timeout: 120_000 }, async () => {
   const h = await startHarness({ toolSettleDelayMs: 0, outputIntervalSec: 0 })
@@ -34,7 +34,8 @@ test('rewind lists (0-based), rewinds with receipt + edit bubble, and truncates 
     const branchSession = /^已回退到该消息之前。新会话 (.+?)；原会话保留，可用 \/resume 切回。$/u.exec(receipt)?.[1]
     assert.ok(branchSession)
     assert.notEqual(branchSession, rootSession)
-    assert.equal(await h.bubbles.waitFor(exact('second msg')), 'second msg')
+    const editBubble = '已删除输入框内容（可复制编辑）：\nsecond msg'
+    assert.equal(await h.bubbles.waitFor(exact(editBubble)), editBubble)
 
     await h.input('/status')
     const status = await h.bubbles.waitFor(line => line.startsWith('session: ') && line.includes(branchSession))
@@ -86,7 +87,7 @@ test('/trees renders the real family (0-based line numbers); /tree keeps the who
     const receipt = await h.bubbles.waitFor(startsWith('已回退到该消息之前。'))
     const branchSession = /^已回退到该消息之前。新会话 (.+?)；/.exec(receipt)?.[1]
     assert.ok(branchSession)
-    await h.bubbles.waitFor(exact('second msg'))
+    await h.bubbles.waitFor(exact('已删除输入框内容（可复制编辑）：\nsecond msg'))
     await h.say('branch msg')
     await h.bubbles.waitFor(includes('branch reply'))
 
@@ -199,6 +200,109 @@ test('tree mid-turn assistant row: real host accepts the seed with the synthetic
     assert.ok(history.includes('step one reply'))
     assert.ok(history.includes('l4-tree-probe'), 'the kept step must carry its tool call')
     assert.ok(!history.includes('step two reply'), 'the dropped step must not reach the model')
+  } finally {
+    await h.close()
+  }
+})
+
+test('rewind on a steer message keeps the completed steps before it (claim anchoring)', { timeout: 120_000 }, async () => {
+  const h = await startHarness({ toolSettleDelayMs: 0, outputIntervalSec: 0 })
+  try {
+    // 轮内两步：step 1 = 工具调用（held）；插话在 step 2 被领取；step 2 = 收尾正文。
+    h.model.chat(
+      hold(),
+      text('step two reply'),
+      text('after rewind reply'),
+    )
+
+    await h.say('first msg')
+    await h.wait(() => h.model.pending().length > 0)
+    await h.say('steer msg')
+    const held = h.model.pending()[0]!
+    held.respond({ parts: [toolCall('bash', {
+      command: 'echo l4-steer-keeps-step',
+      description: 'Step one tool; its call must survive the steer rewind',
+    })] })
+    await h.bubbles.waitFor(includes('step two reply'))
+    assert.ok(h.bubbles.has(includes('[插话] 已进入当前回合')))
+
+    // 插话消息（最新候选）回退：新分支保留 step 1、丢弃 step 2。
+    await h.input('/rewind 0')
+    const receipt = await h.bubbles.waitFor(startsWith('已回退到该消息之前。'))
+    const branchSession = /^已回退到该消息之前。新会话 (.+?)；原会话保留，可用 \/resume 切回。$/u.exec(receipt)?.[1]
+    assert.ok(branchSession)
+    const steerEdit = '已删除输入框内容（可复制编辑）：\nsteer msg'
+    assert.equal(await h.bubbles.waitFor(exact(steerEdit)), steerEdit)
+
+    await h.say('after rewind msg')
+    await h.bubbles.waitFor(includes('after rewind reply'))
+    const request = h.model.chatAt(2)
+    assert.equal(request.sessionId, branchSession)
+    const history = JSON.stringify(request.messages)
+    assert.ok(history.includes('first msg'), 'the completed step must survive the steer rewind')
+    assert.ok(history.includes('l4-steer-keeps-step'), 'the kept step must carry its tool result')
+    assert.ok(!history.includes('steer msg'), 'the rewound steer must not reach the model')
+    assert.ok(!history.includes('step two reply'))
+  } finally {
+    await h.close()
+  }
+})
+
+test('/trees prints compaction rows between own rows without taking line numbers', { timeout: 120_000 }, async () => {
+  const h = await startHarness({ toolSettleDelayMs: 0, outputIntervalSec: 0 })
+  try {
+    h.model.chat(text('first reply'), text('second reply'))
+    h.model.compaction(text('压缩摘要首行\n第二行不显示'))
+
+    await h.say('first msg')
+    await h.bubbles.waitFor(includes('first reply'))
+    await h.input('/compact')
+    await h.bubbles.waitFor(includes('压缩已结束'))
+    await h.say('second msg')
+    await h.bubbles.waitFor(includes('second reply'))
+
+    await h.input('/trees abs 0 -1')
+    const tree = await h.bubbles.waitFor(startsWith('会话树（1 个会话）：'))
+    assert.ok(tree.includes('      0  u first msg'))
+    assert.ok(tree.includes('      1  a first reply'))
+    assert.ok(tree.includes('         c 压缩摘要首行'))
+    assert.ok(!tree.includes('第二行不显示'), 'the compaction preview takes the first non-empty line only')
+    assert.ok(tree.includes('      2  u second msg'))
+    assert.ok(tree.endsWith('      3  a second reply ◀'))
+
+    // 窗口裁剪：压缩行随其后紧邻的自有行（行 2）显隐。（waitFor 会扫到旧树气泡，
+    // 用窗口内容区分：上行窗口无 second msg、下行窗口无 first msg。）
+    await h.input('/trees abs 0 1')
+    const topWindow = await h.bubbles.waitFor(tree => tree.startsWith('会话树') && !tree.includes('second msg'))
+    assert.ok(!topWindow.includes('c 压缩摘要首行'))
+    await h.input('/trees abs 2 3')
+    const bottomWindow = await h.bubbles.waitFor(tree => tree.startsWith('会话树') && tree.includes('second msg') && !tree.includes('first msg'))
+    assert.ok(bottomWindow.includes('c 压缩摘要首行'))
+  } finally {
+    await h.close()
+  }
+})
+
+test('/trees previews a textless assistant row with its tool-call summary', { timeout: 120_000 }, async () => {
+  const h = await startHarness({ toolSettleDelayMs: 0, outputIntervalSec: 0 })
+  try {
+    // step 1 = 无正文、只有工具调用的回复；step 2 = 收尾正文。
+    h.model.chat(
+      { parts: [toolCall('bash', {
+        command: 'echo l4-a-preview',
+        description: 'Textless assistant row: the preview must list the tool name',
+      })] },
+      text('done'),
+    )
+
+    await h.say('run tools')
+    await h.bubbles.waitFor(includes('done'))
+
+    await h.input('/trees abs 0 -1')
+    const tree = await h.bubbles.waitFor(startsWith('会话树（1 个会话）：'))
+    assert.ok(tree.includes('      0  u run tools'))
+    assert.ok(tree.includes('      1  a bash'))
+    assert.ok(tree.endsWith('      2  a done ◀'))
   } finally {
     await h.close()
   }

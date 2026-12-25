@@ -8,9 +8,8 @@
 1. 先看 [需求](requirements/README.md)：用户能看到的行为、命令、输出、失败提示；各专用工具的渲染规则在 [requirements/tools/](requirements/tools/) 下一工具一文件。
 2. 再看 [设计](design/README.md)：只保留设计原则/边界、core↔backend API、事件队列与处理循环、媒体（图片 / 文件）。
 3. 需要理解 DSH/dsh-tui 为什么这么设计，再看 [研究](research/README.md)。
-4. fake-tui 的本地服务见 [backends/fake-tui/README.md](../backends/fake-tui/README.md)。
-5. 全部 backend 的公共约定（目录布局、构建与测试、`/set-window-here` 的规则）见 [backends/README.md](../backends/README.md)。
-6. 真实 IM backend 见 [QQ](../backends/qq/README.md) / [WeChat](../backends/wechat/README.md) /
+4. 全部 backend 的公共约定（目录布局、构建与测试、`/set-window-here` 的规则）见 [backends/README.md](../backends/README.md)。
+5. 真实 IM backend 见 [QQ](../backends/qq/README.md) / [WeChat](../backends/wechat/README.md) /
    [Telegram](../backends/telegram/README.md) / [Feishu](../backends/feishu/README.md) /
    [企业微信](../backends/wecom/README.md) / [钉钉](../backends/dingtalk/README.md) /
    [Discord](../backends/discord/README.md) / [Slack](../backends/slack/README.md) /

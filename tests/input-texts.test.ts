@@ -59,7 +59,7 @@ test('rewind/fork/tree fixed texts are byte-exact', async () => {
   await host.controller.handleInput('/rewind 1')
   assert.deepEqual(host.sends().slice(-2), [
     '已回退到该消息之前。新会话 branch-1；原会话保留，可用 /resume 切回。',
-    '原消息\n第二行',
+    '已删除输入框内容（可复制编辑）：\n原消息\n第二行',
   ])
 
   host.state.results.treeRewind = { code: 'ok', id: 'branch-2', receipt: 'reply' }
@@ -327,7 +327,8 @@ test('/trees replies with the out-of-range error when the window misses every ro
     state: {
       results: {
         treeList: { code: 'ok', tree: {
-          currentId: 's-1', count: 1, rootId: 's-1', rootCwd: '/work', totalRows: 7, currentLine: 6, rows, branches: new Map(),
+          currentId: 's-1', count: 1, rootId: 's-1', rootCwd: '/work', totalRows: 7, currentLine: 6, rows,
+          display: rows, branches: new Map(),
         } },
       },
     },
@@ -340,6 +341,25 @@ test('/trees replies with the out-of-range error when the window misses every ro
   assert.equal(host.sends().at(-1), '参数错误，无可显示内容，当前有效树行编号为0-6。')
   await host.controller.handleInput('/trees 3 5') // 当前行是末行：下方 3..5 行没有交集
   assert.equal(host.sends().at(-1), '参数错误，无可显示内容，当前有效树行编号为0-6。')
+})
+
+test('upgrade-required maps /rewind <n>, /tree and /fork to the upgrade text', async () => {
+  const host = createHost({
+    state: {
+      results: {
+        rewind: { code: 'upgrade-required' },
+        treeRewind: { code: 'upgrade-required' },
+        forkSession: { code: 'upgrade-required' },
+      },
+    },
+  })
+  await host.controller.handleInput('/rewind 0')
+  await host.controller.handleInput('/tree 1')
+  await host.controller.handleInput('/fork')
+  assert.deepEqual(host.sends(), Array.from({ length: 3 }, () => '[错误] 请升级 DSH 后使用该命令。'))
+  assert.equal(host.calls.filter(call => call.type === 'rewind').length, 1)
+  assert.equal(host.calls.filter(call => call.type === 'treeRewind').length, 1)
+  assert.equal(host.calls.filter(call => call.type === 'forkSession').length, 1)
 })
 
 test('/trees on a tree without rows keeps the header-only reply (no out-of-range error)', async () => {

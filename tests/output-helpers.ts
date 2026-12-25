@@ -30,10 +30,8 @@ export interface FakeClock extends Clock {
 export type HostHandler = (...args: unknown[]) => void
 
 export interface CtxOptions {
-  /** sessionProjections.snapshot/getProjections 的返回（machine currentCtx 的首选来源）。 */
+  /** sessionProjections.getProjections 的返回（machine currentCtx 的首选来源）。 */
   projection?: (session: SessionRef, keys: string[]) => PressureView | undefined
-  /** 0.2.2-rc.5 只有 snapshot()；`projectionsApi: 'getProjections'` 覆盖 0.3.0-rc.1 分支。 */
-  projectionsApi?: 'getProjections'
   tokenMeter?: (session: SessionRef) => PressureView | undefined
 }
 
@@ -268,11 +266,11 @@ export function createCtx(options: CtxOptions = {}): FakeCtx {
       for (const fn of [...(handlers.get(name) ?? [])]) fn(...args)
     },
     handlers,
-    // 0.2.2-rc.5 只有 snapshot()；`projectionsApi: 'getProjections'` 覆盖 0.3.0-rc.1 分支。
-    // 方法形式 + this 标记：machine 若改成裸函数引用（丢 this）会在此抛错。
+    // getProjections（snapshot 已废弃，fake 不再提供）；方法形式 + this 标记：
+    // machine 若改成裸函数引用（丢 this）会在此抛错。
     sessionProjections: {
       marker: 'bound',
-      [options.projectionsApi === 'getProjections' ? 'getProjections' : 'snapshot'](session: SessionRef, keys: string[]) {
+      getProjections(session: SessionRef, keys: string[]) {
         if (this.marker !== 'bound') throw new Error('sessionProjections this lost')
         return options.projection
           ? options.projection(session, keys)

@@ -2,7 +2,8 @@
 // 命令不产生 agent user message（唯一例外 /pending [add]：经 deliverQueued 产生排队消息）；
 // 回复一律走 reply（sendRealtime，不 await）。
 // markdown 段落化白名单含 /rewind 列表（走 reply 默认路径）；/trees 树文本走 fence
-// （markdown 下放进 text 代码块），输入框编辑气泡（原消息原文）走 raw，都不被段落化改写。
+// （markdown 下放进 text 代码块），输入框编辑气泡（固定引导行 + 原消息原文）走 raw + lead
+// （markdown 下引导行与原文空行分隔，原文不进代码块），都不被段落化改写。
 
 import { BACKEND_COMMANDS, COMMANDS } from './command-catalog.js'
 import { runEsc } from './esc.js'
@@ -57,7 +58,7 @@ export interface CommandsDeps {
   deliverQueued: (bubble: Bubble, text: string) => Promise<boolean>
   /** `/cua` 的状态与开关（index.ts 绑定 cua 控制器）。 */
   cua: Pick<CuaController, 'status' | 'set'>
-  reply: (text: string | Bubble, options?: { raw?: boolean; fence?: boolean }) => void
+  reply: (text: string | Bubble, options?: { raw?: boolean; fence?: boolean; lead?: string }) => void
   isClosed: () => boolean
   logger: import('../host.js').Logger
 }
@@ -229,7 +230,7 @@ export function createCommands({ ctx, session, output, compact, presentation, cl
       case 'ok': {
         reply(view.receipt === 'reply' ? replyOkForReply(view.id ?? '') : T.rewindOk(view.id ?? ''))
         if (typeof view.restoreText === 'string' && view.restoreText !== '') {
-          reply(view.restoreText, { raw: true })
+          reply(view.restoreText, { raw: true, lead: T.REWIND_EDIT_LEAD })
         }
         return
       }
@@ -244,6 +245,9 @@ export function createCommands({ ctx, session, output, compact, presentation, cl
         return
       case 'first-message':
         reply(T.FIRST_MESSAGE)
+        return
+      case 'upgrade-required':
+        reply(T.UPGRADE_REQUIRED)
         return
       case 'create-failed':
         reply(T.rewindFailed(view.reason ?? ''))
@@ -328,6 +332,12 @@ export function createCommands({ ctx, session, output, compact, presentation, cl
     // 门禁先于解析（与 /rewind、/tree、/model、/preset 一致）；admission 在解析之后（media.md §4.2：
     // 门禁在 admission 前检查，之后不复查），投递段本身同步。
     async pending(raw, bubble) {
+      // 宿主缺 /pending 依赖的投影（DSH < 0.2.2-alpha.2）：与分叉命令同款升级提示。
+      // 放在 inTurn 之前——那句「当前没有运行中的回合」在这里会误导（任何时刻都不会满足）。
+      if (!session.pendingSupported()) {
+        reply(T.UPGRADE_REQUIRED)
+        return undefined
+      }
       if (!session.inTurn()) {
         reply(T.PENDING_NOT_RUNNING)
         return undefined
@@ -828,6 +838,9 @@ export function createCommands({ ctx, session, output, compact, presentation, cl
           return
         case 'no-session':
           reply(T.NO_SESSION)
+          return
+        case 'upgrade-required':
+          reply(T.UPGRADE_REQUIRED)
           return
         case 'create-failed':
           reply(T.forkFailed(view.reason ?? ''))

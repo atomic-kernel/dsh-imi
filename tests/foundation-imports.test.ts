@@ -12,7 +12,6 @@ const REQUIRED_INJECT = [
   'sessionPersistence',
   'sessionProjections',
   'tokenMeter',
-  'workingDirectory',
   'permissionPresets',
   'skills',
   'llm',
@@ -48,22 +47,22 @@ function declaredPackages(sections: readonly string[]): Set<string> {
   return new Set(sections.flatMap(section => Object.keys(manifest[section] ?? {})))
 }
 
-test('core, backends, tests and tools import only @deepseek-ai packages declared in package.json', () => {
+test('core, backends and tests import only @deepseek-ai packages declared in package.json', () => {
   // 宿主在 dsh 进程内把自己的依赖闭包路由给 profile 插件（research/dsh-profile-resolution.md），
   // 但裸 node 跑的 npm test 没有这层拦截：未声明的导入只会在运行时 ERR_MODULE_NOT_FOUND。
-  // src/ 与 backends 的 src/login/app 是发布产物，只认运行时段；tests/ 与 tools/ 在裸 node 下运行，
+  // src/ 与 backends 的 src/login 是发布产物，只认运行时段；tests/ 在裸 node 下运行，
   // devDependencies 也算已声明。
   const runtimeDeclared = declaredPackages(RUNTIME_SECTIONS)
   const anyScopeDeclared = declaredPackages([...RUNTIME_SECTIONS, 'devDependencies'])
   const files = [
     ...walk(join(repoRoot, 'src')), ...walk(join(repoRoot, 'backends')),
-    ...walk(join(repoRoot, 'tests')), ...walk(join(repoRoot, 'tools')),
+    ...walk(join(repoRoot, 'tests')),
   ]
   assert.ok(files.length > 0, 'expected source files to scan')
   const violations: string[] = []
   for (const file of files) {
     const rel = relative(repoRoot, file)
-    const declared = rel.split(sep).includes('tests') || rel.startsWith(`tools${sep}`)
+    const declared = rel.split(sep).includes('tests')
       ? anyScopeDeclared
       : runtimeDeclared
     const text = readFileSync(file, 'utf8')

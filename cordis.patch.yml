@@ -2,8 +2,8 @@
 # the preset-patch row used by profiles migrating from dsh-tui.
 #
 # A profile's own cordis.patch.yml can target these ids; a patch REPLACES the
-# whole row config (no merge), so scripts/setup-profile.mjs writes the complete
-# config.
+# whole row config (no merge), so a profile's dsh-imi row must name `backend`
+# itself (scripts/setup-profile.mjs writes it together with the common keys).
 - insert:
     # The model-facing tool set now comes from an agent preset, like dsh-tui and
     # the Web surface. dsh-imi registers the official declarations itself (so a
@@ -31,23 +31,12 @@
 
     - id: dsh-imi
       name: '@deepseek-harness-imi/dsh-imi'
+      # No defaults: `backend` is required and has none, because every backend
+      # needs a platform account. A profile adds its own dsh-imi row with
+      # `backend` and that backend's keys (scripts/setup-profile.mjs writes the
+      # core keys); a profile row replaces this whole config.
       config:
-        # Minimal runnable defaults. provider/model/reasoningEffort/
-        # permissionPreset are intentionally absent: shared prefs -> profile
-        # config -> DSH defaults.
-        backend: fake-tui
-        server: 127.0.0.1:7474
-        usernameEnv: DSH_IMI_USERNAME
-        passwordEnv: DSH_IMI_PASSWORD
-        allowedUsers: []
-        outboundQuote: none
-        toolSettleDelayMs: 500
-        argsLineWidth: 150
-        toolResultsLineWidth: 500
-        textResultsLineWidth: 10000
-        separator: '〰︎〰︎ .｡oO ( 🐳 ) 〰︎〰︎'
-        markdown: false
-        outputIntervalSec: 0
+        {}
 
 # Rows owned by the standard/ptc/cordis/minimal preset declarations. Disabling
 # rather than deleting keeps them addressable but prevents host-layer tools and

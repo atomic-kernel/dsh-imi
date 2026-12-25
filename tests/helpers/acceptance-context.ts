@@ -31,7 +31,7 @@ export interface FakeCtx {
   listeners(name: string): FakeListener[]
   hasListener(name: string): boolean
   errors: FakeListenerError[]
-  sessionProjections: { snapshot(session: SessionRef, keys: string[]): PressureView | undefined }
+  sessionProjections: { getProjections(session: SessionRef, keys: string[]): PressureView | undefined }
   tokenMeter: { contextPressure(session: SessionRef): PressureView | undefined }
 }
 
@@ -78,7 +78,7 @@ export function createFakeCtx({ projection, tokenMeter, logger }: FakeCtxOptions
     hasListener: (name) => list(name).length > 0,
     errors,
     sessionProjections: {
-      snapshot(session, keys) {
+      getProjections(session, keys) {
         if (typeof projection === 'function') return projection(session, keys)
         if (projection && typeof projection === 'object') return projection
         return { values: {} }
@@ -114,16 +114,30 @@ export interface FakeSessionOptions {
   events?: FakeSessionEvent[]
   header?: Partial<SessionRef['header']>
   inheritedEventCount?: number
+  /** 旧宿主形态：只有 snapshotEvents（gated 回退路径），无 readEvents/readonlyView。 */
+  preFork?: boolean
 }
 
-/** 假会话：SessionRef 只读面 + 同步 append（事件即时广播给 onEvent）。 */
+/** fork 数据视图（宿主 ReadonlySessionData 的 fake 形状）。 */
+export interface FakeSessionView {
+  header: { id?: string; cwd?: string; createdAt?: number; parentSession?: string; agentPreset?: string }
+  inheritedEventCount: number
+  readEvents(): Promise<readonly ForkEventLike[]>
+  fork(childId: string, options: { at: number; meta?: Record<string, unknown> }): Promise<unknown>
+}
+
+/** 假会话：SessionRef 只读面 + 同步 append（事件即时广播给 onEvent）。
+ *  live 读取走 readEvents()（宿主新接口）；snapshotEvents 保留（旧宿主 gated 回退路径，
+ *  pre-fork 形态的会话只有它）。 */
 export interface FakeSession extends SessionRef {
   header: SessionRef['header'] & { id: string }
   events: FakeSessionEvent[]
   inheritedEventCount: number
   onEvent: FakeSessionListener | null
   append(type: string, data?: unknown, options?: { time?: number }): FakeSessionEvent
+  readEvents?(): Promise<FakeSessionEvent[]>
   snapshotEvents(): FakeSessionEvent[]
+  readonlyView?(): FakeSessionView
 }
 
 export function createFakeSession({
@@ -134,6 +148,7 @@ export function createFakeSession({
   events: initialEvents,
   header: headerOverrides = {},
   inheritedEventCount = 0,
+  preFork = false,
 }: FakeSessionOptions = {}): FakeSession {
   // 事件 seq 与真实宿主同口径：从 0 连续（seq = 数组下标）。
   // initialEvents（seed 复制）自带 seq，追加从 events.length 续编。
@@ -161,8 +176,89 @@ export function createFakeSession({
       }
     },
     snapshotEvents() { return [...events] },
+    ...(preFork ? {} : {
+      readEvents() { return Promise.resolve([...events]) },
+      readonlyView() {
+        return {
+          header: session.header,
+          inheritedEventCount,
+          readEvents: () => session.readEvents?.() ?? Promise.resolve([...events]),
+          fork: (childId: string, options: { at: number; meta?: Record<string, unknown> }) =>
+            fakeFork({ id, events, header: session.header }, childId, options),
+        }
+      },
+    }),
   }
   return session
+}
+
+/**
+ * fake fork：复刻宿主 buildForkSeed 形状（前缀 [0..at] + session/end-seed{inherited:true}
+ * + 前缀停在开轮内时合成 step/end/turn/end{forked}），返回带完整子日志的数据视图。
+ * at 越界（含空日志的 -1）或 seq 与下标不符时抛（宿主 buildForkCreation 的
+ * INVALID_BOUNDARY 合同同款）。
+ */
+/** fakeFork 可接受的最小事件形状（FamilyEvent/BuilderEvent/FakeSessionEvent 都结构兼容）。 */
+export type ForkEventLike = { seq: number; type: string; time: number; data?: unknown }
+
+const numberField = (data: unknown, key: string): number | undefined => {
+  if (data !== null && typeof data === 'object' && !Array.isArray(data)) {
+    const value = (data as Record<string, unknown>)[key]
+    return typeof value === 'number' && Number.isSafeInteger(value) ? value : undefined
+  }
+  return undefined
+}
+
+export function fakeFork(
+  source: { id: string; events: readonly ForkEventLike[]; header: { cwd?: string } },
+  childId: string,
+  { at, meta }: { at: number; meta?: Record<string, unknown> },
+): Promise<FakeSessionView> {
+  const events = source.events
+  if (!Number.isSafeInteger(at) || at < 0 || at >= events.length || events[at]!.seq !== at) {
+    return Promise.reject(Object.assign(
+      new Error(`fork boundary ${String(at)} does not match a contiguous event seq in session "${source.id}"`),
+      { name: 'SessionForkError', code: 'INVALID_BOUNDARY' },
+    ))
+  }
+  const prefix = events.slice(0, at + 1).map(event => ({ ...event }))
+  const last = prefix.at(-1)!
+  const seed: ForkEventLike[] = [
+    ...prefix,
+    { type: 'session/end-seed', seq: prefix.length, time: last.time, data: { inherited: true } },
+  ]
+  // 前缀停在开轮内 → 合成闭合（step/end + turn/end{forked}；无悬空工具调用的简化版）。
+  let openTurn: number | undefined
+  let openStep: number | undefined
+  for (const event of prefix) {
+    if (event.type === 'turn/start') openTurn = numberField(event.data, 'turn')
+    else if (event.type === 'turn/end') { openTurn = undefined; openStep = undefined }
+    else if (event.type === 'step/start') openStep = numberField(event.data, 'step')
+    else if (event.type === 'step/end') openStep = undefined
+  }
+  if (openTurn !== undefined) {
+    if (openStep !== undefined) {
+      seed.push({ type: 'step/end', seq: seed.length, time: last.time, data: { turn: openTurn, step: openStep } })
+    }
+    seed.push({
+      type: 'turn/end', seq: seed.length, time: last.time,
+      data: { turn: openTurn, reason: { kind: 'forked' } },
+    })
+  }
+  const header = {
+    id: childId,
+    cwd: (meta?.cwd === undefined ? source.header.cwd : String(meta.cwd)) ?? '/tmp/dsh-imi-acceptance',
+    createdAt: Date.now(),
+    ...(meta?.parentSession !== undefined ? { parentSession: String(meta.parentSession) } : {}),
+    ...(meta?.agentPreset !== undefined ? { agentPreset: String(meta.agentPreset) } : {}),
+  }
+  const view: FakeSessionView = {
+    header,
+    inheritedEventCount: at + 1,
+    readEvents: () => Promise.resolve(seed.map(event => ({ ...event }))),
+    fork: (grandchildId, options) => fakeFork({ id: childId, events: seed, header }, grandchildId, options),
+  }
+  return Promise.resolve(view)
 }
 
 /** L1 最小 agent：只有身份/状态（machine 的 attachMainAgent 只读 id/status/session）。 */

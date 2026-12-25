@@ -23,7 +23,7 @@ import type { SessionController } from '../src/session/controller.js'
 const textOf = (value: unknown): string => (Array.isArray(value) ? bubbleToText(value as Bubble) : String(value))
 
 const CORE: ParsedConfig['core'] = Object.freeze({
-  backend: 'fake-tui',
+  backend: 'telegram',
   toolSettleDelayMs: 500,
   outputIntervalSec: 0,
   argsLineWidth: 150,
@@ -32,7 +32,7 @@ const CORE: ParsedConfig['core'] = Object.freeze({
   separator: '〰︎〰︎ .｡oO ( 🐳 ) 〰︎〰︎',
   markdown: false,
 })
-const RAW: Readonly<Record<string, unknown>> = Object.freeze({ backend: 'fake-tui', server: '127.0.0.1:1' })
+const RAW: Readonly<Record<string, unknown>> = Object.freeze({ backend: 'telegram', platformOption: 'kept' })
 
 /** createInteractions / createSessionController 的行内参数类型。 */
 type InteractionsDeps = NonNullable<Parameters<typeof import('../src/interactions/index.js').createInteractions>[0]>
@@ -296,7 +296,7 @@ test('assembly order: load -> machine/session.init -> interactions/input -> wire
   const runtime = await createRuntime({ ctx: h.ctx, raw: RAW, core: CORE, modules: h.modules })
   try {
     const expected = [
-      'load:fake-tui',
+      'load:telegram',
       'machine',
       'cua',
       'cua.init',
@@ -467,7 +467,7 @@ test('backend.start failure cleans up without stop and rethrows the original err
   assert.equal(h.calls.includes('input:queued-before-failure'), true)
   const cleanup = h.calls.filter((call) => call !== 'backend.start' && !call.startsWith('input:'))
   assert.deepEqual(cleanup, [
-    'load:fake-tui',
+    'load:telegram',
     'machine',
     'cua',
     'cua.init',
@@ -496,7 +496,7 @@ test('machine construction failure is contained and rethrown without later side 
     /machine broke/,
   )
   // stage 在 try 之前创建：启动失败的 cleanupPartial 也会清它的（空）目录。
-  assert.deepEqual(h.calls, ['load:fake-tui', 'stage.cleanup'])
+  assert.deepEqual(h.calls, ['load:telegram', 'stage.cleanup'])
 })
 
 test('session.init failure also cleans up and never starts the backend', async () => {

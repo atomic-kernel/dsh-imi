@@ -213,6 +213,19 @@ test('/pending gate comes before parsing: not in turn → gate text for any argu
   assert.equal(host.calls.filter(call => call.type === 'ensureSession').length, 0)
 })
 
+test('/pending on a host without the turn-boundary projection (DSH < 0.2.2-alpha.2): upgrade notice for any arguments, nothing touched', async () => {
+  const host = createHost()
+  host.state.pendingSupported = false
+  host.setRunning(true)
+  host.state.inTurn = true // 即便宿主报告在回合内，缺投影时仍是升级提示，不投递
+  for (const text of ['/pending', '/pending add x', '/pending list', '/pending remove -1']) {
+    await host.controller.handleInput(text)
+  }
+  assert.deepEqual(host.sends(), Array(4).fill('[错误] 请升级 DSH 后使用该命令。'))
+  assert.equal(host.calls.filter(call => PENDING_TOUCH.includes(call.type)).length, 0)
+  assert.equal(host.calls.filter(call => call.type === 'ensureSession').length, 0)
+})
+
 test('/pending usage errors are checked only in turn', async () => {
   const host = createHost()
   host.setRunning(true)

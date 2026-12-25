@@ -112,6 +112,13 @@ export interface Harness {
   /** Scripted model side. */
   readonly model: ModelSide
 
+  /**
+   * Loader rows of the booted profile: each row's tree-local `id`, module
+   * `name` and effective `disabled` flag. Read-only; for tests that must
+   * observe which host rows exist.
+   */
+  rows(): Array<{ id: string | undefined; name: string | undefined; disabled: boolean }>
+
   /** Register one raw bubble callback; returns an idempotent unsubscribe. */
   onBubble(handler: BubbleHandler): () => void
 
@@ -177,6 +184,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
   try {
     booted = await bootProfile(profile, options)
     if (!isStarted()) throw new Error('L4 harness: manual backend did not start')
+    const hostCtx = booted.ctx
 
     // The script is THE responder; raw onRequest handlers should observe only.
     modelController.onRequest(script.handler)
@@ -303,6 +311,19 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
 
       /** User-side status oracle (count/status per status-flow §1.2). */
       user,
+
+      /** Loader rows of the booted profile (the host context is typed by this one lookup; see boot.ts). */
+      rows() {
+        interface LoaderView {
+          entries(): Iterable<{ disabled?: boolean; options?: { id?: string; name?: string } }>
+        }
+        const loader = hostCtx.get('loader') as LoaderView | undefined
+        return [...(loader?.entries() ?? [])].map(entry => ({
+          id: entry.options?.id,
+          name: entry.options?.name,
+          disabled: entry.disabled === true,
+        }))
+      },
 
       /** Scripted model side. */
       model,

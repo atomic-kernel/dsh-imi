@@ -19,7 +19,7 @@
   引用文字以 `> ` 开头）；模型正文里的 `![](/abs/path)` 原位换成图片发回，`present` 交付的文件发回 IM；`/pending [add]`
   可带附件，`/pending list` 显示排队消息的图片、文件只列名字。语音 / 视频等不支持的类型按 backend 留一行占位或忽略。
   入站文件经 `~/.dsh-imi/inbound/<进程 uuid>/` 暂存后交给 DSH 附件库存档。已实现：telegram、feishu、qq、wechat、wecom、dingtalk、
-  discord、slack、whatsapp（`fake-tui` 只做签名切换）。设计与平台限制见 `docs/design/media.md` 与各 backend README。
+  discord、slack、whatsapp。设计与平台限制见 `docs/design/media.md` 与各 backend README。
 - `pwsh` 工具专用渲染：与 `bash` 同形——调用头是命令行（`description` 等其它参数不进调用头），结果拆成
   stdout/stderr，末尾状态行不占行数额度，`[exit code: 0]` 不显示。DSH 的 pwsh 渲染器本就是 bash 渲染器的
   twin，模型可见文本同形，所以两者共用一个模块，只差工具名与 markdown 多行命令的 fence 语言（`powershell`）。
@@ -27,6 +27,30 @@
 
 ### 变更
 
+- README（中/英）环境段的 DSH 版本口径修正：`/pending` 依赖的 `ctx.agents.turnBoundaryOf` 实际自
+  **DSH 0.2.2-alpha.2** 起提供（原文写 0.2.1-rc.2；0.2.1 全线并无此方法）；并按逐版本实测补全
+  运行下限：DSH < 0.2.2-alpha.3 完全无法运行（≤ 0.2.1-alpha.1 插件因缺 `workingDirectory` 服务
+  不加载；0.2.1-alpha.2 ~ 0.2.2-alpha.2 会话创建在 preset 挂载处失败，每条消息回「消息已丢弃」），
+  0.2.2-alpha.3 ~ 0.2.3-alpha.3 可运行但缺分叉命令，≥ 0.2.3-alpha.4 全功能；验证版本更新为
+  0.2.2-rc.5、0.3.0-rc.3 与 0.4.0-alpha.1。
+- u 行回退（`/rewind <序号>`、`/tree` 的 u 行）的输入框编辑气泡改为「引导行 + 原文」：首行固定
+  `已删除输入框内容（可复制编辑）：`，markdown 模式下与原文空行分隔（原文不进代码块）、plain 模式
+  单换行；原文仍逐字发送、不做段落化改写。
+- `/rewind <序号>`、`/tree`、`/fork` 创建新分支改走 DSH 宿主分叉接口（`data.fork` +
+  `agents.createFromData`）。宿主缺少该接口（DSH < 0.2.3-alpha.4，如 0.2.2-rc.5）时这三条执行
+  命令回 `[错误] 请升级 DSH 后使用该命令。`；`/rewind` 列表与 `/trees` 查看不受影响（旧宿主的
+  live 日志读取按运行时探测回退 `snapshotEvents`，deprecated 例外仅此一处）。注：现实现（自拼
+  seed 的低层路径）在 DSH ≥ 0.3.0-rc.4 上本就不可用（宿主已拒绝 seed 选项），本变更是修复。
+  设计见 [fork-api-and-tree-cuts](docs/impl/fork-api-and-tree-cuts.md)。
+- u 行切口改按「消息被领取之前」锚定（`agent/inbox/spliced` 领取事件簇的上方边界）：插话回退
+  保留其前已完成的步骤（此前丢整轮）；本轮第一条消息仍丢整轮。a 行切口 = 所在步骤的
+  `step/end`（保留整步的工具调用与结果）。
+- `/trees` 新增压缩行：每次成功压缩显示一行（标记 `c`、预览取摘要首个非空行）、不占行号、
+  不可回退，随其后（无后继随其前）紧邻的自有行显隐；a 行无正文时预览改工具名摘要（按调用
+  顺序以「、」连接、重复保留）。
+- 内部：live 日志读取改 `Session.readEvents()`（异步，非 deprecated）；删除
+  `ctx.sessionProjections.snapshot()` 的 deprecated 回退（目标宿主都有 `getProjections`，
+  行为不变）。
 - Node.js 要求从 `>= 22` 改为 `^24.22.3 || >=26.13.1`（与 DSH 0.3.0-rc.4 相同）；开发依赖
   `@types/node` 升到 24。
 - `~/.dsh-imi/` 下的偏好文件（`model.json`、`effort.json`、`permission.json`、`agent-preset.json`、
@@ -42,19 +66,53 @@
 - 发布包不再附带 backend 的 `.ts` 源码，只含编译产物；运行时文件与之前一致。
 - 从包目录直接运行的脚本，路径相应变化（backend 的提示文案与各文档已同步）：
   - 登录与凭据检查脚本：`node backends/<短名>/login/<脚本>.js` 改为
-    `node dist/backends/<短名>/login/<脚本>.js`；
-  - fake-tui 的聊天服务器与客户端：`node backends/fake-tui/app/…` 改为
-    `node dist/backends/fake-tui/app/…`。
+    `node dist/backends/<短名>/login/<脚本>.js`。
+
+### 移除
+
+- 删除两个测试工具：`fake-tui`（本地假聊天服务器、终端客户端及其 backend）和 `fake-gateway`（模拟模型网关），
+  以及只在手动开启时才运行的 L3 真实链路冒烟用例。核心的黑盒测试统一由 L4 承担（在进程内启动真实 DSH，
+  `manual` backend 扮演 IM 侧、测试用的模型适配器扮演模型侧）；原先只在 L3 断言的两项——真实宿主下
+  `/preset` 的回复、profile 的 preset-patch 行到达模型——已补进 `tests/l4/preset-roster.test.ts`。
+- 随之而来的用户可见变化：
+  - 插件自带的配置不再包含 `backend`（原先默认 `fake-tui`）。每个 backend 都需要平台账号，所以装好后必须先在
+    profile 的 `cordis.patch.yml` 里写入一条 `id: dsh-imi` 配置（至少包含 `backend`），插件才能启动。
+  - `scripts/setup-profile.mjs` 改为 `node scripts/setup-profile.mjs <profile-name> <backend> [--dry-run]`：
+    第二个参数是 backend 短名；写入的配置只含 `backend` 与通用键，backend 专用键与凭据按该 backend 的 README 补充。
+  - 内置 backend 短名不再包含 `fake-tui`；已有 profile 里的 `backend: fake-tui` 需要改成其它 backend。
+
+### 修复
+
+- 老版 DSH（0.2.0-rc.1、0.2.1-rc.5）上的两处显示问题：`/status` 的 model 与 effort 不再显示 `--`——老版的 agent 上
+  没有 `model`，现在回退到本窗口保存的模型与思考深度设置（没有设置过时仍显示 `--`）；`/pending` 在宿主缺少它依赖的
+  接口时回「请升级 DSH 后使用该命令」，此前回的是「当前没有运行中的回合」，容易误以为是时机问题。
+  已知的版本差异见 [DSH 老版本兼容](docs/impl/dsh-version-compat.md)。
+- DSH 0.2.0-rc.1 与 0.2.1-rc.5 上可以运行了（此前每条消息都回「消息已丢弃」或插件根本不加载）：插件不再把
+  `workingDirectory` 列为必需服务（该服务自 DSH 0.2.1-alpha.2 才有，dsh-imi 对它本来就是可选访问）；老版 DSH 的
+  官方 preset 声明要求宿主提供 `subagentModelSelection` 服务，而这一行只在 web-app bundle 里，dsh-imi 现在在注册
+  这类声明之前按需在内存里补挂同一模块的一行（宿主已有官方行、或新版 DSH 的声明没有这个要求时不动，不留痕迹）。
+  设计见 [subagent-model-selection-settings](docs/impl/subagent-model-selection-settings.md)。
+- 自动压缩触发工具结果修剪时，IM 不再收到成批的 `[WARNING：非预期工具结果]`。DSH 修剪超大工具输出时，
+  会给模型追加一版“替换副本”`tool/result`（正文缩短，沿用原来那次调用的 ID 与所属步骤）；这些副本此前被
+  当成了迟到的工具结果。现在直接忽略。
 
 ### 内部
 
+- `npm run typecheck:test` 恢复通过：补上 `tests/types/setup-profile.d.ts` 里 `resolveDshCommand` 的声明（加入该函数时漏了，
+  类型检查一直报「没有导出的成员」）。L4 harness 增加只读的 `rows()`（宿主 loader 里的行）与测试 profile 开关
+  `officialModelSelectionRow`，供 `tests/l4/host-rows.test.ts` 按 DSH 版本验证上面的按需补挂。
+- L4 测试不依赖本机 dsh 的标准跑法：`scripts/install-dsh-temp.mjs <版本>`（省略版本装 `@latest`）把
+  `@deepseek-ai/dsh@<版本>` 连同 pnpm 装进系统临时目录（版本一致即复用，`--force` 重装，`--env`
+  输出可 eval 的环境变量），导出 `DSH_INSTALL_DIR` 与 PATH 前缀后跑 `npm run test:l4`；
+  `scripts/setup-profile.mjs` 建 profile 改为执行 `DSH_INSTALL_DIR` 的包 bin（未设时仍用 PATH 的
+  `dsh`，行为不变）。L4 的 `DSH_HOME`/`HOME` 本就指向临时目录。验收口径（数据隔离、dsh 来源、
+  逐版本实测方法）见 `tests/l4/README.md` §0。
 - backend 的测试不再编译：`npm run test:backends` 用 tsx 直接运行 `backends/*/tests/*.test.ts`
   的源码，类型检查由根 `tsconfig.json` 负责（`npm run typecheck:test`）；它覆盖全部源码（含测试），
   只做类型检查，也是编辑器使用的配置。`tsx` 是新增的开发依赖，不进入发布包。
 - `npm run build` 会先清空 `dist/` 再编译。更新到本版本后，已有的检出请手动删除一次旧的就地
   编译产物 `backends/**/*.js`（它们不再被 `.gitignore` 忽略）。
-- 核心、验收、L4 与 tools 的测试全部改为 TypeScript（`tests/**/*.test.ts`、
-  `tools/*/tests/*.test.ts`），与 backend 测试同一约定：由 tsx 直接运行源码
+- 核心、验收与 L4 的测试全部改为 TypeScript（`tests/**/*.test.ts`），与 backend 测试同一约定：由 tsx 直接运行源码
   （`npm run test:core`、`npm run test:l4`），类型检查由根 `tsconfig.json` 负责
   （`npm run typecheck:test` 现覆盖全部测试）。测试只检查不编译，不进 `dist/` 与发布包；
   核心 / L4 测试的运行时值仍取自 `dist/`（`npm test`、`npm run test:l4` 仍先构建）。

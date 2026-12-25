@@ -71,7 +71,6 @@ export interface BackendModule {
 }
 
 const BACKENDS: Readonly<Record<string, URL>> = Object.freeze({
-  'fake-tui': new URL('../backends/fake-tui/src/index.js', import.meta.url),
   qq: new URL('../backends/qq/src/index.js', import.meta.url),
   wechat: new URL('../backends/wechat/src/index.js', import.meta.url),
   telegram: new URL('../backends/telegram/src/index.js', import.meta.url),

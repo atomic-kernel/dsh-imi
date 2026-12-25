@@ -81,6 +81,8 @@ export interface FakeSession {
   currentAgent(): FakeAgent | null
   isRunning(): boolean
   inTurn(): boolean
+  /** 宿主是否有 /pending 依赖的投影；false = 模拟 DSH < 0.2.2-alpha.2。 */
+  pendingSupported(): boolean
   ensureSession(): Promise<FakeAgent>
   statusFields(): StatusFields
   prepareNew: SessionController['prepareNew']
@@ -153,6 +155,8 @@ export interface HostResults {
 export interface HostState {
   active: FakeAgent | null
   inTurn: boolean
+  /** false = 模拟宿主缺 turnBoundaryOf（DSH < 0.2.2-alpha.2）；缺省为 true。 */
+  pendingSupported?: boolean
   inputBeginResult: boolean
   sendRealtimeResult: boolean
   pendingList: PendingMark[]
@@ -278,6 +282,7 @@ export function createHost(overrides: HostOverrides = {}): FakeHost {
   const state: HostState = {
     active: agent,
     inTurn: false,
+    pendingSupported: true,
     inputBeginResult: true,
     sendRealtimeResult: true,
     pendingList: [],
@@ -325,6 +330,7 @@ export function createHost(overrides: HostOverrides = {}): FakeHost {
     currentAgent: () => state.active,
     isRunning: () => state.active !== null && state.active.status === 'running',
     inTurn: () => state.inTurn === true,
+    pendingSupported: () => state.pendingSupported !== false,
     ensureSession: async () => {
       record({ type: 'ensureSession' })
       if (state.ensureFails) throw new Error('会话不可用')
@@ -397,6 +403,7 @@ export function createHost(overrides: HostOverrides = {}): FakeHost {
         totalRows: 0,
         currentLine: null,
         rows: [],
+        display: [],
         branches: new Map(),
       } }
     },

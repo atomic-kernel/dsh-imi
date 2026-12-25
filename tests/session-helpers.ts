@@ -89,10 +89,12 @@ export interface FakePersistence {
   open?(sessionId: string): Promise<Partial<SessionReadHandle>>
 }
 
-/** fake agents 服务：缺 turnBoundaryOf（controller 按宿主缺投影处理），用例可按需补上；get 可省略。 */
+/** fake agents 服务：缺 turnBoundaryOf（controller 按宿主缺投影处理），用例可按需补上；get 可省略。
+ *  createFromData 可选（宿主分叉接口上层；旧宿主形态的 fake 不提供）。 */
 export interface FakeAgents {
   create(options: Record<string, unknown>): Promise<FakeHandle>
   resume(options: Record<string, unknown>): Promise<FakeHandle>
+  createFromData?(data: unknown, options: Record<string, unknown>): Promise<FakeHandle>
   get?(): undefined
   turnBoundaryOf?(session: SessionRef): TurnBoundary | undefined
 }

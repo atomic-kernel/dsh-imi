@@ -10,7 +10,7 @@ L4 在**同一个 Node 进程**里跑真实 DSH 核心和真实 dsh-imi 核心�
   └─ h.model.chat(...)                ← 大模型脚本（你能看到/操纵模型的一切）
 ```
 
-没有聊天服务器、没有账号、没有 HTTP。`fake-tui` 与 `tools/fake-gateway` 不参与本层。
+没有聊天服务器、没有账号、没有 HTTP。
 
 **测试只 import 一个入口**（黑盒纪律，不 import 仓库 `src/` 与 DSH 内部）：
 
@@ -39,11 +39,53 @@ tests/l4/
     output-flow / status-flow / send-control / concurrency / smoke
     output-blocks / output-async-compact / output-accumulation
     output-render-tools / output-format-footer
+    output-prune-replace（自动压力压缩的工具结果修剪：替换副本静默忽略，不产生非预期工具结果提示）
     interactions / interactions-questionnaire / window-session
     preset-anchors（无 DSH_INSTALL_DIR 的真实启动：宿主 preset 声明解析）
+    preset-roster（真实宿主 roster 下的 `/preset` 回复；profile 的 preset-patch 行到达模型）
     preset-patch-parity（自装 dsh-imi/dsh-tui@latest 两侧 profile + --dump-config
       的 preset-patch 行一致性；缺 dsh/pnpm/registry 时 skip）
+    host-rows（老版 DSH 的 preset 声明需要 subagentModelSelection 时 dsh-imi 才补挂宿主行；
+      新版 DSH 上不建行；profile 已有官方行时不动——按 DSH 版本门分开断言，未实测的版本 skip）
 ```
+
+## 0. 验收口径：环境隔离与 dsh 安装
+
+测试不读写本机 `~/.dsh`，也不必须依赖本机安装的 dsh：
+
+| 层 | 测试 | dsh 依赖 |
+|---|---|---|
+| 单元/验收 | `tests/*.test.ts`、`tests/acceptance/` | 无（fake host，零 DSH import） |
+| L4 离线 | `tests/l4/{lib,model}/*.test.ts` | 无（框架自身机制） |
+| L4 黑盒 | `tests/l4/*.test.ts` | 真实 DSH，来源见下 |
+
+**运行数据隔离（默认已生效）**：每个 L4 profile 的 `DSH_HOME` 与 `HOME` 指向 `mkdtemp`
+临时目录（`profile.ts`），profiles/会话/凭据不碰本机 `~/.dsh`，用例结束整目录删除。
+
+**dsh 本体的来源**（`boot.ts` 的 `resolveDshInstall`）：`DSH_INSTALL_DIR` 指向一份 dsh 安装
+目录时，进程内宿主模块加载（boot）、profile 创建（`scripts/setup-profile.mjs` 跑该安装的包
+bin）、dsh-imi 插件自身的 preset/yml 解析锚（`src/upstream.ts`）全链路都用它；未设时回落
+`which dsh`（本机 PATH 安装）。
+
+**不依赖本机 dsh 的标准跑法**——临时目录装一份指定版本再切环境变量：
+
+```sh
+node scripts/install-dsh-temp.mjs 0.4.0-alpha.1        # 版本可省略 = @latest；--force 重装
+eval "$(node scripts/install-dsh-temp.mjs 0.4.0-alpha.1 --env)"
+npm run test:l4
+```
+
+`install-dsh-temp.mjs` 用 `npm install --prefix` 把 `@deepseek-ai/dsh@<版本>` 连同 `pnpm` 装进
+`<系统临时目录>/dsh-imi-dsh-installs/<版本>/`（已装且版本一致则复用），打印/导出
+`DSH_INSTALL_DIR` 与 PATH 前缀。根 README 环境段的逐版本实测下限即用此法逐版本跑 L4 得出。
+
+验收清单：
+
+- 单元/验收测试零 dsh 依赖（fake host）；
+- L4 不读写本机 `~/.dsh`（`DSH_HOME`/`HOME` 均在临时目录）；
+- 设 `DSH_INSTALL_DIR` 时，`setup-profile`（建 profile）与 `boot`（进程内加载）用同一份安装；
+- 未设时默认 PATH dsh（`preset-anchors` 用例专门钉这条生产解析路径：它刻意清掉
+  `DSH_INSTALL_DIR` 再启动；PATH 前缀指向临时安装时它同样成立）。
 
 ## 1. 五分钟上手
 
@@ -78,7 +120,8 @@ test('一个普通回合：正文 + footer + 恰一个 idle 标记', { timeout: 
 `workspace-write`）、`toolSettleDelayMs`（工具合并窗口，默认 500）、`outputIntervalSec`
 （输出聚合间隔，默认 0）、`markdown`（默认 false）、`separator`（默认仓库同款分隔行）、
 `argsLineWidth` / `toolResultsLineWidth` / `textResultsLineWidth`（渲染宽度，默认
-150 / 500 / 10000）。
+150 / 500 / 10000）、`personaPrefix`（设置后在 profile 里插入一条 `standard` 的 preset-patch 行，
+persona 前缀即该值；默认不插入）。
 
 ## 2. IM 侧：操控单窗口会话
 
@@ -227,8 +270,8 @@ oracle 不再用计数推断；`[ERROR] dsh-imi内部异常` 不动。
    要慢工具用 `sleep`；要触发审批用 `sandbox_permissions: 'danger-full-access'` +
    `justification`（且 harness 用 `permissionPreset: 'workspace-write'`）。
 7. 眼下测不到的：`webhook`/`schedule`/`team-message` 注入、多窗口（manual 只有一个窗口）、
-   provider HTTP/SSE 行为（归 fake-gateway/L3）。子 agent 的模型请求与本框架共用同一脚本，
-   区分按 `request.sessionId`。
+   provider HTTP/SSE 行为（属于 DSH 的 provider 适配层，dsh-imi 核心不感知）。子 agent 的模型请求
+   与本框架共用同一脚本，区分按 `request.sessionId`。
 
 ## 7. 运行
 
@@ -265,6 +308,11 @@ L4 的测试、lib 与模型插件（`model/plugin.ts`）都是 TypeScript，由
 - **压缩**：`h.say(...)` 后 `h.input('/compact')`；`h.model.compaction(text('摘要'))` 控制摘要内容，
   默认保留 3 行，`h.input('/show-compact-summary <行数>')` 调整（-1 不限制、0 只留头部）；
   连续压缩先等上一条的 `Compacted …` 回执再发下一条；自动压缩用假 `usage.inputTokens` 逼近 context window 触发。
+- **自动压力压缩 / 工具结果修剪**：工具结果 pruner 只在自动压力路径运行（手动 `/compact` 不经过它）。
+  把大 `usage.inputTokens` 放在**带工具调用的那条响应**上（实测 128k 窗口下总量需 ≥ 约 102.4k，即 80%），
+  下一个 step 的 pre-step 以它为压力锚点触发；表层要有文本超过 8192 码点的工具结果，才会追加
+  `compaction/prune` + 替换 `tool/result`（`surfaceOp: replace`）。确认方式：
+  `includesText(h.model.chatAt(1), 'tool result middle pruned')`。现成范例：output-prune-replace.test.ts。
 - **插话成功**：脚本 `chat(hold(), text('done'))`，`say` 第一条 → 等 `pending()` →
   `say` 第二条 → 手动 `respond` 第一条为 `toolCall`（步骤 2 会领取插话，发
   `[插话] 已进入当前回合`）。现成范例：status-flow.test.ts。
@@ -285,9 +333,10 @@ L4 的测试、lib 与模型插件（`model/plugin.ts`）都是 TypeScript，由
 （K_start/K_end）；插话成功与 `/esc` 丢弃；target A/空 A、A/B/C 窗口边界、
 tool-jobs N 20 行截断、纯文本/markdown/工具渲染与行预算、footer 指标占位与 idle 聚合、
 审批拒绝/无效/esc/提示发送失败、问卷单选/多选/自定义/多页回退/取消/队列、窗口固定与
-`/new`/`/resume`/`/sessions`/`/status`。
+`/new`/`/resume`/`/sessions`/`/status`；真实宿主 roster 下的 `/preset` 回复，以及 profile 的
+preset-patch 行到达模型。
 
-不覆盖：provider HTTP/SSE/重试/鉴权（用 fake-gateway 层）；聊天平台过滤/@/引用/限流
+不覆盖：provider HTTP/SSE/重试/鉴权（属于 DSH 的 provider 适配层）；聊天平台过滤/@/引用/限流
 （用各 backend 单测）；多进程/OS 级并行时序。**当前无已知触发路径**（能用其它层覆盖）：
 回合异常结束撤回未领取消息（status-flow §3.3；配方：hold 期间 `say` 一条插话，再把 held
 请求 `respond` 成 `finish: 'error'`，L4 环境恢复后补）、`[插话] 未送入：` 同步拒绝

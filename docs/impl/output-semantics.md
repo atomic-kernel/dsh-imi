@@ -275,6 +275,7 @@ on tool/call:
 
 ### 8.5 tool/result 与 C
 
+- `surfaceOp.op === 'replace'` 的 `tool/result`（宿主 tool-result pruner 的替换副本，`isSurfaceReplacement()`）在 `onSessionEvent` 分发前丢弃：不进入 `onToolResult`，不建 C、不告警、不输出。判别只看 `surfaceOp`——正常结果也带 `sourceEventSeqs`（指向 `tool/call`）。依据见 research dsh-compaction-events §2.6、design §8 假设 5。
 - `tool/result` 先判非预期（见下），再按 `callId` 查 registry 并删除；问卷 `null` 哨兵静默返回；查不到属于非预期工具事件。
 - result 回填：owner 块仍在 `openBlocks` 且窗口未过 → 回填（A 回填不关闭、B 回填即关闭）；否则创建 C（「有 call 记录但没有可接收的开放 A/B」）。
 - 晚到结果按窗口判定，而不是「块是否刚好还开着」。

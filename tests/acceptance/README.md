@@ -7,15 +7,12 @@ module devs and are not duplicated here.
 ## Run
 
 ```sh
-# all acceptance (L3 real-chain is skipped by default)
+# all acceptance (L1/L2 on fake host services; no real dsh process is started)
 node --import tsx/esm --test tests/acceptance/*.test.ts
-
-# real-chain smoke (opt-in; isolated DSH_HOME/profile, fake-tui, fake-gateway)
-DSH_IMI_REAL_CHAIN=1 DSH_IMI_REAL_CHAIN_READY=1 \
-  node --import tsx/esm --test tests/acceptance/real-chain.test.ts
 ```
 
-`npm test` includes acceptance; without the two env flags L3 reports skipped.
+`npm test` includes acceptance. Tests that boot a real DSH profile live in
+`tests/l4` (`npm run test:l4`).
 
 ## Layout
 
@@ -28,7 +25,6 @@ DSH_IMI_REAL_CHAIN=1 DSH_IMI_REAL_CHAIN_READY=1 \
   output machine on fake host services.
 - `tests/helpers/acceptance-asserts.ts` — bubble/footer/order assertions.
 - `tests/helpers/golden-texts.ts` — single source of byte-exact user text.
-- `tests/helpers/acceptance-real-chain.ts` — L3 real dsh/fake-tui/fake-gateway smoke (opt-in only); includes `/preset` and a dsh-tui-shaped preset-patch row.
 
 Tests are TypeScript run from source by tsx; runtime values come from `dist/`
 (`npm run build` first), types are `import type` from the `src/` tree.
@@ -36,7 +32,7 @@ Tests are TypeScript run from source by tsx; runtime values come from `dist/`
 
 ## Conventions
 
-- L1/L2 never use real timers/sleeps; use `host.advance(ms)` / `host.settle()`. L3 uses bounded real waits.
+- L1/L2 never use real timers/sleeps; use `host.advance(ms)` / `host.settle()`.
 - Never write the real `~/.dsh-imi` or `~/.dsh`; hosts use temp dirs and clean up.
 - Assert on `send` call order, not physical delivery timing.
 - UB paths only assert that the designed action happened (fail-closed, no

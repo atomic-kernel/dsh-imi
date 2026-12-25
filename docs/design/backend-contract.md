@@ -160,8 +160,8 @@ backend **不**负责：DSH 会话、命令语义/执行、agent、审批/问答
 
 规则：
 
-- **`@` 判定由具体 backend 定义**：例如 fake-tui 只放行显式 `@bot`，只引用/回复 bot
-  但不 `@` 不算输入；其他 backend 可以按平台能力自己定义，但必须在自己的文档里写清楚。
+- **`@` 判定由具体 backend 定义**：例如群里只放行真正 `@bot` 的消息，只引用/回复 bot
+  但不 `@` 不算输入；各 backend 按平台能力自己定义，但必须在自己的文档里写清楚。
 - 不能用「正文里出现 `@bot` 字样」冒充 mention；以平台/协议的 mention 列表为准。
 - 忽略：bot 自己发的、系统/入群/撤回/编辑/表情回应等事件、`allowedUsers` 拒绝的发送者。
 - 文字 + 图片/文件：文字与媒体放进同一个气泡，顺序照用户看到的；纯图片 / 纯文件消息
@@ -301,10 +301,10 @@ export async function imi_backend_start(config, context) {
   if (typeof input !== 'function') throw new Error('imi_backend_start: missing context.input');
   if (typeof stage !== 'function') throw new Error('imi_backend_start: missing context.stage');
   if (runtime) throw new Error('backend already started');
-  const username = process.env[config.usernameEnv ?? 'DSH_IMI_USERNAME'];
-  const password = process.env[config.passwordEnv ?? 'DSH_IMI_PASSWORD'];
-  if (!username || !password) throw new Error('missing bot credentials');
-  runtime = connect({ ...config, username, password, logger, input, stage });
+  // 凭据只从环境变量读取；变量名由各 backend 定义（见 backends/README.md §8）。
+  const token = process.env[config.tokenEnv ?? 'DSH_IMI_MYBACKEND_TOKEN'];
+  if (!token) throw new Error('missing bot credentials');
+  runtime = connect({ ...config, token, logger, input, stage });
 }
 
 export async function imi_backend_stop() {

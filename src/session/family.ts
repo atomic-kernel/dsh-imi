@@ -1,6 +1,6 @@
 // 会话家族与分支的纯逻辑（/rewind、/fork、/trees、/tree）：
-// 切口算法（dsh-tui sessionTree.ts 逐行移植）、seed 构造、家族计算、
-// 树行索引/窗口解析/文本渲染、/rewind 候选枚举。
+// 切口锚定（research dsh-fork-api-and-inbox-claims §5 的领取锚定规则）、
+// 家族计算、树行索引/窗口解析/文本渲染（u/a 行 + 压缩行）、/rewind 候选枚举。
 // 本模块不碰 ctx、不做 IO、不持有状态；宿主事件以宽化只读视图消费，
 // controller 负责快照/持久化读取并把结果喂进来。
 // 零 DSH import。
@@ -19,15 +19,21 @@ interface UserMessageData {
   content?: unknown
 }
 
-/** turn/start、turn/end、step/end 的公共 data 视图。 */
-interface TurnEventData {
-  turn?: number
-  reason?: { kind?: string }
-}
-
 /** agent-preset/selected 的 data 视图。 */
 interface PresetSelectedData {
   agentPreset?: string
+}
+
+/** agent/inbox/spliced 的 data 视图。 */
+interface InboxSpliceData {
+  removedCount?: unknown
+  inserted?: unknown
+  outcome?: unknown
+}
+
+/** compaction/summary 的 data 视图（summary: ContentBlock[]）。 */
+interface CompactionSummaryData {
+  summary?: unknown
 }
 
 function dataOf(event: FamilyEvent): Record<string, unknown> {
@@ -87,64 +93,69 @@ function isAssistantRow(event: FamilyEvent): boolean {
   return event.type === 'assistant/message'
 }
 
+/**
+ * 领取型 splice（research §3）：inserted 为空数组、removedCount 为正数、无 outcome。
+ * 入队（inserted 非空）与取消丢弃（outcome: 'canceled'）都不算。
+ */
+function isClaimEvent(event: FamilyEvent): boolean {
+  if (event.type !== 'agent/inbox/spliced') return false
+  const data = dataOf(event) as unknown as InboxSpliceData
+  return Array.isArray(data.inserted) && data.inserted.length === 0
+    && typeof data.removedCount === 'number' && data.removedCount > 0
+    && data.outcome === undefined
+}
+
 // ---------------------------------------------------------------- 切口算法
 
 /**
- * 从目标行回扫到所属 turn 的 turn/start，边界 = 该 turn/start 的 seq − 1（丢整轮）；
- * 先遇 turn/end 则停（行在轮间，边界回退为行自身 seq）。
- * dsh-tui sessionTree.ts:199-209 的移植。
+ * u 行切口（research §5 两段式领取锚定扫描）：返回 fork 的 at（含边界），-1 = 切口为负（不可回退）。
+ * 1) 从该消息事件向上找第一个领取型 agent/inbox/spliced——途中会跨过 step/start、
+ *    pre-step 自动压缩（start/summary/checkpoint/end）、压缩 checkpoint user/message、
+ *    step 执行期间新到的入队 splice、system/message 等非领取事件；
+ * 2) 从该领取事件继续向上跳过整段相邻领取事件，停在第一个非领取事件上
+ *    （正常是 turn/start 或 step/end；turn-stopping 窗口混入事件时是混入事件）；
+ * 3) 停在 turn/start → at = seq - 1（丢整轮）；否则 at = seq（插话保留其前已完成的步骤）。
+ * 扫到日志顶部没有非领取事件、或找不到领取事件 → -1。
+ * 从消息自身起扫与研究文档「从 step/start 起」等价：领取只发生在 preStep（先于 step/start），
+ * step/start 与 user/message 之间不会出现领取型事件。
  */
-export function turnBoundary(events: readonly FamilyEvent[], seq: number): number {
-  const start = events[seq]?.type === 'turn/end' ? seq - 1 : seq
-  for (let i = start; i >= 0; i--) {
-    const event = events[i]
-    if (event === undefined) break
-    if (event.type === 'turn/start') return event.seq - 1
-    if (event.type === 'turn/end') break
+export function userCutAt(events: readonly FamilyEvent[], seq: number): number {
+  let claim = -1
+  for (let i = seq; i >= 0; i--) {
+    if (isClaimEvent(events[i]!)) { claim = i; break }
   }
-  return seq
-}
-
-/** rewindTarget 的返回：boundary = 含边界 seq；closeTurn = mid-turn 截断需补 turn/end 的轮号。 */
-export interface RewindTarget {
-  readonly boundary: number
-  readonly closeTurn?: number
+  if (claim < 0) return -1
+  for (let i = claim - 1; i >= 0; i--) {
+    const event = events[i]!
+    if (isClaimEvent(event)) continue
+    return event.type === 'turn/start' ? event.seq - 1 : event.seq
+  }
+  return -1
 }
 
 /**
- * 树行「回退到这里」的切口（dsh-tui sessionTree.ts:247-273 的逐行移植）：
- * - user/message 行 → 丢整轮（turnBoundary）；-1 = 根会话首条消息所在轮；
- * - turn/end 行 → 保留到该轮结束（boundary = 自身 seq）；
- * - 其它行（assistant 消息）→ 反向找所属 turn 号；前向（seq 增大方向）找该 turn 的
- *   step/end → { boundary, closeTurn }（保留整步）；先遇 turn/end → 边界即它（轮已闭合）；
- *   先遇 turn/start（行在轮间）或扫到日志尾 → 回退 turnBoundary（丢整轮）。
+ * a 行切口：该回复所在 step 的 step/end（含；同一步的工具调用与结果都保留）。
+ * 从消息向前（seq 增大）找第一个 step/end——合法日志里它就是本步的结束；
+ * 找不到（异常尾：开着的 step）回退日志末 seq，交由宿主 fork 校验/补闭合。
  */
-export function rewindTarget(events: readonly FamilyEvent[], seq: number): RewindTarget {
-  const selected = events[seq]
-  if (selected === undefined || selected.type === 'user/message') {
-    return { boundary: turnBoundary(events, seq) }
-  }
-  if (selected.type === 'turn/end') return { boundary: seq }
-  let turn: number | undefined
-  for (let i = seq; i >= 0; i--) {
-    const event = events[i]
-    if (event === undefined) break
-    if (event.type === 'turn/start') {
-      turn = asNumber((dataOf(event) as unknown as TurnEventData).turn)
-      break
-    }
-    if (event.type === 'turn/end') break
-  }
+export function assistantCutAt(events: readonly FamilyEvent[], seq: number): number {
   for (let i = seq + 1; i < events.length; i++) {
-    const event = events[i]
-    if (event === undefined) break
-    if (event.type === 'step/end' && turn !== undefined) {
-      return { boundary: event.seq, closeTurn: turn }
-    }
-    if (event.type === 'turn/end') return { boundary: event.seq }
-    if (event.type === 'turn/start') break
+    if (events[i]!.type === 'step/end') return events[i]!.seq
   }
-  return { boundary: turnBoundary(events, seq) }
+  return events.length - 1
+}
+
+/** assistant 消息 content 的 tool-call 块工具名（按调用顺序，重复保留）。 */
+function toolNamesOf(content: unknown): string[] {
+  if (!Array.isArray(content)) return []
+  const names: string[] = []
+  for (const block of content) {
+    if (block !== null && typeof block === 'object' && (block as { type?: string }).type === 'tool-call') {
+      const name = (block as { name?: unknown }).name
+      if (typeof name === 'string' && name !== '') names.push(name)
+    }
+  }
+  return names
 }
 
 // ---------------------------------------------------------------- /rewind 候选
@@ -160,7 +171,7 @@ export const REWIND_LIST_LIMIT = 10
 
 /**
  * 当前会话可回退的用户消息，最新在前。
- * 根会话第一轮（turnBoundary < 0，该轮之前没有任何历史）预过滤不列出；
+ * 切口为负（userCutAt < 0：本轮第一条消息且其 turn/start 之前没有任何事件）预过滤不列出；
  * 列表与 /rewind <n> 寻址共用同一份截断枚举（显示与寻址一致）。
  */
 export function rewindCandidates(
@@ -170,52 +181,12 @@ export function rewindCandidates(
   const candidates: RewindCandidate[] = []
   for (const event of events) {
     if (!isUserRow(event)) continue
-    if (turnBoundary(events, event.seq) < 0) continue
+    if (userCutAt(events, event.seq) < 0) continue
     const fullText = textOfMessage((dataOf(event) as unknown as UserMessageData).content)
     candidates.push({ seq: event.seq, preview: previewOf(fullText), fullText })
   }
   candidates.reverse()
   return { items: candidates.slice(0, limit), more: candidates.length > limit }
-}
-
-/** /fork 全量快照的切口：整条日志；结尾落在开着的 turn 内则补 turn/end 闭合。
- * 只补 turn/end{kind:'forked'}，不合成 openTurnClosers 的 tool/result 与 step/end：
- * 正常路径不可达（/fork 限 idle，轮已闭合；崩溃尾在 resume 时已被宿主修复）；
- * 若真出现 dangling tool-call，副本续聊失败按异常从简处理。 */
-export function fullCopyTarget(events: readonly FamilyEvent[]): RewindTarget {
-  const boundary = events.length - 1
-  let openTurn: number | undefined
-  for (const event of events) {
-    if (event.type === 'turn/start') openTurn = asNumber((dataOf(event) as unknown as TurnEventData).turn)
-    else if (event.type === 'turn/end') openTurn = undefined
-  }
-  return openTurn === undefined ? { boundary } : { boundary, closeTurn: openTurn }
-}
-
-// ---------------------------------------------------------------- seed 构造
-
-/**
- * 复制历史得到的新分支 seed：前缀浅拷贝 + 自带 `session/end-seed{inherited:true}` 标记
- * +（mid-turn 截断时）合成 `turn/end{kind:'forked'}` 闭合。
- * inheritedEventCount = 前缀长（不含标记）；宿主构造器 markedSeed 判定接受该形状
- * （0.2.2-rc.5 dsh-session/src/index.ts:715-731、0.3.0-rc.1 validation.ts:410-458，
- * 与 DSH 官方 buildForkSeed 同构）。前缀内祖先的标记保留（宿主只查 cut 之后的标记）。
- */
-export function buildSeed(events: readonly FamilyEvent[], target: RewindTarget): { seed: FamilyEvent[]; inheritedEventCount: number } {
-  const boundary = target.boundary
-  const seed: FamilyEvent[] = events.slice(0, boundary + 1)
-  const last = seed[seed.length - 1]
-  const time = last !== undefined && Number.isSafeInteger(last.time) ? last.time : 0
-  seed.push({ type: 'session/end-seed', seq: boundary + 1, time, data: { inherited: true } })
-  if (target.closeTurn !== undefined) {
-    seed.push({
-      type: 'turn/end',
-      seq: boundary + 2,
-      time,
-      data: { turn: target.closeTurn, reason: { kind: 'forked' } },
-    })
-  }
-  return { seed, inheritedEventCount: boundary + 1 }
 }
 
 // ---------------------------------------------------------------- 家族
@@ -293,7 +264,7 @@ export function computeFamily(members: readonly FamilyMember[], currentId: strin
 
 // ---------------------------------------------------------------- 树行索引
 
-/** 树行（u/a 消息行；全局行号 = 渲染顺序 0 起）。 */
+/** 树行（u/a 消息行；全局行号 = 渲染顺序 0 起，/tree 的寻址坐标）。 */
 export interface TreeRowView {
   readonly line: number
   readonly depth: number
@@ -303,6 +274,19 @@ export interface TreeRowView {
   readonly preview: string
   readonly fullText: string
 }
+
+/** 压缩行（/trees 专用）：不占行号、不可寻址、不可回退；followLine = 跟随的自有行行号。 */
+export interface TreeCompactionView {
+  readonly kind: 'c'
+  readonly depth: number
+  readonly session: string
+  readonly seq: number
+  readonly preview: string
+  readonly followLine: number
+}
+
+/** 渲染序显示项（u/a/c）；c 不占行号。 */
+export type TreeDisplayEntry = TreeRowView | TreeCompactionView
 
 /** 分支头渲染所需：锚行号（null = 无可引用行）、深度、是否该锚点最后一个分支。 */
 export interface TreeBranchView {
@@ -318,11 +302,18 @@ export interface TreeModel {
   readonly rootCwd: string | null
   readonly totalRows: number
   readonly currentLine: number | null
-  /** 全局行号顺序（rows[i].line === i）。 */
+  /** 可寻址行（u/a）：rows[i].line === i。 */
   readonly rows: readonly TreeRowView[]
+  /** 渲染序显示项（u/a/c）；c 不占行号。 */
+  readonly display: readonly TreeDisplayEntry[]
   /** 非根链的分支视图（sessionId → view）。 */
   readonly branches: ReadonlyMap<string, TreeBranchView>
 }
+
+/** 每会话的自有条目：u/a 消息行（可寻址）与压缩行（不占行号）。 */
+type OwnEntry =
+  | { kind: 'u' | 'a'; seq: number; preview: string; fullText: string }
+  | { kind: 'c'; seq: number; preview: string }
 
 export interface FamilyTreeInput {
   readonly family: FamilyResult
@@ -333,7 +324,8 @@ export interface FamilyTreeInput {
 }
 
 interface TreeNode {
-  row: { session: string; seq: number; kind: 'u' | 'a'; preview: string; fullText: string } | null
+  /** null = head 占位（结构节点，不渲染）。 */
+  entry: OwnEntry | null
   session: string
   children: TreeNode[]
   line: number | null
@@ -382,33 +374,42 @@ export function buildTree(input: FamilyTreeInput): TreeModel {
 
   const displayCut = (id: string): number => (parentOf(id) !== undefined ? cutOf(id) : 0)
 
-  // 每会话的自有行
-  const ownRows = new Map<string, Array<{ seq: number; kind: 'u' | 'a'; preview: string; fullText: string }>>()
+  // 每会话的自有条目（u/a 消息行 + c 压缩行，按事件顺序）
+  const ownEntries = new Map<string, OwnEntry[]>()
   for (const id of family.ids) {
     const cut = displayCut(id)
-    const rows: Array<{ seq: number; kind: 'u' | 'a'; preview: string; fullText: string }> = []
+    const entries: OwnEntry[] = []
     for (const event of eventsOf(id)) {
       if (event.seq <= cut) continue
       if (isUserRow(event)) {
         const fullText = textOfMessage((dataOf(event) as unknown as UserMessageData).content)
-        rows.push({ seq: event.seq, kind: 'u', preview: previewOf(fullText), fullText })
+        entries.push({ kind: 'u', seq: event.seq, preview: previewOf(fullText), fullText })
       } else if (isAssistantRow(event)) {
         const data = dataOf(event) as { message?: { content?: unknown } }
         const fullText = textOfMessage(data.message?.content)
-        rows.push({ seq: event.seq, kind: 'a', preview: previewOf(fullText), fullText })
+        // a 行无正文 → 工具摘要（tool-call 块工具名按调用顺序「、」连接）；两者皆空渲染层回退（无正文）。
+        const summary = toolNamesOf(data.message?.content).join('、')
+        entries.push({ kind: 'a', seq: event.seq, preview: previewOf(fullText) || previewOf(summary), fullText })
+      } else if (event.type === 'compaction/summary') {
+        // 压缩行：每个成功压缩一条（失败/prune 无 summary 事件）；预览取摘要首个非空行。
+        entries.push({
+          kind: 'c',
+          seq: event.seq,
+          preview: previewOf(textOfMessage((dataOf(event) as unknown as CompactionSummaryData).summary)),
+        })
       }
     }
-    ownRows.set(id, rows)
+    ownEntries.set(id, entries)
   }
 
-  // 链（自有行线性链；无行会话给一个 head 占位，保证分叉结构可见）
+  // 链（自有条目线性链；无条目会话给一个 head 占位，保证分叉结构可见）
   const chains = new Map<string, TreeNode[]>()
   for (const id of family.ids) {
-    const rows = ownRows.get(id) ?? []
-    if (rows.length === 0) {
-      chains.set(id, [{ row: null, session: id, children: [], line: null }])
+    const entries = ownEntries.get(id) ?? []
+    if (entries.length === 0) {
+      chains.set(id, [{ entry: null, session: id, children: [], line: null }])
     } else {
-      chains.set(id, rows.map(row => ({ row: { ...row, session: id }, session: id, children: [], line: null })))
+      chains.set(id, entries.map(entry => ({ entry, session: id, children: [], line: null })))
     }
   }
   // 线性链：node[i].children[0] = node[i+1]（主干永远在分支前）
@@ -445,7 +446,8 @@ export function buildTree(input: FamilyTreeInput): TreeModel {
       if (chain !== undefined) {
         for (let i = chain.length - 1; i >= 0; i--) {
           const node = chain[i]!
-          if (node.row !== null && node.row.seq <= boundary) return node
+          // 锚只匹配 u/a 行：c 条目不是「已显示行」，命中时继续向前找最后一个 u/a 行。
+          if (node.entry !== null && node.entry.kind !== 'c' && node.entry.seq <= boundary) return node
         }
       }
       cursorId = parentOf(cursorId)
@@ -458,14 +460,15 @@ export function buildTree(input: FamilyTreeInput): TreeModel {
     for (const forkId of forks) resolvedForks.push({ parentId, forkId, anchor: findAnchor(forkId) })
   }
 
-  // 无锚分支挂到父链 head；父链以行开头时先合成 head（分支结构保持可见）
+  // 无锚分支挂到父链 head；父链以 u/a 行开头时先合成 head（分支结构保持可见）。
+  // 链首是 c 条目时不合成（无锚分支挂到该 c 节点，挂载位置与 head 等价）。
   for (const { parentId, anchor } of resolvedForks) {
     if (anchor !== undefined) continue
     const chain = chains.get(parentId)
     if (chain === undefined || chain.length === 0) continue
     const first = chain[0]!
-    if (first.row !== null) {
-      const head: TreeNode = { row: null, session: parentId, children: [], line: null }
+    if (first.entry !== null && first.entry.kind !== 'c') {
+      const head: TreeNode = { entry: null, session: parentId, children: [], line: null }
       head.children.push(first)
       chain.unshift(head)
     }
@@ -521,32 +524,68 @@ export function buildTree(input: FamilyTreeInput): TreeModel {
   })
 
   const rows: TreeRowView[] = []
+  const ordered: Array<{ node: TreeNode; depth: number }> = []
   const seen = new Set<TreeNode>()
   const stack: Array<{ node: TreeNode; depth: number }> = roots
     .map(id => ({ node: chains.get(id)![0]!, depth: 0 }))
     .reverse()
   while (stack.length > 0) {
-    const entry = stack.pop()
-    if (entry === undefined) continue
-    const { node, depth } = entry
+    const popped = stack.pop()
+    if (popped === undefined) continue
+    const { node, depth } = popped
     if (seen.has(node)) continue
     seen.add(node)
-    if (node.row !== null) {
+    ordered.push({ node, depth })
+    if (node.entry !== null && node.entry.kind !== 'c') {
       const line = rows.length
       node.line = line
       rows.push({
         line,
         depth,
-        session: node.row.session,
-        seq: node.row.seq,
-        kind: node.row.kind,
-        preview: node.row.preview,
-        fullText: node.row.fullText,
+        session: node.session,
+        seq: node.entry.seq,
+        kind: node.entry.kind,
+        preview: node.entry.preview,
+        fullText: node.entry.fullText,
       })
     }
     for (let i = node.children.length - 1; i >= 0; i--) {
       stack.push({ node: node.children[i]!, depth: node.children[i]!.session === node.session ? depth : depth + 1 })
     }
+  }
+
+  // display：渲染序显示项（u/a + c）。c 的 followLine = 同链上其后第一个 u/a 节点的行号，
+  // 无后继取其前最后一个 u/a 节点的行号，两者皆无（会话没有任何自有行）则不进 display。
+  // 会话自有节点在 DFS 序里连续（主干先于分支整段访问），链内前后查即显示序前后查。
+  const display: TreeDisplayEntry[] = []
+  for (const { node, depth } of ordered) {
+    const entry = node.entry
+    if (entry === null) continue
+    if (entry.kind !== 'c') {
+      if (node.line !== null) display.push(rows[node.line]!)
+      continue
+    }
+    const chain = chains.get(node.session) ?? []
+    const index = chain.indexOf(node)
+    let followLine: number | null = null
+    for (let i = index + 1; i < chain.length; i++) {
+      const candidate = chain[i]!
+      if (candidate.entry !== null && candidate.entry.kind !== 'c' && candidate.line !== null) {
+        followLine = candidate.line
+        break
+      }
+    }
+    if (followLine === null) {
+      for (let i = index - 1; i >= 0; i--) {
+        const candidate = chain[i]!
+        if (candidate.entry !== null && candidate.entry.kind !== 'c' && candidate.line !== null) {
+          followLine = candidate.line
+          break
+        }
+      }
+    }
+    if (followLine === null) continue
+    display.push({ kind: 'c', depth, session: node.session, seq: entry.seq, preview: entry.preview, followLine })
   }
 
   // 当前行：当前会话日志最后一条 u/a 行 → 显示它的链上节点
@@ -560,7 +599,8 @@ export function buildTree(input: FamilyTreeInput): TreeModel {
       let cursorId: string | undefined = currentId
       for (;;) {
         if (lastRowEvent.seq > displayCut(cursorId)) {
-          const node = (chains.get(cursorId) ?? []).find(candidate => candidate.row?.seq === lastRowEvent.seq)
+          const node = (chains.get(cursorId) ?? []).find(candidate => candidate.entry !== null
+            && candidate.entry.kind !== 'c' && candidate.entry.seq === lastRowEvent.seq)
           if (node?.line != null) {
             currentLine = node.line
             break
@@ -594,6 +634,7 @@ export function buildTree(input: FamilyTreeInput): TreeModel {
     totalRows: rows.length,
     currentLine,
     rows,
+    display,
     branches,
   }
 }
@@ -654,9 +695,11 @@ function shortId(id: string): string {
 }
 
 /**
- * 渲染窗口内行集：首行「会话树（N 个会话）：」+ 根会话行；行 = `<n>  u|a <preview>`
- * （u / a 行没有文字时都用 noBody——纯媒体的用户消息，media.md §6）；分支头只在「该分支在窗口内出现自有行」时、其首行之前
- * 输出（`├|└ 分支 <短id>（从 #<锚行号> 后分叉）`，无锚省略括号）；`· 当前` 标
+ * 渲染窗口内显示项（display）：首行「会话树（N 个会话）：」+ 根会话行；行 = `<n>  u|a <preview>`
+ * （u / a 行没有文字时都用 noBody——纯媒体的用户消息，media.md §6）；压缩行 = 行缩进 + 3 空格
+ * （行号槽）+ `c <预览>`，不占行号，随其后（无后继随其前）紧邻的自有行显隐（followLine 在窗口内
+ * 才显示）。分支头在「该分支在窗口内的第一个显示项（含压缩行）」之前输出
+ * （`├|└ 分支 <短id>（从 #<锚行号> 后分叉）`，无锚省略括号）；`· 当前` 标
  * 当前会话行（根行/分支头）；`◀` 标当前行（在窗内时）。缩进：根行 4、行 6+2*深度、
  * 分支头 = 父行缩进。树整体不做段落化改写（调用方决定 plain 原样或 markdown 代码块）。
  */
@@ -671,23 +714,32 @@ export function renderTreeText(
     `    ${shortId(model.rootId)} · ${model.rootCwd ?? '--'}${rootCurrent ? ` ${labels.currentMark}` : ''}`,
   )
   const opened = new Set<string>()
-  for (const row of model.rows) {
-    if (row.line < window.start || row.line > window.end) continue
-    const branch = model.branches.get(row.session)
-    if (branch !== undefined && !opened.has(row.session)) {
-      opened.add(row.session)
-      const indent = ' '.repeat(Math.max(4, 4 + 2 * branch.depth))
-      const reference = branch.anchorLine !== null ? `（从 #${branch.anchorLine} 后分叉）` : ''
-      lines.push(
-        `${indent}${branch.last ? '└' : '├'} 分支 ${shortId(row.session)}${reference}`
-        + `${row.session === model.currentId ? labels.currentMark : ''}`,
-      )
-    }
-    const indent = ' '.repeat(6 + 2 * row.depth)
-    const preview = row.preview !== '' ? row.preview : labels.noBody
+  const openBranchOf = (session: string): void => {
+    const branch = model.branches.get(session)
+    if (branch === undefined || opened.has(session)) return
+    opened.add(session)
+    const indent = ' '.repeat(Math.max(4, 4 + 2 * branch.depth))
+    const reference = branch.anchorLine !== null ? `（从 #${branch.anchorLine} 后分叉）` : ''
     lines.push(
-      `${indent}${row.line}  ${row.kind} ${preview}`
-      + `${row.line === model.currentLine ? ` ${labels.cursor}` : ''}`,
+      `${indent}${branch.last ? '└' : '├'} 分支 ${shortId(session)}${reference}`
+      + `${session === model.currentId ? labels.currentMark : ''}`,
+    )
+  }
+  for (const entry of model.display) {
+    if (entry.kind === 'c') {
+      // 压缩行：不占行号；followLine 不在窗口内则整行隐藏。
+      if (entry.followLine < window.start || entry.followLine > window.end) continue
+      openBranchOf(entry.session)
+      lines.push(`${' '.repeat(6 + 2 * entry.depth)}   c ${entry.preview}`)
+      continue
+    }
+    if (entry.line < window.start || entry.line > window.end) continue
+    openBranchOf(entry.session)
+    const indent = ' '.repeat(6 + 2 * entry.depth)
+    const preview = entry.preview !== '' ? entry.preview : labels.noBody
+    lines.push(
+      `${indent}${entry.line}  ${entry.kind} ${preview}`
+      + `${entry.line === model.currentLine ? ` ${labels.cursor}` : ''}`,
     )
   }
   return lines.join('\n')

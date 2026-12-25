@@ -30,6 +30,6 @@
 - core 是单一 FIFO 事件队列 + 单串行处理循环：所有刺激源只入队不改状态，loop 是唯一状态变更者；handler 只允许 await 进程内宿主调用，永不 await 平台发送。
 - 所有输出走同一个 send actor；`send` 调用顺序 = 气泡顺序，物理顺序由 core 的串行调用合同保证。（唯一例外：backend 自发的 `/set-window-here` 固定回执，不经 send actor、不产生核心事件；它与 send 在 backend 内部串行点合流，见 backend-contract §15。）
 - 模型侧工具/提示词由 DSH agent preset 提供；core 只负责选择/持久化 preset 和解析 preset-patch 行，不复制 preset 内容。
-- 验证策略：行为验收可复现——fake-tui（本地聊天）+ fake-gateway（模拟模型网关）+ L3 真实链路（默认 opt-in）。
+- 验证策略：行为验收可复现——L4 黑盒测试在进程内启动真实 DSH 与 dsh-imi 核心，`manual` backend 扮演 IM 侧、`ManualModelAdapter` 扮演模型侧（`tests/l4`），不依赖 IM 账号或模型服务。
 - 异常从简：异常场景处理尽可能简单、设计简约，不影响正常场景；只要求用户知道有异常存在，不要求解释具体异常或提供复杂补救；requirements 明确规定的预期错误文案和交互 fail-closed 仍按需求执行。UB 按原因判定（发送通道失败、未捕获异常、不变量破坏），不是所有失败文案都进入 UB。
 - 事件文法以 [DSH 单 Agent 事件序列](../research/dsh-agent-event-sequence.md) 为准。

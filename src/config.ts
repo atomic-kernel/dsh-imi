@@ -1,6 +1,6 @@
 // dsh-imi 插件的扁平配置校验。
 //
-// 只校验核心拥有的键；backend 独有键（server/allowedUsers/...）与未知键保留在
+// 只校验核心拥有的键；backend 独有键（botTokenEnv/allowedUsers/...）与未知键保留在
 // raw 里原样透传给 backend。错误带键名，不打印完整 raw（可能含凭据相关值）。
 // 零依赖、零 DSH import。
 

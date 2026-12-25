@@ -1,10 +1,10 @@
 # DSH 单 Agent 事件序列：文法、稳定打印与源码证明
 
-> 适用范围：本机 `@deepseek-ai/dsh@0.2.2-rc.5`，session format v4，标准 `dsh-agent-loop` + `dsh-tools` 执行器。
+> 适用范围：DSH `dsh-v0.4.0-alpha.1`（源码 checkout，`DSH/` = /tmp/dsh-tag），session format v4，标准 `dsh-agent-loop` + `dsh-tools` 执行器。
 >
-> **版本适用**：以下内容对 DSH 0.3.0-rc.2 也适用（2026-12-15 复核，行为结论与 session format v4 均不变）。
-> 文中行号对应 0.2.2-rc.5；新版里文件搬家或代码有增删的引用只列在文末 [§8 版本差异](#8-版本差异030-rc2)，
-> 未列出的引用原样成立（仅行号漂移，见 §8.2 对照表）。
+> **核验**：2026-12-24 按 dsh-v0.4.0-alpha.1 源码 checkout（DSH=/tmp/dsh-tag）全文复核。核心文法与第 0-7 节
+> 结论全部成立；相对旧版基线的语义变化（`agent/request-finish` 更名、代码搬家）记入文末
+> [§8 版本沿革](#8-版本沿革)。文中行号对应 tag checkout 的 TS 源码（`DSH/packages/<组>/<包>/src/…`）。
 >
 > 本文只讨论**一个 Agent 实例**的**核心事件**：`agent/status`、`turn/*`、`step/*`、`assistant/attempt`、`assistant/message`、`tool/call`、`tool/result`。插件自有事件、`agent/inbox/*`、`agent/assistant-stream`、`agent/error`、`agent/turn-stopping` 等不在核心文法内；inbox/异步事件见 [异步消息](dsh-async-events.md)，流式通道见 [assistant 输出通道](dsh-output-channels.md)。
 
@@ -266,13 +266,13 @@ ctx.on('session/event', (session, event) => {
 
 ## 4. 源码证明
 
-> 本机安装根：`/usr/local/lib/node_modules/@deepseek-ai/dsh`
+> 源码根：`DSH/` = /tmp/dsh-tag（git tag `dsh-v0.4.0-alpha.1` checkout）。
 >
-> 下文 `.../dsh-xxx` 均相对 `node_modules/@deepseek-ai/`。
+> 下文引用一律为仓库 TS 源码位置，格式 `DSH/packages/<组>/<包>/src/文件.ts:行号`。
 
 ### 4.1 `agent/status` 只在状态变化时发，所以 emitter 层严格交替
 
-`.../dsh-agent-loop/src/agent.ts:157-168`：
+`DSH/packages/core/agent-loop/src/agent.ts:154-166`：
 
 ```ts
 get status(): AgentStatus {
@@ -293,7 +293,7 @@ private setPhase(next: Phase): void {
 
 ### 4.2 `running` 先发，正常路径下 `turn/start` 同步紧随
 
-`.../dsh-agent-loop/src/agent.ts:235-257`：
+`DSH/packages/core/agent-loop/src/agent.ts:249-258`：
 
 ```ts
 this.setPhase({
@@ -308,7 +308,7 @@ this.loopCtx.agents.withInitiator(this, () => this.kick()).then(driver.resolve, 
 
 `kick()` 是 async，但同步执行到第一个 `await`；它先调用 `turn()`，而 `turn()` 在第一个 `await` 前就 append `turn/start`：
 
-`.../dsh-agent-loop/src/agent.ts:332-345`：
+`DSH/packages/core/agent-loop/src/agent.ts:327-332`：
 
 ```ts
 const turn = phase.turn + 1
@@ -323,14 +323,14 @@ try {
 
 ### 4.3 `idle` 在最后一个 `turn/end` 之后
 
-`.../dsh-agent-loop/src/agent.ts:274-287`：
+`DSH/packages/core/agent-loop/src/agent.ts:276-289`：
 
 ```ts
 private async kick(): Promise<void> {
   try {
     while (await this.turn()) {}
   } catch (_error) {
-    // contained
+    // Reported failures and cancellation are contained at the driver boundary.
   } finally {
     if (this.phase.kind === 'running') {
       const { turn, wakeRequested } = this.phase
@@ -343,7 +343,7 @@ private async kick(): Promise<void> {
 
 `turn()` 在 `finally` 中 append `turn/end`：
 
-`.../dsh-agent-loop/src/agent.ts:425-432`：
+`DSH/packages/core/agent-loop/src/agent.ts:412-419`：
 
 ```ts
 } finally {
@@ -363,14 +363,14 @@ private async kick(): Promise<void> {
 
 > 严格说，`turn/start` 的 append 发生在 `turn/end` 的 `try` 之前，`step/start` 的 append 也发生在 `step/end` 的 `try/finally` 之前；若它们自身 append 失败，就不会补对应的 end 事件。正常 append 路径下二者成对。
 
-`.../dsh-agent-loop/src/agent.ts:342`（turn/start）
-`.../dsh-agent-loop/src/agent.ts:367`（step/start）
-`.../dsh-agent-loop/src/agent.ts:392-395`（step/end）
-`.../dsh-agent-loop/src/agent.ts:425-432`（turn/end）
+`DSH/packages/core/agent-loop/src/agent.ts:329`（turn/start）
+`DSH/packages/core/agent-loop/src/agent.ts:353`（step/start）
+`DSH/packages/core/agent-loop/src/agent.ts:378-381`（step/end）
+`DSH/packages/core/agent-loop/src/agent.ts:412-419`（turn/end）
 
 空 turn 的来源：
 
-`.../dsh-agent-loop/src/agent.ts:354-365`：
+`DSH/packages/core/agent-loop/src/agent.ts:341-351`：
 
 ```ts
 if (decision.kind === 'reject') {
@@ -390,17 +390,28 @@ if (phase.step === 0 && decision.messages.length === 0) {
 
 `step()` 的请求重试循环里：
 
-- `finish.kind === 'error' | 'aborted'`：先 append `assistant/attempt`；如果 `agent/request-error` 返回 retry 就 `continue`，否则抛出；
+- `finish.kind === 'error' | 'aborted'`：先 append `assistant/attempt`；失败尝试结束（或任何尝试结束）都会经过 `agent/request-finish` waterfall，监听器返回 `{ kind: 'retry' }` 就 `continue`（未失败的尝试被丢弃时也先记为 `assistant/attempt`），失败尝试且无人 retry 时抛出；
 - 成功：append 一次 `assistant/message`，然后进入工具分支或返回。
 
-`.../dsh-agent-loop/src/agent.ts:549-590`：
+`DSH/packages/core/agent-loop/src/agent.ts:490-510,555-587`：
 
 ```ts
 if (finish.kind === 'error' || finish.kind === 'aborted') {
   live.settle('assistant/attempt', () => this.session.append('assistant/attempt', { turn, step, stream: live.stream }).seq)
-  // ... retry ...
+}
+action = await this.dispatch.waterfall(
+  'agent/request-finish', { turn, step, ... reason: finish, signal },
+  () => Promise.resolve<RequestFinishAction>(undefined),
+)
+// ...
+if (action?.kind === 'retry') {
+  if (!live.ended) {
+    live.settle('assistant/attempt', () => this.session.append('assistant/attempt', { turn, step, stream: live.stream }).seq)
+  }
   continue
 }
+const finish = live.finish
+if (finish.kind === 'error' || finish.kind === 'aborted') throw LlmError.fromFailure(finish.failure)
 
 const message = createAssistantMessage({ ... })
 live.settle('assistant/message', () => this.session.append('assistant/message', {
@@ -408,7 +419,7 @@ live.settle('assistant/message', () => this.session.append('assistant/message', 
 }, { surfaceOp: 'append' }).seq)
 ```
 
-中断还有一条独立分支，位于 `.../dsh-agent-loop/src/agent.ts:505-537`：
+中断还有一条独立分支，位于 `DSH/packages/core/agent-loop/src/agent.ts:512-553`：
 
 - `signal.aborted` 且 `live.interruptedBlocks()` 非空：append 一条 `assistant/message`，带 `interrupted: true`，然后抛出；
 - `signal.aborted` 且没有内容：append `assistant/attempt`；
@@ -418,43 +429,46 @@ live.settle('assistant/message', () => this.session.append('assistant/message', 
 
 所以“成功 step 最多一条 message”仍成立，但不要把“中止”一概等同于 `assistant/attempt`。
 
-一个 `assistant/message` 可以包含多个 content block；`.../dsh-llm/src/assembler.ts:38-120` 按 stream index 组装，允许一个 message 里有多个 `reasoning` / `text` / `tool-call` 块。
+一个 `assistant/message` 可以包含多个 content block；`DSH/packages/llm/llm/src/assembler.ts:38-208` 按 stream index 组装，允许一个 message 里有多个 `reasoning` / `text` / `tool-call` 块。
 
 ### 4.6 `assistant/message` 之后才执行工具，且工具 batch 阻塞 step
 
-`.../dsh-agent-loop/src/agent.ts:592-603`（0.3.0-rc.2 为 `:568-586`，见 §8.1）：
+`DSH/packages/core/agent-loop/src/agent.ts:590-608`：
 
 ```ts
 const toolCalls = message.content.filter(block => block.type === 'tool-call')
 if (toolCalls.length === 0) return { kind: 'completed' }
-const result = await this.loopCtx.tools.execute({
-  calls: toolCalls, signal, agent: this, log: { turn, step },
-  maxParallelToolCalls, toolSet: decision.toolSet,
-})
-return result.concluded ? { kind: 'completed' } : null
+const maxParallelToolCalls = this.loopCtx.agentLoop.config.maxParallelToolCalls.get()
+try {
+  const result = await this.loopCtx.tools.execute({
+    calls: toolCalls, signal, agent: this, log: { turn, step },
+    maxParallelToolCalls, toolStep: decision.toolStep,
+  })
+  return result.concluded ? { kind: 'completed' } : null
 ```
 
-`.../dsh-tools/src/executor.ts:73-85`（0.3.0-rc.2 已无该文件，实现搬到 `ToolsService.execute`，见 §8.1）：
+`DSH/packages/core/tools/src/index.ts:539-586`（`ToolsService.execute`）：
 
 ```ts
 /**
  * Execute a complete batch. ...
- * Never settle while started work is still running. ...
+ * and the batch never settles while started work is still running.
+ * Internal failures reject with ToolBatchExecutionError after draining, ...
  */
-execute(input: ToolBatchInput): Promise<ToolBatchResult>
+async execute(input: ToolBatchInput): Promise<ToolBatchResult>
 ```
 
 结论：`tools.execute` 不返回，`step()` 不返回，`step/end` / `turn/end` / `idle` 都不会发生。
 
 ### 4.7 并发、barrier、结果顺序与取消
 
-`.../dsh-tools/src/pipeline.ts:106-115`：
+`DSH/packages/core/tools/src/pipeline.ts:170-181`：
 
 ```ts
 executionMode(exec: ToolExecutionInput): ToolExecutionMode {
-  const tool = this.resolveExecution(...)
-  if (!tool?.isConcurrencySafe) return { kind: 'exclusive' }
   try {
+    const tool = this.resolveExecution(exec)
+    if (!tool?.isConcurrencySafe) return { kind: 'exclusive' }
     const concurrencySafe: unknown = tool.isConcurrencySafe(exec.arguments)
     return concurrencySafe === true ? { kind: 'parallel' } : { kind: 'exclusive' }
   } catch {
@@ -463,7 +477,7 @@ executionMode(exec: ToolExecutionInput): ToolExecutionMode {
 }
 ```
 
-`.../dsh-tools/src/contracts.ts:71-84`：
+`DSH/packages/core/tools/src/contracts.ts:143-154`：
 
 ```ts
 /**
@@ -474,7 +488,7 @@ executionMode(exec: ToolExecutionInput): ToolExecutionMode {
 isConcurrencySafe?(args: unknown): boolean
 ```
 
-`.../dsh-agent-loop/src/constants.ts`：
+`DSH/packages/core/tools/src/batch.ts:19`：
 
 ```ts
 export const DEFAULT_MAX_PARALLEL_TOOL_CALLS = 10
@@ -482,7 +496,7 @@ export const DEFAULT_MAX_PARALLEL_TOOL_CALLS = 10
 
 结果按模型顺序提交：
 
-`.../dsh-tools/src/batch.ts:138-150`：
+`DSH/packages/core/tools/src/batch.ts:133-144`：
 
 ```ts
 // `committed` advances only across contiguous model-order slots.
@@ -499,7 +513,7 @@ const commitReady = async (): Promise<void> => {
 
 取消时停止补位、drain 已启动的 call、给未启动的 call 补 synthetic 结果：
 
-`.../dsh-tools/src/batch.ts:219-233`：
+`DSH/packages/core/tools/src/batch.ts:214-225`：
 
 ```ts
 } catch (error: unknown) {
@@ -514,11 +528,11 @@ if (aborted) {
 }
 ```
 
-`.../dsh-tools/src/batch.ts:243-280`（`BatchSettlement.start` / `commit` / `skip`）：`skip()` 会先 `start()`（append `tool/call`），再 `commit()`（append `tool/result`）。
+`DSH/packages/core/tools/src/batch.ts:238-275`（`BatchSettlement.start` / `commit` / `skip`）：`skip()` 会先 `start()`（append `tool/call`），再 `commit()`（append `tool/result`）。
 
 ### 4.8 `tool/result` 可能没有对应的 `tool/call`
 
-`.../dsh-session/src/repair.ts:157-197` 的 `ToolCallRecovery.results()`：
+`DSH/packages/core/session/src/repair.ts:157-197` 的 `ToolCallRecovery.results()`（agent loop 在每个 step 注册该观察者并在 step 失败时补结果，`DSH/packages/core/agent-loop/src/agent.ts:355-377`）：
 
 ```ts
 const started = callSeq !== undefined
@@ -544,7 +558,7 @@ results.push({
 
 ### 4.9 `session/event` 是同步、按 seq 的有序广播；`agent/status` 是 emit、无 seq
 
-`.../dsh-session/src/index.ts:66-79`：
+`DSH/packages/core/session/src/index.ts:62-75`：
 
 ```ts
 /**
@@ -557,7 +571,7 @@ results.push({
 'session/event'(this: Scoped<Session>, session: Session, event: SessionEvent): void
 ```
 
-`.../dsh-session/src/index.ts:972-992`：`commit()` 先 `log.push(event)`，再同步调用监听器；`.../dsh-session/src/index.ts:952-963` 的重入保护：
+`DSH/packages/core/session-store/src/index.ts:481-505`：`commit()` 先解析监听器快照，再 `log.push(event)`、`data.append([event])`，然后同步调用监听器；`DSH/packages/core/session-store/src/index.ts:461-474` 的重入保护：
 
 ```ts
 if (entry?.appending) {
@@ -565,7 +579,7 @@ if (entry?.appending) {
 }
 ```
 
-`.../dsh-agent/src/dispatch.ts:119-137`：
+`DSH/packages/core/agent/src/dispatch.ts:104-121`：
 
 ```ts
 emit(name, payload) {
@@ -590,14 +604,16 @@ emit(name, payload) {
 
 ### 4.10 Job 不是“工具还在跑”
 
-`.../dsh-tool-bash/src/index.ts:1-7`：
+`DSH/packages/shell/tool-bash/src/index.ts:1-7,42-48`：
 
 ```ts
 /**
- * ... While a job registry is composed, every call registers its process with
- * `ctx.jobs` as it starts: `run_in_background` returns the id at once, and a
- * foreground call waits on its job until the command finishes or the wait
- * times out, at which point it returns the same id. ...
+ * Runs Bash on the selected execution host with the approved sandbox policy. A local foreground timeout
+ * returns the running job ID when a registry exists and kills the command otherwise. ...
+ */
+/**
+ * Keep a foreground command that reaches its timeout running as a
+ * background job instead of killing it (default true). ...
  */
 ```
 
@@ -607,23 +623,23 @@ emit(name, payload) {
 
 | 结论 | 源码 |
 |---|---|
-| 状态只在变化时发，同实例交替 | `dsh-agent-loop/src/agent.ts:157-168` |
-| `running` 先发，正常路径 `turn/start` 同步紧随 | `dsh-agent-loop/src/agent.ts:235-257`、`:332-345` |
-| `idle` 在最后一个 `turn/end` 后 | `dsh-agent-loop/src/agent.ts:274-287`、`:425-432` |
-| turn/step 成对，支持空 turn/空 step | `dsh-agent-loop/src/agent.ts:342`、`:354-365`、`:367`、`:392-395` |
-| 成功 step 最多一条 `assistant/message` | `dsh-agent-loop/src/agent.ts:549-590`；中断分支 `:505-537` |
-| `assistant/message` 后才执行工具 | `dsh-agent-loop/src/agent.ts:580-603` |
-| 工具 batch 未 settle 则 step 不结束 | `dsh-tools/src/executor.ts:73-85` |
-| 默认 exclusive，只有 true 才 parallel | `dsh-tools/src/pipeline.ts:106-115`、`dsh-tools/src/contracts.ts:71-84` |
-| parallel 默认上限 10 | `dsh-agent-loop/src/constants.ts:6` |
-| 结果按模型顺序提交 | `dsh-tools/src/batch.ts:138-150` |
-| 取消 drain started + 补 synthetic 结果 | `dsh-tools/src/batch.ts:219-233`、`:243-280` |
-| `tool/result` 可无 `tool/call` | `dsh-session/src/repair.ts:157-197` |
-| `session/event` 同步、post-commit、按 seq | `dsh-session/src/index.ts:66-79`、`:972-992` |
-| `session/event` 禁止重入 append | `dsh-session/src/index.ts:952-963` |
-| `agent/status` 是 emit、无 seq | `dsh-agent/src/dispatch.ts:119-137`、`dsh-agent/src/runtime-types.ts:130-136,310` |
-| Job 返回值不等于进程结束 | `dsh-tool-bash/src/index.ts:1-7` |
-| 一个 assistant message 可多 block | `dsh-llm/src/assembler.ts:38-120` |
+| 状态只在变化时发，同实例交替 | `DSH/packages/core/agent-loop/src/agent.ts:154-166` |
+| `running` 先发，正常路径 `turn/start` 同步紧随 | `DSH/packages/core/agent-loop/src/agent.ts:249-258`、`:327-332` |
+| `idle` 在最后一个 `turn/end` 后 | `DSH/packages/core/agent-loop/src/agent.ts:276-289`、`:412-419` |
+| turn/step 成对，支持空 turn/空 step | `DSH/packages/core/agent-loop/src/agent.ts:329`、`:341-351`、`:353`、`:378-381` |
+| 成功 step 最多一条 `assistant/message` | `DSH/packages/core/agent-loop/src/agent.ts:490-510,555-587`；中断分支 `:512-553` |
+| `assistant/message` 后才执行工具 | `DSH/packages/core/agent-loop/src/agent.ts:590-608` |
+| 工具 batch 未 settle 则 step 不结束 | `DSH/packages/core/tools/src/index.ts:539-586` |
+| 默认 exclusive，只有 true 才 parallel | `DSH/packages/core/tools/src/pipeline.ts:170-181`、`DSH/packages/core/tools/src/contracts.ts:143-154` |
+| parallel 默认上限 10 | `DSH/packages/core/tools/src/batch.ts:19` |
+| 结果按模型顺序提交 | `DSH/packages/core/tools/src/batch.ts:133-144` |
+| 取消 drain started + 补 synthetic 结果 | `DSH/packages/core/tools/src/batch.ts:214-225`、`:238-275` |
+| `tool/result` 可无 `tool/call` | `DSH/packages/core/session/src/repair.ts:157-197`；调用点 `DSH/packages/core/agent-loop/src/agent.ts:355-377` |
+| `session/event` 同步、post-commit、按 seq | `DSH/packages/core/session/src/index.ts:62-75`、`DSH/packages/core/session-store/src/index.ts:481-505` |
+| `session/event` 禁止重入 append | `DSH/packages/core/session-store/src/index.ts:461-474` |
+| `agent/status` 是 emit、无 seq | `DSH/packages/core/agent/src/dispatch.ts:104-121`、`DSH/packages/core/agent/src/runtime-types.ts:344-353` |
+| Job 返回值不等于进程结束 | `DSH/packages/shell/tool-bash/src/index.ts:1-7,42-48` |
+| 一个 assistant message 可多 block | `DSH/packages/llm/llm/src/assembler.ts:38-208` |
 
 ---
 
@@ -680,41 +696,32 @@ seq 211  turn/start     turn=2
 
 ---
 
-## 8. 版本差异（0.3.0-rc.2）
+## 8. 版本沿革
 
-> 只列文件搬家、代码有增删或语义有新增的条目；第 0-7 节的结论全部成立，正文不重写。
+> 本节只记自 dsh-v0.2.2-rc.5 至 dsh-v0.4.0-alpha.1 的语义变化与搬家；行号对应 tag checkout。
 
-### 8.1 代码有增删 / 文件搬家
+### 8.1 自 dsh-v0.3.0-rc.2：搬家与增删
 
-| 原引用 | 0.3.0-rc.2 | 变化 |
-|---|---|---|
-| `dsh-tools/src/executor.ts:73-85`（`ToolExecutor.execute`） | `dsh-tools/src/index.ts:536-576`（`ToolsService.execute`） | 文件已删。JSDoc 原句保留："the batch never settles while started work is still running"；新增：内部失败在 drain 后以 `ToolBatchExecutionError` reject |
-| `dsh-agent-loop/src/agent.ts:592-603`（§4.6 代码） | `:568-586` | 入参 `toolSet: decision.toolSet` → `toolStep: decision.toolStep`（`ToolStep.capture` 在 `:295`）；`tools.execute` 结果里的 `additionalContexts` 会 `inbox.splice('next-step', …)`；catch `ToolBatchExecutionError` 后回填 `partial.additionalContexts` 再 `throw error.cause`（§4.8 恢复路径的前置） |
-| `dsh-agent-loop/src/constants.ts:6`（`DEFAULT_MAX_PARALLEL_TOOL_CALLS = 10`） | 定义在 `dsh-tools/src/batch.ts:24`，`constants.ts:6` 只剩转发 | 值仍 10 |
-| `dsh-tools/src/pipeline.ts:106-115`（`executionMode`） | `:170-180` | `resolveExecution()` 也进了 `try`：lookup 抛错 → `exclusive`（更 fail-closed） |
-| `dsh-session/src/index.ts:952-963`（重入保护）、`:972-992`（`commit()`） | `dsh-session-store/src/index.ts:461-473`、`:481-501` | `@deepseek-ai/dsh-session` 不再是插件，`Session` 实现迁到 `dsh-session-store`；重入报错文案一字不差；`commit()` 仍是"快照监听器 → `log.push` → 同步回调"，中间多一步 `this.data.append([event])` |
-| `dsh-agent/src/dispatch.ts:119-137`（`dispatch.emit`） | `:120-137` | 逻辑不变，新增注释说明**故意不跟** Cordis `ctx.emit()` 的 AggregateError 变更，仍逐监听器隔离、不等待返回值 |
-| `dsh-tools/src/contracts.ts:71-84` | `:141-154` | JSDoc 首句不变，后面多两段说明 |
-| `dsh-tool-bash/src/index.ts:1-7` | `:1-13` | 文件头扩长，"every call" → "every local call"，新增 remote exec-host 分支说明；Job 语义不变 |
-| `dsh-llm/src/assembler.ts:38-120` | `:38-208` | 类范围放宽（`BlockAssembler`：`push` 按 `chunk.index` 建 partial，`assemble` 按 blockType 产块） |
+- `dsh-tools` 的 `src/executor.ts` 删除，`execute` 移入 `ToolsService`（`DSH/packages/core/tools/src/index.ts:539-586`）。
+  JSDoc 原句保留（"the batch never settles while started work is still running"）；新增：内部失败在 drain 后以 `ToolBatchExecutionError` reject。
+- `DEFAULT_MAX_PARALLEL_TOOL_CALLS = 10` 定义移到 `DSH/packages/core/tools/src/batch.ts:19`（值仍 10）；
+  `DSH/packages/core/agent-loop/src/constants.ts:6` 只剩转发；agent loop 经配置读取（默认即该常量，
+  `DSH/packages/core/agent-loop/src/index.ts:163`），行为不变。
+- `Session` 实现迁 `dsh-session-store`：`commit()`（`DSH/packages/core/session-store/src/index.ts:481-505`）与重入保护（`:461-474`）；
+  重入报错文案一字不差；仍是"监听器快照 → `log.push` → 同步回调"，中间多一步 `this.data.append([event])`。
+- `executionMode` 的 `resolveExecution()` 也进了 `try`：lookup 抛错 → `exclusive`（更 fail-closed，`DSH/packages/core/tools/src/pipeline.ts:170-181`）。
+- agent loop 的工具入参 `toolSet: decision.toolSet` → `toolStep: decision.toolStep`（`DSH/packages/core/agent-loop/src/agent.ts:596`）；
+  `tools.execute` 结果里的 `additionalContexts` 会 `inbox.splice('next-step', …)`；catch `ToolBatchExecutionError` 后回填 `partial.additionalContexts` 再 `throw error.cause`（`:598-607`）。
+- `dsh-subagent` 等包源码按模块拆分（打包产物单文件 → `src/manager.ts` 等源码模块），行为不变；`dsh-tool-bash` 文件头改写（"every call" → "every local call"，Job 语义不变）。
 
-**新增事实（Cordis 4.2.0）**：一次 dispatch 中被前序监听器注销的监听器不再执行（`@deepseek-ai/cordis/src/events.ts:207-216` 的 `hook.removed` 检查）。`dispatch.emit` 与 `session/event` 的 `collectSessionCallbacks`（`dsh-session-store/src/index.ts:57-59`）都走这条路径。`ctx.on(..., { prepend: true })` 仍支持（`cordis/src/events.ts:107,122-127`）。
+### 8.2 自 dsh-v0.4.0-alpha.1：`agent/request-finish` 取代 `agent/request-error`
 
-**未变**：`turn/end` reason 集合仍为 `completed / aborted / blocked / error / max-tokens / interrupted / forked`（`dsh-session/src/types.ts:201-230`，`interrupted`/`forked` 仍只在恢复/fork 合成）；`SESSION_FORMAT_VERSION = 4`（`dsh-session/src/types.ts:92`）；`repair.ts:157-197`、`batch.ts:138-150,243-280`、`runtime-types.ts:130-136,310` 行号完全相同。
-
-### 8.2 行号漂移对照（同路径同语义）
-
-| 原引用（`dsh-agent-loop/src/agent.ts`） | 0.3.0-rc.2 |
-|---|---|
-| `:157-168`（`get status` / `setPhase`） | `:154-166` |
-| `:235-257`（`wakeDriver`） | `:232-254` |
-| `:274-287`（`kick`） | `:271-284` |
-| `:332-345` / `:342`（`turn/start`） | `:322-327` / `:324` |
-| `:354-365`（空 turn 两分支） | `:336-346` |
-| `:367`（`step/start`） | `:348` |
-| `:392-395`（`step/end`） | `:373-376` |
-| `:425-432`（`turn/end`） | `:407-414` |
-| `:505-537`（中断分支） | `:481-522` |
-| `:549-590`（attempt / message） | `:525-565` |
-
-其余：`dsh-tools/src/batch.ts:219-233` → `:219-230`；`dsh-session/src/index.ts:66-79`（`session/event` 声明） → `:62-75`；`DSH/docs/agent-lifecycle.md:54-68,85` → `:54-65,84`。
+- `agent/request-error` 移除，`agent/request-finish` 取代（`DSH/packages/core/agent/src/runtime-types.ts:443-459`）：每次模型请求尝试结束
+  （不论成败）都交给监听器裁决，retry 动作可带 `beforeResend`。git tag 佐证：dsh-v0.3.0-rc.5 及更早的 tag 均无该事件；
+  upgrade-guide 以 v0.3.0-rc.4 条目归档（`DSH/docs/upgrade-guide/v0.3.0-rc.4/agent-request-finish-event/guide.zh.md`）。
+  "成功 step 最多一条 message"不变（被 retry 丢弃的未失败尝试记为 `assistant/attempt`）。
+- `agent/request` hook 仍在但已 `@deprecated`（`DSH/packages/core/agent/src/runtime-types.ts:424-439`）。
+- Cordis：`dispatch.emit` 仍逐监听器隔离、不等待返回值，注释明说**故意不跟** Cordis `ctx.emit()` 的 AggregateError 变更
+  （`DSH/packages/core/agent/src/dispatch.ts:104-121`）；`session/event` 观察者同样自行隔离（`DSH/packages/core/session-store/src/index.ts:62-80`）。
+  仓库 vendor 的 cordis（4.2.2-alpha.3）：一次 dispatch 中被前序监听器注销的监听器不再执行
+  （`DSH/vendor/cordis/src/events.ts:207-216`）；`ctx.on(..., { prepend: true })` 仍支持（`:122-126`）。

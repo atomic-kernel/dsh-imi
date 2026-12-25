@@ -1,22 +1,25 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import {
-  PROFILE_PATCH_TEMPLATE,
   buildInstallArgs,
   hasDshImiRow,
   isEmptyPatchDocument,
+  profilePatchTemplate,
   repoRootOf,
   resolveProfileDir,
+  resolveDshCommand,
+  validateBackendName,
   validateProfileName,
   writeProfilePatch,
 } from '../scripts/setup-profile.mjs'
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
+const TEMPLATE = profilePatchTemplate('telegram')
 
 test('root manifest is a bundle + plugin with declared backend dependencies', () => {
   const manifest = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'))
@@ -40,9 +43,9 @@ test('root manifest is a bundle + plugin with declared backend dependencies', ()
   assert.equal(manifest.scripts.test, 'npm run build && npm run typecheck:test && npm run test:core && npm run test:backends')
   assert.equal(manifest.scripts['test:backends'], 'node --import tsx/esm --test backends/*/tests/*.test.ts')
   assert.equal(manifest.scripts['setup-profile'], 'node scripts/setup-profile.mjs')
-  // The fake-tui apps and the backend declarations compile into dist/ but stay out
-  // of the published package; backend tests are not compiled at all.
-  for (const entry of ['dist', '!dist/backends/fake-tui/app', '!dist/backends/**/*.d.ts', 'cordis.patch.yml', 'README.md', 'CHANGELOG.md']) {
+  // The backend declarations compile into dist/ but stay out of the published
+  // package; backend tests are not compiled at all.
+  for (const entry of ['dist', '!dist/backends/**/*.d.ts', 'cordis.patch.yml', 'README.md', 'CHANGELOG.md']) {
     assert.equal(manifest.files.includes(entry), true, `files missing ${entry}`)
   }
 })
@@ -55,19 +58,33 @@ test('root cordis.patch.yml mounts dsh-imi over an agent-preset roster', () => {
   assert.match(patch, /- id: dsh-imi-cordis-host-runner\b/)
   assert.match(patch, /- id: dsh-imi\b/)
   assert.match(patch, /name: '@deepseek-harness-imi\/dsh-imi'/)
-  assert.match(patch, /backend: fake-tui/)
+  // No default backend: every backend needs a platform account, so the profile
+  // supplies the whole dsh-imi row.
+  assert.doesNotMatch(patch, /backend:/)
   assert.match(patch, /- id: tool-bash\n  disabled: true/)
   assert.match(patch, /- id: compaction-basic\n  disabled: true/)
   assert.doesNotMatch(patch, /tool-ask-user/)
   assert.doesNotMatch(patch, /timeout/)
+  // subagent-model-selection-settings 由 src/presets/host-rows.ts 按 preset 声明的需要运行时补挂，
+  // bundle 层不写：新版 DSH 上不留任何痕迹。
+  assert.doesNotMatch(patch, /subagent-model-selection-settings/)
 })
 
 test('validateProfileName accepts normal names and rejects unsafe/reserved ones', () => {
-  for (const name of ['dsh-imi-fake-tui', 'bot1', 'A.b_c-1']) {
+  for (const name of ['dsh-imi-telegram', 'bot1', 'A.b_c-1']) {
     assert.equal(validateProfileName(name), name)
   }
   for (const name of ['', '.', '..', 'node_modules', 'desktop', 'Desktop', 'a/b', 'a\\b', '-x', 7, null, undefined]) {
     assert.throws(() => validateProfileName(name), /invalid profile name/)
+  }
+})
+
+test('validateBackendName keeps one short name on a single YAML line', () => {
+  for (const name of ['qq', 'telegram', 'a-b']) {
+    assert.equal(validateBackendName(name), name)
+  }
+  for (const name of ['', 'Telegram', '1x', 'telegram\n  server: x', 'telegram x', 7, null, undefined]) {
+    assert.throws(() => validateBackendName(name), /invalid backend name/)
   }
 })
 
@@ -91,6 +108,28 @@ test('repoRootOf returns the directory above scripts/', () => {
   assert.equal(repoRootOf(pathToFileURL('/repo/dsh-imi/scripts/setup-profile.mjs').href), '/repo/dsh-imi')
 })
 
+test('resolveDshCommand uses PATH dsh unless DSH_INSTALL_DIR names a package install', () => {
+  assert.deepEqual(resolveDshCommand({}), { command: 'dsh', prefix: [] })
+  assert.deepEqual(resolveDshCommand({ DSH_INSTALL_DIR: '' }), { command: 'dsh', prefix: [] })
+  assert.deepEqual(resolveDshCommand({ DSH_INSTALL_DIR: '  ' }), { command: 'dsh', prefix: [] })
+
+  const root = mkdtempSync(join(tmpdir(), 'dsh-imi-install-'))
+  try {
+    assert.throws(() => resolveDshCommand({ DSH_INSTALL_DIR: root }), /not a dsh install/)
+    mkdirSync(join(root, 'lib'), { recursive: true })
+    writeFileSync(join(root, 'package.json'), '{"bin":{"dsh":"lib/bin.js"}}\n')
+    writeFileSync(join(root, 'lib', 'bin.js'), '#!/usr/bin/env node\n')
+    assert.deepEqual(resolveDshCommand({ DSH_INSTALL_DIR: `  ${root}  ` }), {
+      command: process.execPath,
+      prefix: [join(root, 'lib', 'bin.js')],
+    })
+    writeFileSync(join(root, 'package.json'), '{"bin":{"other":"lib/other.js"}}\n')
+    assert.throws(() => resolveDshCommand({ DSH_INSTALL_DIR: root }), /no "dsh" bin/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('isEmptyPatchDocument recognizes the DSH initial template', () => {
   assert.equal(isEmptyPatchDocument(''), true)
   assert.equal(isEmptyPatchDocument('# comment\n[]\n'), true)
@@ -112,11 +151,16 @@ test('writeProfilePatch writes / replaces / appends / skips', () => {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-imi-profile-'))
   try {
     const missing = join(dir, 'profiles', 'p', 'cordis.patch.yml')
-    const first = writeProfilePatch(missing)
+    const first = writeProfilePatch(missing, { template: TEMPLATE })
     assert.equal(first.action, 'written')
     const text = readFileSync(missing, 'utf8')
-    assert.equal(text, PROFILE_PATCH_TEMPLATE)
-    for (const key of ['backend: fake-tui', 'server: 127.0.0.1:7474', 'provider: deepseek-official',
+    assert.equal(text, TEMPLATE)
+    // A profile patch is a YAML list: every row key must keep its indentation,
+    // or dsh refuses the whole file ("Unexpected scalar at node end").
+    const templateLines = text.trimEnd().split('\n')
+    assert.deepEqual(templateLines.slice(0, 3), ['- id: dsh-imi', "  name: '@deepseek-harness-imi/dsh-imi'", '  config:'])
+    for (const line of templateLines.slice(3)) assert.match(line, /^ {4}[A-Za-z]+: /)
+    for (const key of ['backend: telegram', 'provider: deepseek-official',
       'model: deepseek-flash', 'reasoningEffort: max', 'permissionPreset: workspace-write',
       'toolSettleDelayMs: 500', 'argsLineWidth: 150', 'toolResultsLineWidth: 500',
       'textResultsLineWidth: 10000', 'separator:', 'markdown: false', 'outputIntervalSec: 0']) {
@@ -126,14 +170,14 @@ test('writeProfilePatch writes / replaces / appends / skips', () => {
     // DSH initialization document: replace, not append.
     const initialized = join(dir, 'init.yml')
     writeFileSync(initialized, '# Your patch layer\n[]\n', 'utf8')
-    const replaced = writeProfilePatch(initialized)
+    const replaced = writeProfilePatch(initialized, { template: TEMPLATE })
     assert.equal(replaced.action, 'written')
-    assert.equal(readFileSync(initialized, 'utf8'), PROFILE_PATCH_TEMPLATE)
+    assert.equal(readFileSync(initialized, 'utf8'), TEMPLATE)
 
     // Existing unrelated rows: append and keep them.
     const existing = join(dir, 'existing.yml')
     writeFileSync(existing, '- id: other\n  name: other\n', 'utf8')
-    const appended = writeProfilePatch(existing)
+    const appended = writeProfilePatch(existing, { template: TEMPLATE })
     assert.equal(appended.action, 'appended')
     const appendedText = readFileSync(existing, 'utf8')
     assert.match(appendedText, /- id: other/)
@@ -142,23 +186,23 @@ test('writeProfilePatch writes / replaces / appends / skips', () => {
 
     // Old unscoped row name: migrate only the module specifier.
     const legacy = join(dir, 'legacy.yml')
-    writeFileSync(legacy, "- id: dsh-imi\n  name: dsh-imi\n  config:\n    backend: fake-tui\n", 'utf8')
-    const migrated = writeProfilePatch(legacy)
+    writeFileSync(legacy, "- id: dsh-imi\n  name: dsh-imi\n  config:\n    backend: telegram\n", 'utf8')
+    const migrated = writeProfilePatch(legacy, { template: TEMPLATE })
     assert.equal(migrated.action, 'updated')
     assert.match(readFileSync(legacy, 'utf8'), /name: '@deepseek-harness-imi\/dsh-imi'/)
-    assert.match(readFileSync(legacy, 'utf8'), /backend: fake-tui/)
+    assert.match(readFileSync(legacy, 'utf8'), /backend: telegram/)
 
     // Existing dsh-imi row: skip and leave the file byte-identical.
     const before = readFileSync(existing, 'utf8')
-    const skipped = writeProfilePatch(existing)
+    const skipped = writeProfilePatch(existing, { template: TEMPLATE })
     assert.equal(skipped.action, 'skipped')
     assert.equal(readFileSync(existing, 'utf8'), before)
 
     // dry-run reports the action but writes nothing.
     const dry = join(dir, 'dry.yml')
-    const plan = writeProfilePatch(dry, { dryRun: true })
+    const plan = writeProfilePatch(dry, { dryRun: true, template: TEMPLATE })
     assert.equal(plan.action, 'written')
-    assert.equal(plan.content, PROFILE_PATCH_TEMPLATE)
+    assert.equal(plan.content, TEMPLATE)
     assert.throws(() => readFileSync(dry, 'utf8'), /ENOENT/)
   } finally {
     rmSync(dir, { recursive: true, force: true })

@@ -12,6 +12,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { PRESET_IDS, PRESET_PATCH_MODULE } from './meta.js'
+import { mountSubagentModelSelectionRow, needsSubagentModelSelection } from './host-rows.js'
 import { PrefsStore } from '../window/prefs.js'
 import { readInsertRows, resolveDshFile } from '../upstream.js'
 import type { Logger, HostContext, Agent } from '../host.js'
@@ -391,6 +392,8 @@ export function createPresetController(
     }
 
     const patches = readPresetPatches(ctx.loader as unknown as PatchLoader, warn)
+    /** 是否已为 subagentModelSelection 补挂过宿主行（成功与否都只试一次；host-rows.ts）。 */
+    let modelSelectionRowEnsured = false
     let resolved = 0
     for (const id of PRESET_IDS) {
       if (declared.has(id)) continue
@@ -399,6 +402,13 @@ export function createPresetController(
         if (upstream === undefined || upstream === null) continue // 读取方已 warn
         resolved += 1
         const next = applyRowPatches(upstream.definition, patches.get(id), warn)
+        // 老版 DSH 的声明里，tool-subagent 行要求 Host scope 已经有 subagentModelSelection，而 registry 的
+        // register() 会立即挂载声明、失败即终态（dsh-v0.2.0-rc.1 agent-preset-registry/src/index.ts:76-117）。
+        // 所以这一行必须在注册第一个需要它的声明之前补挂；新版声明没有这个键，走不到这里。
+        if (!modelSelectionRowEnsured && needsSubagentModelSelection(next.plugins)) {
+          modelSelectionRowEnsured = true
+          await mountSubagentModelSelectionRow({ ctx, logger })
+        }
         // 注册锚 = yml 自身路径（dsh-tui 同款）：行内 __jsExpr 与行插件名解析
         // 都落在宿主安装树内。无 path（测试注入）时不 extend，直接用 ctx。
         const owner = typeof upstream.path === 'string' && typeof ctx.extend === 'function'

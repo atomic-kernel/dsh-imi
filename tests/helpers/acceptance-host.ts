@@ -37,7 +37,7 @@ import { createClock, settleMicrotasks } from './acceptance-clock.js'
 import type { FakeClock } from './acceptance-clock.js'
 import { createFakeBackend } from './acceptance-backend.js'
 import type { FakeBackend, SendCall } from './acceptance-backend.js'
-import { createFakeCtx, createFakeSession } from './acceptance-context.js'
+import { createFakeCtx, createFakeSession, fakeFork } from './acceptance-context.js'
 import type {
   FakeCtx, FakeSession, FakeSessionEvent, FakeSessionListener,
 } from './acceptance-context.js'
@@ -88,6 +88,8 @@ export interface FakeAgentModel extends Omit<AgentModel, 'current'> {
 export interface FakeAgent extends Agent {
   session: FakeSession
   turnSeq: number
+  /** 当前开着的 step 号（0 = 无开步）；h.step/finishTurn 按 real-host 形状写 step/end。 */
+  stepSeq: number
   inbox: FakeInbox
   selection: ModelSelection
   steerCalls: UserMessage[]
@@ -106,6 +108,7 @@ function makeAgent({ session, host, selection }: { session: FakeSession; host: W
     id: session.header.id,
     status: 'idle',
     turnSeq: 0,
+    stepSeq: 0,
     inbox: {
       nextStep: [],
       nextTurn: [],
@@ -180,11 +183,14 @@ export interface WindowDirs {
 export interface WindowHostOptions {
   /** 核心配置覆盖（叠在 DEFAULT_CORE 之上）。 */
   config?: Partial<WindowCoreConfig>
+  /** 'pre-fork' = 模拟 DSH < 0.2.3-alpha.4 的旧宿主：无 sessionData/createFromData/readonlyView/
+   *  readEvents（live 读 gated 回退 snapshotEvents），三条执行命令回升级提示。 */
+  hostShape?: 'default' | 'pre-fork'
   dirs?: Partial<WindowDirs>
   clock?: FakeClock
   backend?: FakeBackend
   skills?: SkillEntry[]
-  /** ctx.sessionProjections.snapshot 固定回的投影值（L2 不支持按 session 计算）。 */
+  /** ctx.sessionProjections.getProjections 固定回的投影值（L2 不支持按 session 计算）。 */
   projection?: PressureView
   /** ctx.tokenMeter.contextPressure 固定回的投影值。 */
   tokenMeter?: PressureView
@@ -266,6 +272,8 @@ export interface WindowHost {
   question(options?: QuestionOptions): { request: QuestionRequestView; promise: Promise<unknown> }
   assistant(agent?: FakeAgent, inputEvent?: FakeEvent): void
   step(agent?: FakeAgent, options?: { turn?: number; step?: number }): void
+  /** 闭合当前开着的 step（real-host 形状：step/end 在下一步的领取与 step/start 之前）。 */
+  stepEnd(agent?: FakeAgent, options?: { turn?: number; step?: number }): void
   turnStart(agent?: FakeAgent): void
   close(): Promise<void>
 }
@@ -294,6 +302,7 @@ export async function createWindowHost(options: WindowHostOptions = {}): Promise
   const services = createHostServices({
     clock, config, dirs, skills: options.skills,
     projection: options.projection, tokenMeter: options.tokenMeter,
+    preFork: options.hostShape === 'pre-fork',
   })
   const base = createFakeCtx({ projection: options.projection, tokenMeter: options.tokenMeter, logger })
   // Object.assign 返回交叉类型：fake ctx 的事件面 + 宿主服务面（llm 等由此在类型上就位）。
@@ -407,9 +416,21 @@ export async function createWindowHost(options: WindowHostOptions = {}): Promise
   }
 
   function claimNext(agent: FakeAgent, { turn = agent.turnSeq, count }: { turn?: number; count?: number } = {}): UserMessage[] {
-    const claimed = [...agent.inbox.nextStep.splice(0)]
-    // 非空：length > 0 的分支内 shift 必有值。
-    if (agent.inbox.nextTurn.length > 0) claimed.push(agent.inbox.nextTurn.shift()!)
+    // 领取型 agent/inbox/spliced（real-host 形状：先清空 next-step、再取一条 next-turn；
+    // 空队列不写事件——userCutAt 的锚定扫描按此合同工作）。
+    const stepTaken = agent.inbox.nextStep.splice(0)
+    if (stepTaken.length > 0) {
+      agent.session.append('agent/inbox/spliced', {
+        target: 'next-step', start: 0, removedCount: stepTaken.length, inserted: [],
+      }, { time: clock.now() })
+    }
+    const turnTaken = agent.inbox.nextTurn.length > 0 ? agent.inbox.nextTurn.shift()! : undefined
+    if (turnTaken !== undefined) {
+      agent.session.append('agent/inbox/spliced', {
+        target: 'next-turn', start: 0, removedCount: 1, inserted: [],
+      }, { time: clock.now() })
+    }
+    const claimed = [...stepTaken, ...(turnTaken !== undefined ? [turnTaken] : [])]
     const take = count === undefined ? claimed : claimed.slice(0, count)
     for (const message of take) {
       ctx.dispatch('agent/inbox/claimed', { agent, message, turn })
@@ -432,12 +453,20 @@ export async function createWindowHost(options: WindowHostOptions = {}): Promise
 
   function finishTurn(agent: FakeAgent, reason = 'completed', { idle = true }: { idle?: boolean } = {}): void {
     const turn = agent.turnSeq
+    if (agent.stepSeq > 0) {
+      agent.session.append('step/end', { turn, step: agent.stepSeq }, { time: clock.now() })
+      agent.stepSeq = 0
+    }
     agent.session.append('turn/end', { turn, reason: { kind: reason } }, { time: clock.now() })
     if (idle) setAgentStatus(agent, 'idle')
   }
 
   function finishAbort(agent: FakeAgent): void {
     const turn = agent.turnSeq
+    if (agent.stepSeq > 0) {
+      agent.session.append('step/end', { turn, step: agent.stepSeq }, { time: clock.now() })
+      agent.stepSeq = 0
+    }
     // 与真实 DSH 同形：/esc 取消的 reason 带 user 原因。
     agent.session.append('turn/end', { turn, reason: { kind: 'aborted', reason: { kind: 'user' } } }, { time: clock.now() })
     setAgentStatus(agent, 'idle')
@@ -530,12 +559,28 @@ export async function createWindowHost(options: WindowHostOptions = {}): Promise
       const actual = (agent ?? findAgent())!
       const t = turn ?? actual.turnSeq
       const s = step ?? 1
+      // real-host 形状：开新步前闭合上一步（多步轮的插话语义依赖 step/end 在位）。
+      if (actual.stepSeq > 0 && actual.stepSeq !== s) {
+        actual.session.append('step/end', { turn: t, step: actual.stepSeq }, { time: clock.now() })
+        actual.stepSeq = 0
+      }
+      actual.stepSeq = s
       actual.session.append('step/start', { turn: t, step: s }, { time: clock.now() })
+    },
+    stepEnd(agent, { turn, step } = {}) {
+      // 缺省取当前 agent：无会话时为 null，append 的 TypeError 与旧行为一致。
+      const actual = (agent ?? findAgent())!
+      const t = turn ?? actual.turnSeq
+      const s = step ?? actual.stepSeq
+      if (actual.stepSeq <= 0) return
+      actual.session.append('step/end', { turn: t, step: s }, { time: clock.now() })
+      actual.stepSeq = 0
     },
     turnStart(agent) {
       // 缺省取当前 agent：无会话时为 null，属性访问的 TypeError 与旧行为一致。
       const actual = (agent ?? findAgent())!
       actual.turnSeq += 1
+      actual.stepSeq = 0
       actual.session.append('turn/start', { turn: actual.turnSeq }, { time: clock.now() })
     },
     async close() {
@@ -597,9 +642,22 @@ export interface HostServicesState {
   permissionValues: Map<string, string>
   currentPreset: string
   createError: Error | null
+  createFromDataError: Error | null
   resumeError: Error | null
   openError: Error | null
   listError: Error | null
+}
+
+/** fake ctx.sessionData：只实现 open('read')（family 成员一次打开，含 fork 源）。 */
+export interface FakeSessionDataService {
+  open(id: string, options: { mode: string }): Promise<unknown>
+}
+
+/** ctx.agents.createFromData 的参数（session controller 的使用面）。 */
+export interface CreateFromDataArgs {
+  mode?: string
+  agentOptions?: CreateAgentArgs['agentOptions']
+  setup?: CreateAgentArgs['setup']
 }
 
 /** ctx.agents.create 的参数（session controller 的使用面）。 */
@@ -623,6 +681,8 @@ export interface ResumeAgentArgs {
 /** fake ctx.agents：HostContext 合同的 create/resume/turnBoundaryOf + fake 的 get(id) 查询面。 */
 export interface FakeAgentsService {
   create(args: CreateAgentArgs): Promise<AgentHandle>
+  /** 宿主分叉接口上层（pre-fork 宿主构造后删除）。 */
+  createFromData?(data: unknown, args: CreateFromDataArgs): Promise<AgentHandle>
   resume(args: ResumeAgentArgs): Promise<AgentHandle>
   get(id: string): FakeAgent | null
   // 与真实 DSH 投影同形：turn/start 置 openTurnStartSeq = seq、turn/end 置 null；
@@ -663,6 +723,10 @@ export interface FakeHostServices {
   skills: { list(): Promise<SkillEntry[]> }
   agents: FakeAgentsService
   sessionPersistence: FakePersistenceService
+  /** fake ctx.sessionData（open('read') 从同源存储构造只读数据视图）。 */
+  sessionData: FakeSessionDataService
+  /** ctx.get('sessionData')：宿主分叉接口的可选服务（pre-fork 宿主不提供）。 */
+  get?(name: string): unknown
   permissionPresets: FakePermissionPresetsService
   workingDirectory: WorkingDirectoryService
   llm: FakeLlmService
@@ -698,6 +762,7 @@ export interface CreateAgentOptions {
   meta?: { parentSession?: string; agentPreset?: string }
   seed?: FakeSessionEvent[]
   inheritedEventCount?: number
+  preFork?: boolean
 }
 
 interface HostServicesDeps {
@@ -707,9 +772,10 @@ interface HostServicesDeps {
   skills?: SkillEntry[]
   projection?: PressureView
   tokenMeter?: PressureView
+  preFork: boolean
 }
 
-function createHostServices({ clock, config, dirs, skills, projection, tokenMeter }: HostServicesDeps): HostServices {
+function createHostServices({ clock, config, dirs, skills, projection, tokenMeter, preFork }: HostServicesDeps): HostServices {
   const state: HostServicesState = {
     host: null,
     agents: new Map(),
@@ -731,6 +797,7 @@ function createHostServices({ clock, config, dirs, skills, projection, tokenMete
     permissionValues: new Map(),
     currentPreset: config.permissionPreset ?? 'workspace-write',
     createError: null,
+    createFromDataError: null,
     resumeError: null,
     openError: null,
     listError: null,
@@ -739,7 +806,7 @@ function createHostServices({ clock, config, dirs, skills, projection, tokenMete
   function attach(host: WindowHost): void { state.host = host }
 
   function addSession({ id, cwd = dirs.startCwd, origin = 'main', createdAt = clock.now() }: AddSessionOptions): FakeSession {
-    const session = createFakeSession({ id, cwd, origin, clock, header: { createdAt } })
+    const session = createFakeSession({ id, cwd, origin, clock, header: { createdAt }, preFork })
     state.sessions.set(id, session)
     state.snapshots.push({ id, header: session.header })
     return session
@@ -860,6 +927,46 @@ function createHostServices({ clock, config, dirs, skills, projection, tokenMete
           },
         }
       },
+      async createFromData(data: unknown, args: {
+        mode?: string
+        agentOptions?: CreateAgentArgs['agentOptions']
+        setup?: CreateAgentArgs['setup']
+      }) {
+        if (state.createFromDataError !== null) throw state.createFromDataError
+        // data = 宿主 fork 返回的子数据视图（fakeFork 形状）：readEvents 取完整子日志。
+        const view = data as {
+          header?: { id?: string; cwd?: string; parentSession?: string; agentPreset?: string }
+          inheritedEventCount?: number
+          readEvents?(): Promise<FakeSessionEvent[]>
+        }
+        const events = typeof view.readEvents === 'function' ? await view.readEvents() : []
+        const id = view.header?.id ?? `session-${state.agents.size + 1}`
+        const agent = createAgent({
+          id,
+          cwd: view.header?.cwd ?? dirs.startCwd,
+          agentOptions: args.agentOptions ?? {},
+          meta: {
+            ...(view.header?.parentSession !== undefined ? { parentSession: view.header.parentSession } : {}),
+            ...(view.header?.agentPreset !== undefined ? { agentPreset: view.header.agentPreset } : {}),
+          },
+          seed: events.map(event => ({ ...event })),
+          inheritedEventCount: view.inheritedEventCount ?? 0,
+        })
+        if (typeof args.setup === 'function') {
+          state.setupCalls.push(id)
+          await args.setup({}, agent)
+        }
+        let disposed = false
+        return {
+          agent,
+          async dispose() {
+            if (disposed) return
+            disposed = true
+            state.disposeCalls.push(id)
+            state.agents.delete(id)
+          },
+        }
+      },
       async resume(args) {
         if (state.resumeError !== null) throw state.resumeError
         const id = args.resumeSessionId
@@ -893,6 +1000,36 @@ function createHostServices({ clock, config, dirs, skills, projection, tokenMete
         return { openTurnStartSeq, lastTurn }
       },
     },
+    sessionData: {
+      async open(id: string, { mode }: { mode: string }) {
+        // 与 ctx.sessionPersistence 同源的 fake 存储；只实现 read（family 成员一次打开）。
+        if (mode !== 'read') throw new Error(`fake sessionData.open only supports read, got ${mode}`)
+        if (state.openError !== null) throw state.openError
+        const session = state.sessions.get(id)
+        if (session === undefined) {
+          const error = new Error(`session not found: ${id}`)
+          error.name = 'SessionPersistenceNotFoundError'
+          throw error
+        }
+        const events = session.events.map(event => ({ ...event }))
+        return {
+          header: {
+            id,
+            cwd: session.header.cwd,
+            createdAt: session.header.createdAt,
+            parentSession: session.header.parentSession,
+            agentPreset: session.header.agentPreset,
+            origin: session.header.origin,
+            delegationDepth: session.header.delegationDepth,
+          },
+          inheritedEventCount: session.inheritedEventCount,
+          readEvents: async () => events.map(event => ({ ...event })),
+          fork: (childId: string, options: { at: number; meta?: Record<string, unknown> }) =>
+            fakeFork({ id, events, header: session.header }, childId, options),
+        }
+      },
+    },
+    ...(preFork ? {} : { get: (name: string): unknown => (name === 'sessionData' ? (ctx as unknown as { sessionData: unknown }).sessionData : undefined) }),
     sessionPersistence: {
       async list() {
         if (state.listError !== null) throw state.listError
@@ -962,15 +1099,20 @@ function createHostServices({ clock, config, dirs, skills, projection, tokenMete
       },
     },
     sessionProjections: projection === undefined ? ctxProjectionStub() : {
-      snapshot: () => projection,
+      getProjections: () => projection,
     },
     tokenMeter: tokenMeter === undefined ? ctxTokenMeterStub() : {
       contextPressure: () => tokenMeter,
     },
   }
 
+  // pre-fork（DSH < 0.2.3-alpha.4）：剔除宿主分叉接口上层——forkHostCapable 探测不到 → 升级提示。
+  if (preFork) {
+    delete (ctx.agents as unknown as Record<string, unknown>).createFromData
+  }
+
   function ctxProjectionStub() {
-    return { snapshot: () => ({ values: {} }) }
+    return { getProjections: () => ({ values: {} }) }
   }
   function ctxTokenMeterStub() {
     return { contextPressure: () => undefined }

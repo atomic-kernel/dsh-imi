@@ -12,16 +12,19 @@ import { MruStore, recentSessions, mruPath, type RecentSession } from '../window
 import { createDisplayPrefs, type DisplayPrefs } from '../window/display-prefs.js'
 import {
   error, invalidDir, loadFailed, notFound, ok, precheckFailed,
-  running, same, usage, createFailed, firstMessage, familyTooLarge, outOfRange, noSession, WARN,
+  running, same, usage, createFailed, firstMessage, familyTooLarge, outOfRange, noSession, upgradeRequired, WARN,
   type SessionResult,
 } from './results.js'
 import { precheckResumable, type PersistenceLike } from './precheck.js'
 import {
-  buildSeed, buildTree, clampRange, computeFamily, fullCopyTarget, recordedPresetOf, rewindCandidates, rewindTarget,
+  assistantCutAt, buildTree, clampRange, computeFamily, recordedPresetOf, rewindCandidates, userCutAt,
   type FamilyEvent, type FamilyMember, type TreeModel,
 } from './family.js'
 import { digestTitle, sessionName } from './title.js'
-import type { Agent, AgentHandle, HostContext, Logger, ModelSelection, SessionReadHandle } from '../host.js'
+import type {
+  Agent, AgentHandle, HostContext, Logger, ModelSelection, SessionDataView,
+  SessionDataServiceView, SessionReadHandle,
+} from '../host.js'
 import type { Core } from '../output/machine.js'
 import type { RenderPrefs } from '../output/render.js'
 
@@ -105,6 +108,9 @@ export interface SessionController {
    *  ctx.agents.turnBoundaryOf(agent.session).openTurnStartSeq !== null。
    *  读取失败、宿主无该投影、返回 undefined 一律按 false（与 isRunning 的「失败按 running」方向相反）。 */
   inTurn(): boolean
+  /** /pending 依赖的宿主投影 ctx.agents.turnBoundaryOf 是否存在（DSH ≥ 0.2.2-alpha.2）。
+   *  缺席时 /pending 回升级提示，而不是落进「当前没有运行中的回合」——那句话会让人以为是时机问题。 */
+  pendingSupported(): boolean
   ensureSession(): Promise<Agent>
   prepareNew(rawPath: string | undefined): Promise<SessionResult>
   resume(rawTarget: string): Promise<SessionResult>
@@ -227,13 +233,16 @@ export function createSessionController(
     const selection = safe(() => state.active!.agent.model.current(), null)
     const provider = safeString(selection?.provider)
     const model = safeString(selection?.model)
-    return provider && model ? { provider, model } : null
+    // 老版 DSH 的 agent 上没有 model：读取抛错，回退到本窗口保存的模型设置。
+    // 局限：用户没设过模型、或模型由 preset 决定时，老版上仍显示 `--`（宿主没有别处可读当前模型）。
+    return provider && model ? { provider, model } : state.settings.model
   }
 
   function displayEffort(): string | null {
     if (state.active === null) return state.settings.effort
     const selection = safe(() => state.active!.agent.model.current(), null)
-    return safeString(selection?.reasoningEffort)
+    // 同 displayRoute：老版 DSH 读不到 agent.model 时回退到本窗口保存的 effort。
+    return safeString(selection?.reasoningEffort) ?? state.settings.effort
   }
 
   function displayPermission(): string | null {
@@ -266,6 +275,11 @@ export function createSessionController(
       const boundary = ctx.agents.turnBoundaryOf(agent.session)
       return boundary !== undefined && boundary.openTurnStartSeq !== null
     }, false)
+  }
+
+  /** 探测 /pending 依赖的宿主投影是否存在；只看方法在不在，不读会话状态。 */
+  function pendingSupported(): boolean {
+    return typeof ctx.agents?.turnBoundaryOf === 'function'
   }
 
   /** create/resume 的 live fallback：宿主校验不支持/失败时本次省略 effort。 */
@@ -568,7 +582,7 @@ export function createSessionController(
   async function eventsOfRow(row: RecentSession): Promise<readonly FamilyEvent[] | null> {
     if (row.current === true && state.active !== null) {
       try {
-        return snapshotLiveEvents('sessions name')
+        return (await readLiveSource('sessions name')).events
       } catch (error_) {
         warn(`dsh-imi: live log for "${row.id}" name failed: ${reasonOf(error_)}`)
       }
@@ -724,21 +738,81 @@ export function createSessionController(
     return state.active.id ?? safeString(safe(() => state.active!.agent.session.id, null))
   }
 
-  /** live 事件快照（含继承前缀）：snapshotEvents() 优先、events 兜底（TUI 同款探测），
-   * 校验 seq = 下标的宿主合同。 */
-  function snapshotLiveEvents(label: string): FamilyEvent[] {
+  /** ctx.get('sessionData')（可选注入，与 /cua 的 configEditor 访问法相同）。 */
+  function sessionDataOf(): SessionDataServiceView | undefined {
+    const getter = (ctx as unknown as { get?: (name: string) => unknown }).get
+    return safe(() => getter?.('sessionData') as SessionDataServiceView | undefined, undefined)
+  }
+
+  /**
+   * 宿主分叉接口（DSH ≥ 0.2.3-alpha.4）：live readonlyView().fork + agents.createFromData +
+   * sessionData.open 三者齐备。缺任一 → /rewind <n>、/tree、/fork 回 upgrade-required；
+   * /rewind 列表与 /trees 渲染不做此探测（它们不依赖分叉接口）。
+   * 注：sessionData.open 实际仅 /tree 需要——为「一次探测覆盖三条命令」而对 rewind/fork 有意收严；
+   * 核心 array data 的 fork 方法存在但调用即抛 SESSION_DATA_SERVICE_UNAVAILABLE，typeof 探测
+   * 挡不住它，真实 profile 里靠 sessionData 探测组合挡住（有意设计）。
+   */
+  function forkHostCapable(): boolean {
+    if (state.active === null) return false
+    return safe(() => {
+      const session = state.active!.agent.session as unknown as { readonlyView?: () => unknown }
+      const view = typeof session.readonlyView === 'function'
+        ? session.readonlyView() as SessionDataView | undefined
+        : undefined
+      return typeof view?.fork === 'function'
+        && typeof ctx.agents.createFromData === 'function'
+        && typeof sessionDataOf()?.open === 'function'
+    }, false)
+  }
+
+  /** live 源（含继承前缀）：readEvents()（非 deprecated 异步读）→ 缺失时 gated 回退
+   *  snapshotEvents()（deprecated 例外：AGENTS.md 原则 4 的「运行时探测 + 老接口替代」，
+   *  仅 DSH < 0.2.3-alpha.4 宿主可达；两版目标宿主都走新接口）+ readonlyView() 作 fork
+   *  数据源。读取失败抛错由调用方映射。 */
+  async function readLiveSource(label: string): Promise<{
+    id: string
+    events: FamilyEvent[]
+    cut: number
+    member: FamilyMember
+    header: { agentPreset?: unknown } | undefined
+    data: SessionDataView | undefined
+  }> {
     if (state.active === null) throw new Error(`${label}: no active session`)
-    const session = state.active.agent.session as unknown as {
+    const id = currentSessionId()
+    if (id === null) throw new Error(`${label}: no active session`)
+    const agent = state.active.agent
+    const session = agent.session as unknown as {
+      readEvents?: () => Promise<readonly unknown[]>
       snapshotEvents?: () => unknown
-      events?: unknown
+      readonlyView?: () => unknown
     }
-    let raw: unknown
-    if (typeof session.snapshotEvents === 'function') {
-      raw = safe(() => session.snapshotEvents?.(), undefined)
-    }
-    if (!Array.isArray(raw)) raw = session.events
+    // 读取链：readEvents()（新接口）→ snapshotEvents()（deprecated 例外，gated）。
+    const raw = typeof session.readEvents === 'function'
+      ? await session.readEvents()
+      : safe(() => session.snapshotEvents?.(), undefined)
     if (!Array.isArray(raw)) throw new Error(`${label}: live session log unavailable`)
-    return toFamilyEvents(raw, `${label}: live log`)
+    const events = toFamilyEvents(raw, `${label}: live log`)
+    const header = agent.session.header
+    const data = typeof session.readonlyView === 'function'
+      ? session.readonlyView() as SessionDataView | undefined
+      : undefined
+    return {
+      id,
+      events,
+      cut: liveCutOf(agent),
+      member: {
+        id,
+        // cwd 沿用 displayCwd() 口径（header → workingDirectory → state.cwd 回退链）。
+        cwd: displayCwd() ?? undefined,
+        createdAt: header?.createdAt,
+        parentSession: safeString(header?.parentSession) ?? undefined,
+        origin: safeString(header?.origin) ?? undefined,
+        delegationDepth: header?.delegationDepth,
+        agentPreset: safeString(header?.agentPreset) ?? undefined,
+      },
+      header,
+      data,
+    }
   }
 
   function toFamilyEvents(events: readonly unknown[], label: string): FamilyEvent[] {
@@ -760,7 +834,8 @@ export function createSessionController(
     return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0
   }
 
-  /** 读一条持久化会话（open('read') → read → close）；失败抛错由调用方映射文案。 */
+  /** 读一条持久化会话（open('read') → read → close）；失败抛错由调用方映射文案。
+   *  /sessions 名称与旧宿主 /trees 渲染回退共用。 */
   async function readPersistedSession(id: string): Promise<{
     events: FamilyEvent[]
     cut: number
@@ -799,6 +874,44 @@ export function createSessionController(
     }
   }
 
+  /** 家族成员一次打开：sessionData 可用 → open('read')，readEvents 喂 family 渲染、返回的
+   *  data 留作 /tree 的 fork 源（渲染与 fork 共用一次打开，避免双读）；sessionData 缺失
+   *  （旧宿主）→ readPersistedSession 回退（渲染够用；fork 已被 forkHostCapable 拦截）。
+   *  open 的读开数据是 open 时的快照、不持句柄，无需 close。失败抛错由调用方映射。 */
+  async function openMemberData(id: string): Promise<{
+    events: FamilyEvent[]
+    cut: number
+    member: FamilyMember
+    data: SessionDataView | undefined
+  }> {
+    const sessionData = sessionDataOf()
+    if (sessionData !== undefined && typeof sessionData.open === 'function') {
+      const data = await sessionData.open(id, { mode: 'read' }) as SessionDataView
+      const raw = typeof data.readEvents === 'function' ? await data.readEvents() : undefined
+      if (!Array.isArray(raw)) throw new Error(`session "${id}" log unavailable`)
+      const header = data.header
+      const cut = typeof data.inheritedEventCount === 'number'
+        && Number.isSafeInteger(data.inheritedEventCount) && data.inheritedEventCount >= 0
+        ? data.inheritedEventCount : 0
+      return {
+        events: toFamilyEvents(raw, `session "${id}" log`),
+        cut,
+        member: {
+          id,
+          cwd: safeString(header?.cwd) ?? undefined,
+          createdAt: header?.createdAt,
+          parentSession: safeString(header?.parentSession) ?? undefined,
+          origin: safeString(header?.origin) ?? undefined,
+          delegationDepth: header?.delegationDepth,
+          agentPreset: safeString(header?.agentPreset) ?? undefined,
+        },
+        data,
+      }
+    }
+    const loaded = await readPersistedSession(id)
+    return { events: loaded.events, cut: loaded.cut, member: loaded.member, data: undefined }
+  }
+
   interface FamilyLoad {
     currentId: string
     members: readonly FamilyMember[]
@@ -807,13 +920,14 @@ export function createSessionController(
     eventsById: Map<string, FamilyEvent[]>
     cutById: Map<string, number>
     headerOf: (id: string) => { agentPreset?: unknown } | undefined
+    /** fork 数据源（live readonlyView / sessionData.open；sessionData 缺失的回退路径无）。 */
+    dataById: Map<string, SessionDataView | undefined>
   }
 
   /** 家族 + 全量日志。list 失败/读取失败抛错；家族超限时不读日志（ids 仍完整，
-   * 调用方先查 family.tooLarge）。 */
-  async function loadFamilyTree(liveEvents: FamilyEvent[]): Promise<FamilyLoad> {
-    const currentId = currentSessionId()
-    if (currentId === null) throw new Error('no active session')
+   *  调用方先查 family.tooLarge）。 */
+  async function loadFamilyTree(live: Awaited<ReturnType<typeof readLiveSource>>): Promise<FamilyLoad> {
+    const currentId = live.id
 
     let snapshots: import('../host.js').SessionSnapshot[] = []
     try {
@@ -843,33 +957,25 @@ export function createSessionController(
       })
     }
     // 当前会话可能未物化（jsonl 首次 append 才落盘）：overlay live header。
-    if (!memberById.has(currentId) && state.active !== null) {
-      const header = state.active.agent.session.header
-      remember({
-        id: currentId,
-        cwd: displayCwd() ?? undefined,
-        createdAt: header?.createdAt,
-        parentSession: safeString(header?.parentSession) ?? undefined,
-        origin: safeString(header?.origin) ?? undefined,
-        delegationDepth: header?.delegationDepth,
-        agentPreset: safeString(header?.agentPreset) ?? undefined,
-      })
-    }
+    remember(live.member)
 
     const family = computeFamily([...memberById.values()], currentId)
     const eventsById = new Map<string, FamilyEvent[]>()
     const cutById = new Map<string, number>()
     const headers = new Map<string, { agentPreset?: unknown } | undefined>()
-    eventsById.set(currentId, liveEvents)
-    cutById.set(currentId, state.active !== null ? liveCutOf(state.active.agent) : 0)
-    headers.set(currentId, state.active !== null ? state.active.agent.session.header : undefined)
+    const dataById = new Map<string, SessionDataView | undefined>()
+    eventsById.set(currentId, live.events)
+    cutById.set(currentId, live.cut)
+    headers.set(currentId, live.header)
+    dataById.set(currentId, live.data)
     if (!family.tooLarge) {
       for (const id of family.ids) {
         if (id === currentId) continue
-        const loaded = await readPersistedSession(id)
+        const loaded = await openMemberData(id)
         eventsById.set(id, loaded.events)
         cutById.set(id, loaded.cut)
         headers.set(id, loaded.member)
+        dataById.set(id, loaded.data)
         remember(loaded.member)
       }
     }
@@ -881,6 +987,7 @@ export function createSessionController(
       eventsById,
       cutById,
       headerOf: id => headers.get(id),
+      dataById,
     }
   }
 
@@ -910,28 +1017,40 @@ export function createSessionController(
   }
 
   /**
-   * rewind/tree 的执行序（与 /resume 的差别：create 前置）：
-   * 计算 seed/路由/preset → 复核 running → ctx.agents.create（失败保留旧会话，
-   * 需求红线）→ 同步切换段（reset → cancel → 释放）→ attach 新 → cwd/mru。
-   * 旧会话 dispose 失败仅 warn：切换已发生，成功回执照发（对 resume 的
-   * warnings→ERROR 约定的有意偏离——报错会与可见状态自相矛盾）。
+   * 新分支的宿主两层调用（rewind/tree/fork 共用）：data.fork（resolve 即写存储）→
+   * createFromData（mode:'create' 统一两版；0.4 忽略但接受）。失败抛错由调用方映射
+   * create-failed——两步失败窗口（孤儿子会话）按需求接受，不做清理。
+   */
+  async function createChildViaFork(args: {
+    source: SessionDataView
+    childId: string
+    at: number
+    meta: { parentSession: string; agentPreset?: string }
+    agentOptions: Record<string, unknown>
+    setup?: (agentCtx: unknown, agentView: unknown) => Promise<void> | void
+  }): Promise<AgentHandle> {
+    const child = await args.source.fork!(args.childId, { at: args.at, meta: { ...args.meta } })
+    return await ctx.agents.createFromData!(child, {
+      mode: 'create',
+      agentOptions: args.agentOptions,
+      ...(args.setup !== undefined ? { setup: args.setup } : {}),
+    })
+  }
+
+  /**
+   * rewind/tree 的执行序（与 /resume 的差别：create 前置）：路由/preset → 复核 running →
+   * 宿主 fork + createFromData（失败保留旧会话，需求红线）→ 同步切换段（reset → cancel →
+   * 释放）→ attach 新 → cwd/mru。旧会话 dispose 失败仅 warn：切换已发生，成功回执照发
+   * （对 resume 的 warnings→ERROR 约定的有意偏离——报错会与可见状态自相矛盾）。
    */
   async function executeBranchCreate(args: {
-    sourceEvents: FamilyEvent[]
-    sourceId: string
+    source: { id: string; data: SessionDataView }
+    at: number
     sourceCwd: string
-    target: { boundary: number; closeTurn?: number }
     presetId: string | undefined
     receipt: 'message' | 'reply'
     restoreText: string | undefined
   }): Promise<SessionResult> {
-    let seedPlan: { seed: FamilyEvent[]; inheritedEventCount: number }
-    try {
-      seedPlan = buildSeed(args.sourceEvents, args.target)
-    } catch (error_) {
-      warn(`dsh-imi: build branch seed failed: ${reasonOf(error_)}`)
-      return createFailed(reasonOf(error_))
-    }
     const route = await liveRouteOptions()
     const agentOptions = route !== null ? route : await buildAgentOptions(state.settings)
     if (isRunning()) return running()
@@ -944,7 +1063,7 @@ export function createSessionController(
     const childId = randomUUID()
     const setup = async (agentCtx: unknown, agentView: unknown): Promise<void> => {
       const agent = agentView as Agent
-      // 1) 钉当前会话的模型路由：seed 前缀里的 model 记录可能早于切口（TUI 同款）。
+      // 1) 钉当前会话的模型路由：继承前缀里的 model 记录可能早于切口。
       if (route !== null) {
         try {
           agent.model.select(route)
@@ -964,15 +1083,13 @@ export function createSessionController(
 
     let handle: AgentHandle
     try {
-      handle = await ctx.agents.create({
-        sessionId: childId,
-        seed: seedPlan.seed,
-        inheritedEventCount: seedPlan.inheritedEventCount,
+      handle = await createChildViaFork({
+        source: args.source.data,
+        childId,
+        at: args.at,
         meta: {
-          cwd: args.sourceCwd,
-          parentSession: args.sourceId,
-          isSeeded: true,
-          ...(presetOptions.agentPreset !== undefined ? { agentPreset: presetOptions.agentPreset } : {}),
+          parentSession: args.source.id,
+          ...(presetOptions.agentPreset !== undefined ? { agentPreset: presetOptions.agentPreset as string } : {}),
         },
         agentOptions,
         setup,
@@ -1024,41 +1141,42 @@ export function createSessionController(
 
   async function listRewind(): Promise<SessionResult> {
     if (state.active === null) return noSession()
-    let events: FamilyEvent[]
+    let live: Awaited<ReturnType<typeof readLiveSource>>
     try {
-      events = snapshotLiveEvents('listRewind')
+      live = await readLiveSource('listRewind')
     } catch (error_) {
-      warn(`dsh-imi: snapshot live log failed: ${reasonOf(error_)}`)
+      warn(`dsh-imi: read live log failed: ${reasonOf(error_)}`)
       return error(reasonOf(error_))
     }
-    const { items, more } = rewindCandidates(events)
+    const { items, more } = rewindCandidates(live.events)
     return ok({ items: items.map(item => item.preview), more })
   }
 
   async function rewind(index: number): Promise<SessionResult> {
     if (state.active === null) return noSession()
+    if (!forkHostCapable()) return upgradeRequired()
     if (!Number.isSafeInteger(index) || index < 0) return notFound(String(index))
     if (isRunning()) return running()
     const sourceId = currentSessionId()
     if (sourceId === null) return createFailed(CREATE_FAILED)
-    let events: FamilyEvent[]
+    let live: Awaited<ReturnType<typeof readLiveSource>>
     try {
-      events = snapshotLiveEvents('rewind')
+      live = await readLiveSource('rewind')
     } catch (error_) {
-      warn(`dsh-imi: snapshot live log failed: ${reasonOf(error_)}`)
+      warn(`dsh-imi: read live log failed: ${reasonOf(error_)}`)
       return createFailed(reasonOf(error_))
     }
-    const { items } = rewindCandidates(events)
+    const { items } = rewindCandidates(live.events)
     const candidate = items[index]
     if (candidate === undefined) return notFound(String(index))
-    const target = rewindTarget(events, candidate.seq)
-    if (target.boundary < 0) return firstMessage()
+    if (live.data === undefined) return createFailed(CREATE_FAILED) // forkHostCapable 后不可达；防御
+    const at = userCutAt(live.events, candidate.seq)
+    if (at < 0) return firstMessage() // 预过滤后不可达；防御保留
     return executeBranchCreate({
-      sourceEvents: events,
-      sourceId,
+      source: { id: sourceId, data: live.data },
+      at,
       sourceCwd: displayCwd() ?? state.cwd,
-      target,
-      presetId: recordedPresetOf(state.active.agent.session.header, events),
+      presetId: recordedPresetOf(live.header, live.events),
       receipt: 'message',
       restoreText: candidate.fullText !== '' ? candidate.fullText : undefined,
     })
@@ -1066,62 +1184,48 @@ export function createSessionController(
 
   async function forkSession(): Promise<SessionResult> {
     if (state.active === null) return noSession()
+    if (!forkHostCapable()) return upgradeRequired()
     if (isRunning()) return running()
     const sourceId = currentSessionId()
     if (sourceId === null) return createFailed(CREATE_FAILED)
-    let events: FamilyEvent[]
+    let live: Awaited<ReturnType<typeof readLiveSource>>
     try {
-      events = snapshotLiveEvents('fork')
+      live = await readLiveSource('fork')
     } catch (error_) {
-      warn(`dsh-imi: snapshot live log failed: ${reasonOf(error_)}`)
+      warn(`dsh-imi: read live log failed: ${reasonOf(error_)}`)
       return createFailed(reasonOf(error_))
     }
-    const sourceCwd = displayCwd() ?? state.cwd
-    const presetId = recordedPresetOf(state.active.agent.session.header, events)
     const route = await liveRouteOptions()
     const agentOptions = route !== null ? route : await buildAgentOptions(state.settings)
     if (isRunning()) return running()
-    const presetOptions = await presetOptionsFor(presetId)
+    const presetOptions = await presetOptionsFor(recordedPresetOf(live.header, live.events))
     if (isRunning()) return running()
     const presetSetup = typeof presetOptions.setup === 'function'
       ? presetOptions.setup as (agentCtx: unknown, agent: unknown) => Promise<void> | void
       : undefined
+    // 快照语义：整条日志末事件为 at（空日志 → -1 → 宿主 fork 抛 INVALID_BOUNDARY → 分叉失败）；
+    // setup 只挂 preset（不清 inbox——副本保留待领取输入；不重钉路由——整条日志已复制）。
+    if (live.data === undefined) return createFailed(CREATE_FAILED) // forkHostCapable 后不可达；防御
     const childId = randomUUID()
-    const seedPlan = events.length > 0 ? buildSeed(events, fullCopyTarget(events)) : null
     let handle: AgentHandle
     try {
-      handle = await ctx.agents.create(
-        seedPlan === null
-          ? {
-              sessionId: childId,
-              meta: {
-                cwd: sourceCwd,
-                parentSession: sourceId,
-                ...(presetOptions.agentPreset !== undefined ? { agentPreset: presetOptions.agentPreset } : {}),
-              },
-              agentOptions,
-              ...(presetSetup !== undefined ? { setup: presetSetup } : {}),
-            }
-          : {
-              sessionId: childId,
-              seed: seedPlan.seed,
-              inheritedEventCount: seedPlan.inheritedEventCount,
-              meta: {
-                cwd: sourceCwd,
-                parentSession: sourceId,
-                isSeeded: true,
-                ...(presetOptions.agentPreset !== undefined ? { agentPreset: presetOptions.agentPreset } : {}),
-              },
-              agentOptions,
-              ...(presetSetup !== undefined ? { setup: presetSetup } : {}),
-            },
-      )
+      handle = await createChildViaFork({
+        source: live.data,
+        childId,
+        at: live.events.length - 1,
+        meta: {
+          parentSession: sourceId,
+          ...(presetOptions.agentPreset !== undefined ? { agentPreset: presetOptions.agentPreset as string } : {}),
+        },
+        agentOptions,
+        ...(presetSetup !== undefined ? { setup: presetSetup } : {}),
+      })
     } catch (error_) {
       warn(`dsh-imi: fork session failed: ${reasonOf(error_)}`)
       return createFailed(reasonOf(error_))
     }
-    // 快照语义：立即释放句柄，会话留存持久化；不切换前台、不动 cwd、不 touch
-    // MRU（副本从未被使用，createdAt 排序已让它出现在 /sessions 顶部附近）。
+    // 立即释放句柄，会话留存持久化；不切换前台、不动 cwd、不 touch MRU
+    // （副本从未被使用，createdAt 排序已让它出现在 /sessions 顶部附近）。
     try {
       await handle.dispose()
     } catch (error_) {
@@ -1132,17 +1236,18 @@ export function createSessionController(
 
   async function treeList(): Promise<SessionResult> {
     if (state.active === null) return noSession()
-    let liveEvents: FamilyEvent[]
+    let live: Awaited<ReturnType<typeof readLiveSource>>
     try {
-      liveEvents = snapshotLiveEvents('treeList')
+      live = await readLiveSource('treeList')
     } catch (error_) {
-      warn(`dsh-imi: snapshot live log failed: ${reasonOf(error_)}`)
+      warn(`dsh-imi: read live log failed: ${reasonOf(error_)}`)
       return error(reasonOf(error_))
     }
     let load: FamilyLoad
     try {
-      load = await loadFamilyTree(liveEvents)
+      load = await loadFamilyTree(live)
     } catch (error_) {
+      warn(`dsh-imi: load family tree failed: ${reasonOf(error_)}`)
       return error(reasonOf(error_))
     }
     if (load.family.tooLarge) return familyTooLarge(load.family.count)
@@ -1162,18 +1267,19 @@ export function createSessionController(
 
   async function treeRewind(lineNo: number): Promise<SessionResult> {
     if (state.active === null) return noSession()
+    if (!forkHostCapable()) return upgradeRequired()
     if (!Number.isSafeInteger(lineNo) || lineNo < 0) return notFound(String(lineNo))
     if (isRunning()) return running()
-    let liveEvents: FamilyEvent[]
+    let live: Awaited<ReturnType<typeof readLiveSource>>
     try {
-      liveEvents = snapshotLiveEvents('treeRewind')
+      live = await readLiveSource('treeRewind')
     } catch (error_) {
-      warn(`dsh-imi: snapshot live log failed: ${reasonOf(error_)}`)
+      warn(`dsh-imi: read live log failed: ${reasonOf(error_)}`)
       return createFailed(reasonOf(error_))
     }
     let load: FamilyLoad
     try {
-      load = await loadFamilyTree(liveEvents)
+      load = await loadFamilyTree(live)
     } catch (error_) {
       warn(`dsh-imi: load family tree failed: ${reasonOf(error_)}`)
       return createFailed(reasonOf(error_))
@@ -1184,17 +1290,19 @@ export function createSessionController(
     const row = model.rows[lineNo]
     if (row === undefined || row.line !== lineNo) return notFound(String(lineNo))
     const sourceEvents = load.eventsById.get(row.session)
-    if (sourceEvents === undefined) return createFailed(CREATE_FAILED)
-    const target = rewindTarget(sourceEvents, row.seq)
-    if (target.boundary < 0) return firstMessage()
+    const sourceData = load.dataById.get(row.session)
+    if (sourceEvents === undefined || sourceData === undefined) return createFailed(CREATE_FAILED)
+    const at = row.kind === 'u'
+      ? userCutAt(sourceEvents, row.seq)
+      : assistantCutAt(sourceEvents, row.seq)
+    if (at < 0) return firstMessage()
     const sourceCwd = row.session === load.currentId
       ? displayCwd() ?? state.cwd
       : safeString(load.memberOf(row.session)?.cwd) ?? state.cwd
     return executeBranchCreate({
-      sourceEvents,
-      sourceId: row.session,
+      source: { id: row.session, data: sourceData },
+      at,
       sourceCwd,
-      target,
       presetId: recordedPresetOf(load.headerOf(row.session), sourceEvents),
       receipt: row.kind === 'u' ? 'message' : 'reply',
       restoreText: row.kind === 'u' && row.fullText !== '' ? row.fullText : undefined,
@@ -1223,6 +1331,7 @@ export function createSessionController(
     currentAgent: () => state.active?.agent ?? null,
     isRunning,
     inTurn,
+    pendingSupported,
     ensureSession,
     prepareNew,
     resume,

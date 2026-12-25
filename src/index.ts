@@ -26,15 +26,15 @@ import type { HostContext } from './host.js'
 
 export const name = 'dsh-imi'
 
-// bot profile = dsh-base（服务齐全）。全部 required：缺失时插件不加载，
-// 不静默降级成 `--`。
+// bot profile = dsh-base（服务齐全）。除 workingDirectory 外全部 required：缺失时插件不加载，
+// 不静默降级成 `--`。workingDirectory 自 DSH 0.2.1-alpha.2 才有，消费点都是可选访问
+// （header.cwd → workingDirectory → state.cwd 回退链），不列入 inject，老版 DSH 上插件才加载得起来。
 export const inject = [
   'agents',
   'commands',
   'sessionPersistence',
   'sessionProjections',
   'tokenMeter',
-  'workingDirectory',
   'permissionPresets',
   'skills',
   'llm',

@@ -6,9 +6,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import {
-  PREVIEW_LIMIT, buildSeed, buildTree, clampRange, computeFamily, fullCopyTarget,
+  PREVIEW_LIMIT, assistantCutAt, buildTree, clampRange, computeFamily,
   previewOf, recordedPresetOf, renderTreeText,
-  resolveTreeWindow, rewindCandidates, rewindTarget, textOfMessage, turnBoundary,
+  resolveTreeWindow, rewindCandidates, textOfMessage, userCutAt,
 } from '../dist/src/session/family.js'
 import type { FamilyEvent, FamilyMember, TreeLabels, TreeWindowSpec } from '../src/session/family.js'
 
@@ -54,6 +54,20 @@ function builder() {
     toolResult: (name: string, { turn = 1, step = 1 }: StepOptions = {}) =>
       add('tool/result', { turn, step, message: { role: 'tool', source: { kind: 'tool', name } } }),
     preset: (id: string) => add('agent-preset/selected', { agentPreset: id }),
+    claim: (target: 'next-turn' | 'next-step' = 'next-turn', removedCount = 1) =>
+      add('agent/inbox/spliced', { target, start: 0, removedCount, inserted: [] }),
+    compaction: (summaryText: string, id = 'k1', turn: number | null = null) => {
+      add('compaction/start', { compactionId: id, turn })
+      add('compaction/summary', {
+        compactionId: id, summary: [{ type: 'text', text: summaryText }],
+        shadowedRange: { start: 0, end: 0 }, shadowedSeqs: [], shadowedTokenCount: 0, provider: 'p', model: 'm',
+      })
+      add('user/message', {
+        id: `ck${events.length}`, turn, role: 'user',
+        content: [{ type: 'text', text: 'checkpoint' }], source: { kind: 'compact-checkpoint' },
+      })
+      add('compaction/end', { compactionId: id, turn })
+    },
   }
 }
 
@@ -68,108 +82,152 @@ function seedChild(parentEvents: BuilderEvent[], ownEvents: BuilderEvent[]) {
   return { events: fixed, cut: parentEvents.length }
 }
 
-// ---------------------------------------------------------------- turnBoundary
+// ---------------------------------------------------------------- 切口锚定（userCutAt / assistantCutAt）
 
-test('turnBoundary drops the enclosing turn (boundary = turn/start - 1)', () => {
+test('userCutAt: first message of a turn drops the whole turn (turn/start - 1)', () => {
   const b = builder()
-  b.turnStart(1); b.stepStart(1, 1); b.user('one'); b.assistant('a1'); b.stepEnd(1, 1); b.turnEnd(1)
-  b.turnStart(2); b.stepStart(2, 1); b.user('two')
+  b.turnStart(1); b.claim(); b.stepStart(1, 1); b.user('one'); b.assistant('a1'); b.stepEnd(1, 1); b.turnEnd(1)
+  b.turnStart(2); b.claim(); b.stepStart(2, 1); b.user('two')
   const events = b.events
   const user2 = events.find(event => event.type === 'user/message' && firstText(event) === 'two')
   assert.ok(user2) // 上一行 b.user('two') 已追加
-  assert.equal(turnBoundary(events, user2.seq), 5) // seq 6 的 turn/start − 1
+  assert.equal(userCutAt(events, user2.seq), events.find(event => event.type === 'turn/start' && event.seq > 5)!.seq - 1)
 })
 
-test('turnBoundary of the log-first turn is -1 (root first turn not rewindable)', () => {
+test('userCutAt: steer message keeps the completed steps before it (previous step/end)', () => {
   const b = builder()
-  b.turnStart(1); b.stepStart(1, 1); b.user('one')
+  b.turnStart(1); b.claim(); b.stepStart(1, 1); b.user('one'); b.assistant('a1'); b.stepEnd(1, 1)
+  b.claim(); b.stepStart(1, 2); b.user('steer'); b.assistant('a2'); b.stepEnd(1, 2); b.turnEnd(1)
+  const events = b.events
+  const steer = events.find(event => event.type === 'user/message' && firstText(event) === 'steer')
+  assert.ok(steer) // 上一行 b.user('steer') 已追加
+  const stepEnd1 = events.find(event => event.type === 'step/end')!
+  assert.equal(userCutAt(events, steer.seq), stepEnd1.seq)
+})
+
+test('userCutAt: pre-step auto-compaction between the claim and step/start still anchors', () => {
+  const b = builder()
+  b.turnStart(1); b.claim(); b.stepStart(1, 1); b.user('one'); b.assistant('a1'); b.stepEnd(1, 1); b.turnEnd(1)
+  b.turnStart(2)
+  b.claim()
+  // pre-step 自动压缩：事务四事件夹在领取簇与 step/start 之间（research §4）。
+  b.add('compaction/start', { compactionId: 'k1', turn: 2 })
+  b.add('compaction/summary', { compactionId: 'k1', summary: [{ type: 'text', text: 'compact' }], shadowedRange: { start: 0, end: 0 }, shadowedSeqs: [], shadowedTokenCount: 0, provider: 'p', model: 'm' })
+  b.add('user/message', { id: 'ck1', turn: 2, role: 'user', content: [{ type: 'text', text: 'checkpoint' }], source: { kind: 'compact-checkpoint' } })
+  b.add('compaction/end', { compactionId: 'k1', turn: 2 })
+  b.stepStart(2, 1); b.user('two')
+  const events = b.events
+  const user2 = events.find(event => event.type === 'user/message' && firstText(event) === 'two')
+  assert.ok(user2) // 上一行 b.user('two') 已追加
+  const turnStart2 = events.find(event => event.type === 'turn/start' && event.seq > 5)!
+  assert.equal(userCutAt(events, user2.seq), turnStart2.seq - 1)
+})
+
+test('userCutAt: dual claim cluster (next-step clear + next-turn take) stops above the run', () => {
+  const b = builder()
+  b.turnStart(1); b.claim(); b.stepStart(1, 1); b.user('one'); b.assistant('a1'); b.stepEnd(1, 1)
+  b.claim('next-step', 2); b.claim('next-turn', 1)
+  b.stepStart(1, 2); b.user('steer'); b.assistant('a2'); b.stepEnd(1, 2); b.turnEnd(1)
+  const events = b.events
+  const steer = events.find(event => event.type === 'user/message' && firstText(event) === 'steer')
+  assert.ok(steer) // 上一行 b.user('steer') 已追加
+  const stepEnd1 = events.find(event => event.type === 'step/end')!
+  assert.equal(userCutAt(events, steer.seq), stepEnd1.seq)
+})
+
+test('userCutAt: turn-stopping window mixed-in events become the anchor (known deviation)', () => {
+  const b = builder()
+  b.turnStart(1); b.claim(); b.stepStart(1, 1); b.user('one'); b.assistant('a1'); b.stepEnd(1, 1); b.turnEnd(1)
+  // turn-stopping await 窗口：workspace/changes 与迟到的入队落在边界与领取簇之间。
+  b.turnStart(2)
+  b.add('workspace/changes', { turn: 2, changes: [] })
+  b.add('agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [{ id: 'late', role: 'user', content: [], source: { kind: 'user' } }] })
+  b.claim()
+  b.stepStart(2, 1); b.user('two')
+  const events = b.events
+  const user2 = events.find(event => event.type === 'user/message' && firstText(event) === 'two')
+  assert.ok(user2) // 上一行 b.user('two') 已追加
+  // 锚 = 领取簇上方第一个非领取事件 = 迟到的入队 splice（混入事件中最低者，workspace/changes 在其上）。
+  const lateEnqueue = events.find(
+    event => event.type === 'agent/inbox/spliced' && Array.isArray((event.data as { inserted?: unknown[] }).inserted)
+      && (event.data as { inserted?: unknown[] }).inserted!.length > 0,
+  )!
+  assert.equal(userCutAt(events, user2.seq), lateEnqueue.seq) // 停在混入事件（多含几条模型不可见事件）
+})
+
+test('userCutAt: minimal log (nothing before the turn) is -1', () => {
+  const b = builder()
+  b.turnStart(1); b.claim(); b.stepStart(1, 1); b.user('one')
   const user = b.events.find(event => event.type === 'user/message')
   assert.ok(user) // 上一行 b.user('one') 已追加
-  assert.equal(turnBoundary(b.events, user.seq), -1)
+  assert.equal(userCutAt(b.events, user.seq), -1)
 })
 
-test('turnBoundary of a between-turns row falls back to the row seq itself', () => {
+test('userCutAt: real-host shape (internal context events before the first turn) is rewindable', () => {
   const b = builder()
-  b.turnStart(1); b.user('one'); b.turnEnd(1)
-  b.user('between', { turn: 0, step: 0 }) // 轮间异步消息
-  b.turnStart(2); b.user('two'); b.turnEnd(2)
-  const between = b.events.find(event => event.type === 'user/message' && firstText(event) === 'between')
-  assert.ok(between) // 上一行 b.user('between', …) 已追加
-  assert.equal(turnBoundary(b.events, between.seq), between.seq)
+  b.add('user/message', { id: 'ctx0', role: 'user', content: [{ type: 'text', text: 'agent instructions' }], source: { kind: 'runtime-context' } })
+  b.add('system/message', { id: 'sys0', message: { role: 'system', content: [] } })
+  b.turnStart(1); b.claim(); b.stepStart(1, 1); b.user('hello')
+  const user = b.events.find(event => event.type === 'user/message' && firstText(event) === 'hello')
+  assert.ok(user) // 上一行 b.user('hello') 已追加
+  const turnStart = b.events.find(event => event.type === 'turn/start')!
+  assert.equal(userCutAt(b.events, user.seq), turnStart.seq - 1)
+  assert.ok(userCutAt(b.events, user.seq) >= 0)
 })
 
-// ---------------------------------------------------------------- rewindTarget
-
-test('rewindTarget: user row drops the whole turn', () => {
+test('userCutAt: two messages claimed by one step share the same cut', () => {
   const b = builder()
-  b.turnStart(1); b.stepStart(1, 1); b.user('one'); b.assistant('a1'); b.stepEnd(1, 1); b.turnEnd(1)
-  b.turnStart(2); b.stepStart(2, 1); b.user('two'); b.assistant('a2'); b.stepEnd(2, 1); b.turnEnd(2)
-  const user2 = b.events.filter(event => event.type === 'user/message')[1]
-  assert.deepEqual(rewindTarget(b.events, user2.seq), { boundary: 5 })
-})
-
-test('rewindTarget: assistant row keeps its enclosing step and closes the turn', () => {
-  const b = builder()
-  b.turnStart(1); b.stepStart(1, 1); b.user('one'); b.assistant('a1'); b.stepEnd(1, 1)
-  b.stepStart(1, 2); b.assistant('a2'); b.toolCall('read'); b.toolResult('read'); b.stepEnd(1, 2)
-  b.stepStart(1, 3); b.assistant('a3'); b.stepEnd(1, 3); b.turnEnd(1)
+  b.turnStart(1)
+  b.claim('next-step', 2) // 一次领取两条
+  b.stepStart(1, 1); b.user('one'); b.user('two'); b.assistant('a1'); b.stepEnd(1, 1); b.turnEnd(1)
   const events = b.events
-  const a2 = events.filter(event => event.type === 'assistant/message')[1]
-  const stepEnd2 = events.filter(event => event.type === 'step/end')[1]
-  assert.deepEqual(rewindTarget(events, a2.seq), { boundary: stepEnd2.seq, closeTurn: 1 })
+  const [one, two] = events.filter(event => event.type === 'user/message')
+  assert.ok(one && two) // 上一行 b.user(...) 已追加
+  assert.equal(userCutAt(events, one.seq), userCutAt(events, two.seq))
+  assert.equal(userCutAt(events, two.seq), events.find(event => event.type === 'turn/start')!.seq - 1)
 })
 
-test('rewindTarget: assistant row followed directly by turn/end keeps through the turn end (no closer)', () => {
-  // 合成形状：该 step 未写 step/end、turn 直接闭合（算法的「先遇 turn/end」分支）。
+test('userCutAt: row without a claim event (malformed) is -1', () => {
   const b = builder()
-  b.turnStart(1); b.stepStart(1, 1); b.user('one')
-  b.assistant('a2')
-  b.turnEnd(1)
+  b.turnStart(1); b.stepStart(1, 1); b.user('no claim')
+  const user = b.events.find(event => event.type === 'user/message')
+  assert.ok(user) // 上一行 b.user('no claim') 已追加
+  assert.equal(userCutAt(b.events, user.seq), -1)
+})
+
+test('assistantCutAt: single-step turn cuts at its step/end', () => {
+  const b = builder()
+  b.turnStart(1); b.claim(); b.stepStart(1, 1); b.user('one'); b.assistant('a1'); b.stepEnd(1, 1); b.turnEnd(1)
   const events = b.events
-  const a2 = events.filter(event => event.type === 'assistant/message')[0]
-  const turnEnd = events.find(event => event.type === 'turn/end')
-  assert.ok(turnEnd) // 上一行 b.turnEnd(1) 已追加
-  assert.deepEqual(rewindTarget(events, a2.seq), { boundary: turnEnd.seq })
+  const a1 = events.find(event => event.type === 'assistant/message')!
+  assert.equal(assistantCutAt(events, a1.seq), events.find(event => event.type === 'step/end')!.seq)
 })
 
-test('rewindTarget: turn/end row keeps through itself', () => {
+test('assistantCutAt: first step of a multi-step turn keeps the whole step (tools included)', () => {
   const b = builder()
-  b.turnStart(1); b.user('one'); b.turnEnd(1, { kind: 'aborted', reason: { kind: 'user' } })
-  const turnEnd = b.events.find(event => event.type === 'turn/end')
-  assert.ok(turnEnd) // 上一行 b.turnEnd(1, …) 已追加
-  assert.deepEqual(rewindTarget(b.events, turnEnd.seq), { boundary: turnEnd.seq })
-})
-
-test('rewindTarget: open-turn tail with no step/end ahead falls back to dropping the turn', () => {
-  const b = builder()
-  b.turnStart(1); b.stepStart(1, 1); b.user('one'); b.assistant('a1'); b.stepEnd(1, 1); b.turnEnd(1)
-  b.turnStart(2); b.stepStart(2, 1); b.user('two'); b.assistant('running')
+  b.turnStart(1); b.claim(); b.stepStart(1, 1); b.user('one'); b.assistant('a1'); b.toolCall('read'); b.toolResult('read'); b.stepEnd(1, 1)
+  b.claim(); b.stepStart(1, 2); b.assistant('a2'); b.stepEnd(1, 2); b.turnEnd(1)
   const events = b.events
-  const aRunning = events.filter(event => event.type === 'assistant/message').at(-1)
-  assert.ok(aRunning) // 上一行 b.assistant('running') 已追加
-  assert.deepEqual(rewindTarget(events, aRunning.seq), { boundary: 5 })
+  const a1 = events.find(event => event.type === 'assistant/message')!
+  const stepEnd1 = events.find(event => event.type === 'step/end')!
+  assert.equal(assistantCutAt(events, a1.seq), stepEnd1.seq)
 })
 
-test('rewindTarget: between-turns guard — a step/end of a later turn is not the cut', () => {
-  // 腐坏形状：assistant 行出现在轮间（真实日志不可达，防御分支）。
+test('assistantCutAt: open tail with no step/end ahead falls back to the log end', () => {
   const b = builder()
-  b.turnStart(1); b.user('one'); b.turnEnd(1)
-  b.assistant('between')
-  b.turnStart(2); b.stepStart(2, 1); b.stepEnd(2, 1); b.turnEnd(2)
+  b.turnStart(1); b.claim(); b.stepStart(1, 1); b.user('one'); b.assistant('running')
   const events = b.events
-  const between = events.find(event => event.type === 'assistant/message')
-  assert.ok(between) // 上一行 b.assistant('between') 已追加
-  // 轮间行：turn 未定义 → 越过 step/end，先遇 turn/start → 回退 turnBoundary（= 自身 seq）
-  assert.deepEqual(rewindTarget(events, between.seq), { boundary: between.seq })
+  const aRunning = events.find(event => event.type === 'assistant/message')!
+  assert.equal(assistantCutAt(events, aRunning.seq), events.length - 1)
 })
 
 // ---------------------------------------------------------------- rewindCandidates
 
 test('rewindCandidates lists newest first and pre-filters the root first turn', () => {
   const b = builder()
-  b.turnStart(1); b.stepStart(1, 1); b.user('first'); b.assistant('a1'); b.stepEnd(1, 1); b.turnEnd(1)
-  b.turnStart(2); b.stepStart(2, 1); b.user('second'); b.turnEnd(2)
-  b.turnStart(3); b.stepStart(3, 1); b.user('third'); b.turnEnd(3)
+  b.turnStart(1); b.claim(); b.stepStart(1, 1); b.user('first'); b.assistant('a1'); b.stepEnd(1, 1); b.turnEnd(1)
+  b.turnStart(2); b.claim(); b.stepStart(2, 1); b.user('second'); b.stepEnd(2, 1); b.turnEnd(2)
+  b.turnStart(3); b.claim(); b.stepStart(3, 1); b.user('third'); b.stepEnd(3, 1); b.turnEnd(3)
   const { items, more } = rewindCandidates(b.events)
   assert.deepEqual(items.map(item => item.preview), ['third', 'second'])
   assert.equal(more, false)
@@ -178,9 +236,9 @@ test('rewindCandidates lists newest first and pre-filters the root first turn', 
 
 test('rewindCandidates caps at 10 and reports more', () => {
   const b = builder()
-  b.turnStart(1); b.stepStart(1, 1); b.user('first'); b.assistant('a'); b.stepEnd(1, 1); b.turnEnd(1)
+  b.turnStart(1); b.claim(); b.stepStart(1, 1); b.user('first'); b.assistant('a'); b.stepEnd(1, 1); b.turnEnd(1)
   for (let i = 2; i <= 12; i++) {
-    b.turnStart(i); b.stepStart(i, 1); b.user(`msg ${i}`); b.stepEnd(i, 1); b.turnEnd(i)
+    b.turnStart(i); b.claim(); b.stepStart(i, 1); b.user(`msg ${i}`); b.stepEnd(i, 1); b.turnEnd(i)
   }
   const { items, more } = rewindCandidates(b.events)
   assert.equal(items.length, 10)
@@ -191,8 +249,8 @@ test('rewindCandidates caps at 10 and reports more', () => {
 
 test('rewindCandidates excludes async sources and joins multi-part text', () => {
   const b = builder()
-  b.turnStart(1); b.stepStart(1, 1); b.user('first'); b.assistant('a1'); b.stepEnd(1, 1); b.turnEnd(1)
-  b.turnStart(2); b.stepStart(2, 1)
+  b.turnStart(1); b.claim(); b.stepStart(1, 1); b.user('first'); b.assistant('a1'); b.stepEnd(1, 1); b.turnEnd(1)
+  b.turnStart(2); b.claim(); b.stepStart(2, 1)
   b.add('user/message', {
     id: 'm1', turn: 2, step: 1, role: 'user',
     content: [{ type: 'text', text: 'part one' }, { type: 'text', text: 'part two' }],
@@ -212,71 +270,12 @@ test('rewindCandidates excludes async sources and joins multi-part text', () => 
 
 test('rewindCandidates keeps a branch session own first turn (inherited prefix precedes)', () => {
   const root = builder()
-  root.turnStart(1); root.stepStart(1, 1); root.user('first'); root.assistant('a1'); root.stepEnd(1, 1); root.turnEnd(1)
+  root.turnStart(1); root.claim(); root.stepStart(1, 1); root.user('first'); root.assistant('a1'); root.stepEnd(1, 1); root.turnEnd(1)
   const own = builder()
-  own.turnStart(1); own.stepStart(1, 1); own.user('branch first')
+  own.turnStart(1); own.claim(); own.stepStart(1, 1); own.user('branch first')
   const { events } = seedChild(root.events, own.events)
   const { items } = rewindCandidates(events)
   assert.deepEqual(items.map(item => item.preview), ['branch first'])
-})
-
-// ---------------------------------------------------------------- buildSeed
-
-test('buildSeed: u-row cut is the bare prefix plus marker (no closer)', () => {
-  const b = builder()
-  b.turnStart(1); b.stepStart(1, 1); b.user('one'); b.assistant('a1'); b.stepEnd(1, 1); b.turnEnd(1)
-  b.turnStart(2); b.stepStart(2, 1); b.user('two')
-  const events = b.events
-  const target = { boundary: 5 }
-  const { seed, inheritedEventCount } = buildSeed(events, target)
-  assert.equal(inheritedEventCount, 6)
-  assert.equal(seed.length, 7)
-  assert.deepEqual(seed.slice(0, 6).map(event => event.seq), [0, 1, 2, 3, 4, 5])
-  const marker = seed[6]
-  assert.equal(marker.type, 'session/end-seed')
-  assert.equal(marker.seq, 6)
-  assert.deepEqual(marker.data, { inherited: true })
-  assert.equal(marker.time, events[5].time)
-})
-
-test('buildSeed: mid-turn cut appends a forked turn/end closer', () => {
-  const b = builder()
-  b.turnStart(1); b.stepStart(1, 1); b.user('one'); b.assistant('a1'); b.stepEnd(1, 1)
-  b.stepStart(1, 2); b.assistant('a2'); b.stepEnd(1, 2)
-  b.stepStart(1, 3); b.assistant('a3'); b.stepEnd(1, 3); b.turnEnd(1)
-  const events = b.events
-  const stepEnd2 = events.filter(event => event.type === 'step/end')[1]
-  const { seed, inheritedEventCount } = buildSeed(events, { boundary: stepEnd2.seq, closeTurn: 1 })
-  assert.equal(inheritedEventCount, stepEnd2.seq + 1)
-  assert.equal(seed.length, stepEnd2.seq + 3)
-  assert.equal(seed[stepEnd2.seq + 1].type, 'session/end-seed')
-  const closer = seed[stepEnd2.seq + 2]
-  assert.equal(closer.type, 'turn/end')
-  assert.equal(closer.seq, stepEnd2.seq + 2)
-  assert.deepEqual(closer.data, { turn: 1, reason: { kind: 'forked' } })
-  assert.equal(closer.time, events[stepEnd2.seq].time)
-})
-
-test('buildSeed keeps an ancestor marker inside the prefix (re-fork of a branch)', () => {
-  const root = builder()
-  root.turnStart(1); root.stepStart(1, 1); root.user('first'); root.assistant('a1'); root.stepEnd(1, 1); root.turnEnd(1)
-  const own = builder()
-  own.turnStart(1); own.stepStart(1, 1); own.user('branch'); own.assistant('b1'); own.stepEnd(1, 1); own.turnEnd(1)
-  const branch = seedChild(root.events, own.events)
-  const { seed, inheritedEventCount } = buildSeed(branch.events, { boundary: branch.events.length - 1 })
-  // 前缀里含有上一代 marker（seq = root 长度），保留；cut 处再补一个新 marker。
-  assert.equal(seed.filter(event => event.type === 'session/end-seed').length, 2)
-  assert.equal(inheritedEventCount, branch.events.length)
-  assert.equal(seed.at(-1)!.type, 'session/end-seed') // 上方已断言 seed 非空
-})
-
-test('fullCopyTarget closes an open tail turn; closed log has no closer', () => {
-  const open = builder()
-  open.turnStart(1); open.stepStart(1, 1); open.user('one'); open.assistant('running')
-  assert.deepEqual(fullCopyTarget(open.events), { boundary: 3, closeTurn: 1 })
-  const closed = builder()
-  closed.turnStart(1); closed.stepStart(1, 1); closed.user('one'); closed.stepEnd(1, 1); closed.turnEnd(1)
-  assert.deepEqual(fullCopyTarget(closed.events), { boundary: 4 })
 })
 
 // ---------------------------------------------------------------- computeFamily
@@ -395,7 +394,7 @@ function exampleFamily() {
   return { model, members }
 }
 
-test('renderTreeText reproduces the requirement §3 example byte-exact (abs 0 -1; line numbers start at 0)', () => {
+test('renderTreeText reproduces the requirement §3 example rows byte-exact (abs 0 -1; the compact-row format is covered below)', () => {
   const { model } = exampleFamily()
   const window = resolveTreeWindow({ mode: 'abs', from: 0, to: Infinity }, model.currentLine, model.totalRows)
   assert.ok(window) // abs 0 -1 覆盖全部行
@@ -549,6 +548,201 @@ test('buildTree: assistant row without text renders （无正文） and stays ad
   const text = renderTreeText(model, { start: 0, end: 1 }, TREE_LABELS)
   assert.ok(text.includes('1  a （无正文）'))
   assert.equal(model.currentLine, 1)
+})
+
+test('buildTree: a row without text previews the tool-call summary (names joined in order)', () => {
+  const b = builder()
+  b.turnStart(1); b.claim(); b.stepStart(1, 1); b.user('one')
+  b.add('assistant/message', {
+    turn: 1, step: 1,
+    message: {
+      role: 'assistant',
+      content: [
+        { type: 'tool-call', id: 'c1', name: 'bash', arguments: '{}' },
+        { type: 'tool-call', id: 'c2', name: 'read', arguments: '{}' },
+        { type: 'tool-call', id: 'c3', name: 'read', arguments: '{}' },
+      ],
+    },
+  })
+  b.stepEnd(1, 1); b.turnEnd(1)
+  const members = [{ id: 'root', cwd: '/w', createdAt: 1, parentSession: undefined }]
+  const model = buildTree({
+    family: computeFamily(members, 'root'),
+    memberOf: id => members.find(m => m.id === id),
+    eventsOf: () => b.events,
+    cutOf: () => 0,
+    currentId: 'root',
+  })
+  assert.equal(model.rows[1]!.preview, 'bash、read、read') // 重复保留、按调用顺序
+  // 无正文无工具调用 → （无正文）
+  const text = renderTreeText(model, { start: 0, end: 1 }, TREE_LABELS)
+  assert.ok(text.includes('1  a bash、read、read'))
+})
+
+test('buildTree: compaction rows render between own rows, take no line numbers, and follow the window', () => {
+  const b = builder()
+  b.turnStart(1); b.claim(); b.stepStart(1, 1); b.user('first'); b.assistant('a1'); b.stepEnd(1, 1); b.turnEnd(1)
+  b.compaction('已压缩 38 行早期对话')
+  b.turnStart(2); b.claim(); b.stepStart(2, 1); b.user('second'); b.assistant('a2'); b.stepEnd(2, 1); b.turnEnd(2)
+  const members = [{ id: 'root', cwd: '/w', createdAt: 1, parentSession: undefined }]
+  const model = buildTree({
+    family: computeFamily(members, 'root'),
+    memberOf: id => members.find(m => m.id === id),
+    eventsOf: () => b.events,
+    cutOf: () => 0,
+    currentId: 'root',
+  })
+  assert.deepEqual(model.rows.map(row => row.line), [0, 1, 2, 3]) // c 不占行号
+  const all = renderTreeText(model, { start: 0, end: 3 }, TREE_LABELS)
+  assert.equal(all, [
+    '会话树（1 个会话）：',
+    '    root · /w · 当前',
+    '      0  u first',
+    '      1  a a1',
+    '         c 已压缩 38 行早期对话',
+    '      2  u second',
+    '      3  a a2 ◀',
+  ].join('\n'))
+  // 窗口只含其跟随行（2..3）→ c 显示；跟随行出窗（0..1）→ c 隐藏。
+  assert.ok(renderTreeText(model, { start: 2, end: 3 }, TREE_LABELS).includes('c 已压缩'))
+  assert.ok(!renderTreeText(model, { start: 0, end: 1 }, TREE_LABELS).includes('c 已压缩'))
+})
+
+test('buildTree: a compaction at the log end follows its preceding own row', () => {
+  const b = builder()
+  b.turnStart(1); b.claim(); b.stepStart(1, 1); b.user('first'); b.assistant('a1'); b.stepEnd(1, 1); b.turnEnd(1)
+  b.compaction('末尾压缩摘要')
+  const members = [{ id: 'root', cwd: '/w', createdAt: 1, parentSession: undefined }]
+  const model = buildTree({
+    family: computeFamily(members, 'root'),
+    memberOf: id => members.find(m => m.id === id),
+    eventsOf: () => b.events,
+    cutOf: () => 0,
+    currentId: 'root',
+  })
+  const compaction = model.display.find(entry => entry.kind === 'c')!
+  assert.equal(compaction.followLine, 1) // 无后继自有行 → 随其前（行 1）
+  const all = renderTreeText(model, { start: 0, end: 1 }, TREE_LABELS)
+  assert.ok(all.includes('1  a a1'))
+  assert.ok(all.includes('c 末尾压缩摘要'))
+  assert.ok(!renderTreeText(model, { start: 0, end: 0 }, TREE_LABELS).includes('c 末尾压缩摘要'))
+})
+
+test('buildTree: failed compaction and prune produce no rows; a compaction below the cut is hidden', () => {
+  const b = builder()
+  b.turnStart(1); b.claim(); b.stepStart(1, 1); b.user('first'); b.assistant('a1'); b.stepEnd(1, 1); b.turnEnd(1)
+  b.add('compaction/start', { compactionId: 'k2', turn: null })
+  b.add('compaction/end', { compactionId: 'k2', turn: null, error: 'model refused' }) // 失败压缩：无 summary
+  b.add('compaction/prune', { shadowedRange: { start: 0, end: 0 }, shadowedSeqs: [], shadowedTokenCount: 0 })
+  b.turnStart(2); b.claim(); b.stepStart(2, 1); b.user('second'); b.stepEnd(2, 1); b.turnEnd(2)
+  const members = [{ id: 'root', cwd: '/w', createdAt: 1, parentSession: undefined }]
+  const model = buildTree({
+    family: computeFamily(members, 'root'),
+    memberOf: id => members.find(m => m.id === id),
+    eventsOf: () => b.events,
+    cutOf: () => 0,
+    currentId: 'root',
+  })
+  assert.equal(model.display.filter(entry => entry.kind === 'c').length, 0)
+  // cut 之下的 summary（继承前缀里）也不显示：branch 的 cut 覆盖 root 的压缩事务。
+  const root = builder()
+  root.turnStart(1); root.claim(); root.stepStart(1, 1); root.user('first'); root.assistant('a1'); root.stepEnd(1, 1); root.turnEnd(1)
+  root.compaction('继承前缀里的压缩')
+  const own = builder()
+  own.turnStart(1); own.claim(); own.stepStart(1, 1); own.user('branch'); own.stepEnd(1, 1); own.turnEnd(1)
+  const branch = seedChild(root.events, own.events)
+  const branchMembers = [
+    { id: 'root', cwd: '/w', createdAt: 1, parentSession: undefined },
+    { id: 'branch', cwd: '/w', createdAt: 2, parentSession: 'root' },
+  ]
+  const branchModel = buildTree({
+    family: computeFamily(branchMembers, 'branch'),
+    memberOf: id => branchMembers.find(m => m.id === id),
+    eventsOf: id => (id === 'root' ? root.events : branch.events),
+    cutOf: id => (id === 'root' ? 0 : branch.cut),
+    currentId: 'branch',
+  })
+  // root 的 c 是 root 的自有条目（正常显示）；branch 自身的 c = 0——继承前缀里的
+  // summary 在 branch.cut 之下，不属于 branch 的自有条目。
+  const compactions = branchModel.display.filter(entry => entry.kind === 'c')
+  assert.equal(compactions.length, 1)
+  assert.equal((compactions[0] as { session: string }).session, 'root')
+  assert.equal(compactions[0]!.preview, '继承前缀里的压缩')
+})
+
+test('buildTree: a fork whose first own entry is a compaction row gets its branch header before it', () => {
+  // fork 子会话的自有事件从 pre-step 自动压缩开始：分支的第一个显示项是 c 行。
+  const root = builder()
+  root.turnStart(1); root.claim(); root.stepStart(1, 1); root.user('one'); root.assistant('a1'); root.stepEnd(1, 1); root.turnEnd(1)
+  const forkPoint = root.events.length
+  const own = builder()
+  own.compaction('分支前压缩')
+  own.turnStart(1); own.claim(); own.stepStart(1, 1); own.user('branch'); own.stepEnd(1, 1); own.turnEnd(1)
+  const branch = seedChild(root.events.slice(0, forkPoint), own.events)
+  const members = [
+    { id: 'root', cwd: '/w', createdAt: 1, parentSession: undefined },
+    { id: 'branch', cwd: '/w', createdAt: 2, parentSession: 'root' },
+  ]
+  const model = buildTree({
+    family: computeFamily(members, 'branch'),
+    memberOf: id => members.find(m => m.id === id),
+    eventsOf: id => (id === 'root' ? root.events : branch.events),
+    cutOf: id => (id === 'root' ? 0 : branch.cut),
+    currentId: 'branch',
+  })
+  const text = renderTreeText(model, { start: 0, end: 3 }, TREE_LABELS)
+  const headerIndex = text.indexOf('分支 branch（从 #1 后分叉）· 当前')
+  const compactionIndex = text.indexOf('c 分支前压缩')
+  const firstBranchRowIndex = text.indexOf('2  u branch')
+  assert.ok(headerIndex >= 0 && compactionIndex > headerIndex && firstBranchRowIndex > compactionIndex)
+})
+
+test('buildTree: findAnchor skips compaction entries (fork cut lands after a summary)', () => {
+  // /fork 的 cut 落在日志末、末尾恰是手动 /compact 的 summary：锚必须仍引用最后一个 u/a 行。
+  const root = builder()
+  root.turnStart(1); root.claim(); root.stepStart(1, 1); root.user('one'); root.assistant('a1'); root.stepEnd(1, 1); root.turnEnd(1)
+  root.compaction('末尾压缩摘要')
+  const forkPoint = root.events.length // cut 的 boundary = forkPoint - 1 = compaction/end（> summary 的 seq）
+  const own = builder()
+  own.turnStart(1); own.claim(); own.stepStart(1, 1); own.user('branch'); own.stepEnd(1, 1); own.turnEnd(1)
+  const branch = seedChild(root.events.slice(0, forkPoint), own.events)
+  const members = [
+    { id: 'root', cwd: '/w', createdAt: 1, parentSession: undefined },
+    { id: 'branch', cwd: '/w', createdAt: 2, parentSession: 'root' },
+  ]
+  const model = buildTree({
+    family: computeFamily(members, 'branch'),
+    memberOf: id => members.find(m => m.id === id),
+    eventsOf: id => (id === 'root' ? root.events : branch.events),
+    cutOf: id => (id === 'root' ? 0 : branch.cut),
+    currentId: 'branch',
+  })
+  const branchView = model.branches.get('branch')!
+  assert.equal(branchView.anchorLine, 1) // 锚 = 最后一个 u/a 行（a1，行 1），不是 c 条目
+  const text = renderTreeText(model, { start: 0, end: 3 }, TREE_LABELS)
+  assert.ok(text.includes('（从 #1 后分叉）'))
+})
+
+test('buildTree: a session whose own entries are only compactions renders nothing for it', () => {
+  const root = builder()
+  root.turnStart(1); root.claim(); root.stepStart(1, 1); root.user('one'); root.assistant('a1'); root.stepEnd(1, 1); root.turnEnd(1)
+  const forkPoint = root.events.length
+  const own = builder()
+  own.compaction('只有压缩') // 自有条目只有 c：不进 display，但分叉结构保持
+  const branch = seedChild(root.events.slice(0, forkPoint), own.events)
+  const members = [
+    { id: 'root', cwd: '/w', createdAt: 1, parentSession: undefined },
+    { id: 'branch', cwd: '/w', createdAt: 2, parentSession: 'root' },
+  ]
+  const model = buildTree({
+    family: computeFamily(members, 'branch'),
+    memberOf: id => members.find(m => m.id === id),
+    eventsOf: id => (id === 'root' ? root.events : branch.events),
+    cutOf: id => (id === 'root' ? 0 : branch.cut),
+    currentId: 'branch',
+  })
+  assert.equal(model.display.filter(entry => entry.kind === 'c').length, 0)
+  assert.deepEqual(model.rows.map(row => row.line), [0, 1]) // 只剩 root 的行
 })
 
 // ---------------------------------------------------------------- 窗口解析

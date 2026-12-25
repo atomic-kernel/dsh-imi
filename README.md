@@ -57,8 +57,8 @@ dsh-imi 行里的 ✗ 只有一格：**供应商与模型管理刻意不做**（
 ### 环境
 
 - Node.js `^24.22.3 || >=26.13.1`（与 DSH 0.3.0-rc.4 的要求相同）
-- 已安装 DeepSeek Harness，`dsh` 在 `PATH` 中（当前按 0.2.2-rc.5 与 0.3.0-rc.3 验证；preset 声明从宿主安装运行时读取，升级 DSH 无需重新构建；`/pending` 依赖 `ctx.agents.turnBoundaryOf`，DSH 0.2.1-rc.2 起提供，缺失时恒拒绝）
-- 一个可用的 IM backend：QQ / 微信 / Telegram / 飞书 / 企业微信 / 钉钉 / Discord / Slack / WhatsApp 凭据，或本地 fake-tui
+- 已安装 DeepSeek Harness，`dsh` 在 `PATH` 中（当前按 0.2.2-rc.5、0.3.0-rc.3 与 0.4.0-alpha.1 验证；逐版本实测，只列跑过的版本点：0.2.0-rc.1 与 0.2.1-rc.5 可以加载并完成对话（这两版上另有两处已知的版本差异——后台任务完成的通知不带输出内容、同一回合内 write→read→edit 报 `FS_NOT_OBSERVED`；`/pending` 在这两版上回升级提示），0.2.2-rc.5、0.3.0-rc.3 与 0.4.0-alpha.1 为常规验证版本；其余版本未实测；preset 声明从宿主安装运行时读取，升级 DSH 无需重新构建；老版 DSH 的 preset 声明要求宿主提供 `subagentModelSelection` 服务时，dsh-imi 会在内存里按需补挂这一行（宿主已有官方行、或新版 DSH 的声明没有这个要求时不留任何痕迹）；`/pending` 依赖 `ctx.agents.turnBoundaryOf`，DSH 0.2.2-alpha.2 起提供（0.2.1 全线无此方法），缺失时恒拒绝；`/rewind <序号>`、`/tree`、`/fork` 的分支创建依赖宿主分叉接口 `data.fork` + `agents.createFromData`，DSH 0.2.3-alpha.4 起提供，缺失时这三条命令回升级提示（`/rewind` 列表与 `/trees` 查看不依赖；旧实现的自拼 seed 路径在 DSH ≥ 0.3.0-rc.4 上本就不可用，本变更是修复而非收窄））
+- 一个可用的 IM backend：QQ / 微信 / Telegram / 飞书 / 企业微信 / 钉钉 / Discord / Slack / WhatsApp 之一的凭据
 
 ### 安装
 
@@ -85,46 +85,44 @@ npm install
 # 未构建时插件入口与 backend 都无法加载
 npm run build
 
-# 创建 profile，并写入完整配置（默认 fake-tui）
-node scripts/setup-profile.mjs imi
+# 创建 profile，并写入 dsh-imi 的配置条目（第二个参数是 backend 短名，这里以 telegram 为例）
+node scripts/setup-profile.mjs imi telegram
 
 # 只看会写入什么，不执行安装
-node scripts/setup-profile.mjs imi --dry-run
+node scripts/setup-profile.mjs imi telegram --dry-run
 ```
 
-`setup-profile` 会调用 `dsh plugin --profile imi add <仓库路径>`，然后把完整配置写入
-`~/.dsh/profiles/imi/cordis.patch.yml`；设置了 `DSH_HOME` 时使用
-`$DSH_HOME/profiles/imi/`。
+`setup-profile` 会调用 `dsh plugin --profile imi add <仓库路径>`，然后把 dsh-imi 的配置条目写入
+`~/.dsh/profiles/imi/cordis.patch.yml`；设置了 `DSH_HOME` 时使用 `$DSH_HOME/profiles/imi/`。
+写入的配置包含 `backend` 和通用键；该 backend 专用的配置键与凭据按它的 README 补充。
 
 WhatsApp 与飞书 backend 的 SDK 不随 npm 包发布，安装方式与风险见各自文档：[WhatsApp](backends/whatsapp/README.md)、[飞书](backends/feishu/README.md)。
 
 ### 选择 backend 并启动
 
-插件自带一份最小可用的配置（`backend` 为 `fake-tui`），放在插件包内的 `cordis.patch.yml` 里，
-所以装好后不需要任何配置就能启动。要换成别的 backend，需要在 profile 自己的配置文件
-`~/.dsh/profiles/imi/cordis.patch.yml` 里新增一条 `id: dsh-imi` 的配置（设置了 `DSH_HOME` 时，
-文件在 `$DSH_HOME/profiles/imi/` 下）。profile 里的这条配置会**整条替换**插件自带的那条，不会合并，
-因此要写全：把下面的配置原样抄进去，把 `backend` 改成
-`qq` / `wechat` / `telegram` / `feishu` / `wecom` / `dingtalk` / `discord` / `slack` / `whatsapp` / `fake-tui`，
-再按对应 backend 的文档调整 backend 专用键。**凭据不写在 YAML 里，而是在启动时通过环境变量传入**：
+插件自带的配置（插件包内的 `cordis.patch.yml`）不含 `backend`，而每个 backend 都需要平台账号，
+所以装好后必须先配置才能启动：在 profile 自己的配置文件 `~/.dsh/profiles/imi/cordis.patch.yml` 里
+写一条 `id: dsh-imi` 的配置（设置了 `DSH_HOME` 时，文件在 `$DSH_HOME/profiles/imi/` 下；从源码安装时
+`setup-profile` 已经写入；文件里只有 `[]` 时，用下面的配置替换它）。这条配置至少要有 `backend`：
+`qq` / `wechat` / `telegram` / `feishu` / `wecom` / `dingtalk` / `discord` / `slack` / `whatsapp` 之一，
+其余键都可以省略，省略时使用默认值。下面是包含全部通用键的写法，可以原样抄进去再按需删减，
+并按对应 backend 的文档补充 backend 专用键。**凭据不写在 YAML 里，而是在启动时通过环境变量传入**：
 
 ```sh
-DSH_IMI_DINGTALK_ID=… DSH_IMI_DINGTALK_SECRET=… dsh --profile imi
+DSH_IMI_TELEGRAM_BOT_TOKEN=… dsh --profile imi
 ```
 
-上面是钉钉的例子。每个 backend 使用的环境变量名称见它自己的 README。
+上面是 Telegram 的例子。每个 backend 使用的环境变量名称见它自己的 README。
 
-完整的配置条目（从源码安装时，`setup-profile` 写入的就是这一条；`provider`、`model`、
-`reasoningEffort`、`permissionPreset` 是可选的默认路由，不需要时可以删掉）：
+包含全部通用键的配置条目（以 telegram 为例；`provider`、`model`、`reasoningEffort`、`permissionPreset`
+是可选的默认路由，不需要时可以删掉）：
 
 ```yaml
 - id: dsh-imi
   name: '@deepseek-harness-imi/dsh-imi'
   config:
-    backend: fake-tui
-    server: 127.0.0.1:7474
-    usernameEnv: DSH_IMI_USERNAME
-    passwordEnv: DSH_IMI_PASSWORD
+    backend: telegram
+    botTokenEnv: DSH_IMI_TELEGRAM_BOT_TOKEN
     allowedUsers: []
     outboundQuote: none
     provider: deepseek-official
@@ -140,8 +138,6 @@ DSH_IMI_DINGTALK_ID=… DSH_IMI_DINGTALK_SECRET=… dsh --profile imi
     outputIntervalSec: 0
 ```
 
-fake-tui 是默认 backend，用于本地联调：先启动 [fake chat server](backends/fake-tui/README.md)，
-再通过 `DSH_IMI_USERNAME` 和 `DSH_IMI_PASSWORD` 两个环境变量传入假聊天服务器上的账号。
 其余 backend 的登录步骤与配置见各自的 README。
 
 ### 多个账号、多个窗口
@@ -206,7 +202,6 @@ preset、命令、偏好语义与 dsh-tui 同形：把 dsh-tui profile 里的 pr
 
 | backend | 连接方式 | 场景 | 状态 |
 |---|---|---|---|
-| `fake-tui` | 本地 fake chat server | 开发、验收 | 内置 |
 | `qq` | QQ 开放平台 Bot | 群聊 @ / 私聊，文本 + 引用 + 图片/文件 | 已实现；未做真实账号联调 |
 | `wechat` | 微信个人号 iLink | 私聊，文本 + 图片/文件 | 已实现；未做真实账号联调 |
 | `telegram` | Telegram Bot API 长轮询 | 私聊 / 群聊，文本 + 引用 + 图片/文件 + forum topic | 已实现；未做真实账号联调 |
@@ -219,11 +214,11 @@ preset、命令、偏好语义与 dsh-tui 同形：把 dsh-tui profile 里的 pr
 
 `qq`、`wechat`、`telegram`、`feishu`、`wecom`、`dingtalk`、`discord`、`slack` 已完成 TypeScript 重写并配有自动化测试，但都没有用真实账号联调过；连接方式与场景的细节以各 backend 的 README 为准。
 
-图片 / 文件支持的类型、上限与平台限制见各 backend README 的「图片与文件」一节，整体设计见 [docs/design/media.md](docs/design/media.md)；`fake-tui` 只做签名切换（媒体以占位文本发出）。配置、登录与额度限制见[各 backend 文档](#文档)。
+图片 / 文件支持的类型、上限与平台限制见各 backend README 的「图片与文件」一节，整体设计见 [docs/design/media.md](docs/design/media.md)。配置、登录与额度限制见[各 backend 文档](#文档)。
 
 ### 选哪个 backend：横向对比
 
-下表汇总 9 个 IM backend（`fake-tui` 和 `manual` 只用于测试，不列入）。数字来自各平台的官方文档，带“实测”的是社区实测值；详细说明和出处见各 backend 的 README 与调研文档。
+下表汇总 9 个 IM backend。数字来自各平台的官方文档，带“实测”的是社区实测值；详细说明和出处见各 backend 的 README 与调研文档。
 
 | backend | 回复预算 | Markdown 渲染 | 配置难度 | 可创建的机器人账号数 |
 |---|---|---|---|---|
@@ -321,7 +316,7 @@ bot [bash] (npm test)
 
 | 键 | 默认 | 说明 |
 |---|---|---|
-| `backend` | 必填 | backend 短名：`fake-tui` / `qq` / `wechat` / `telegram` / `feishu` / `wecom` / `dingtalk` / `discord` / `slack` / `whatsapp` |
+| `backend` | 必填 | backend 短名：`qq` / `wechat` / `telegram` / `feishu` / `wecom` / `dingtalk` / `discord` / `slack` / `whatsapp` |
 | `allowedUsers` | `[]` | 可操作 bot 的用户白名单；为空表示不限制，除非该 backend 的文档另有说明（例如[微信](backends/wechat/README.md)）；**生产环境必须填写**，见[限制](#限制) |
 | `provider` / `model` | DSH 默认 | 偏好缺失时的默认路由 |
 | `reasoningEffort` | `max` | 偏好缺失时的默认推理强度 |
@@ -355,7 +350,7 @@ dsh-imi 处于 **early preview**：核心行为、配置和文档都可能调整
 
 - npm：[`@deepseek-harness-imi/dsh-imi`](https://www.npmjs.com/package/@deepseek-harness-imi/dsh-imi) 已发布，全部 backend 随包发布；变更见 [CHANGELOG.md](CHANGELOG.md)。
 - 核心模块（窗口 / 会话、输入、交互、输出流控、agent preset）已完成。
-- 测试分层：核心单测、需求验收（L1/L2）、backend 单测、fake-gateway；L3 真实链路已通过（默认 opt-in，不阻塞普通测试）。
+- 测试分层：核心单测、需求验收（L1/L2）、backend 单测，以及 L4 黑盒测试（在进程内启动真实 DSH，用 `manual` backend 和测试用的模型适配器，见 [tests/l4/README.md](tests/l4/README.md)）。
 - QQ / 微信 / Telegram / 飞书 / 企业微信 / 钉钉 / Discord / Slack / WhatsApp 九个 backend 已实现，都已完成 TypeScript 重写并通过自动化测试，但都没有做过真实账号联调（扫码 / token / 应用权限 / 长连接、被动回复、平台额度等）。WhatsApp 的 Baileys 与飞书的 SDK 依赖需按文档手动安装。
 - 生产环境使用前请设置 `allowedUsers` 白名单，并先小范围验证。
 
@@ -368,7 +363,6 @@ dsh-imi 处于 **early preview**：核心行为、配置和文档都可能调整
 - 支持图片 / 文件收发（入站图片 / 文件进入模型，模型正文 `![]()` 与 `present` 交付的文件发回 IM；见各 backend README）；暂不支持语音、视频、富文本和交互卡片。
 - 窗口固定在聊天上：启动后首条有效消息自动固定；之后只有 `/set-window-here` 能切换（任何聊天都可用，受 `allowedUsers` 约束），其它聊天的输入被静默忽略。固定后输出不再串到别的聊天框；切换瞬间已在途的消息仍送达旧窗口。**`allowedUsers` 为空表示不限制（除非该 backend 的文档另有说明，例如[微信](backends/wechat/README.md)），此时任何群成员都可抢窗口，生产环境必须填白名单。**
 - 已经开始第一个 turn 的会话不能原地切换 preset，只能保存为下一次新会话默认。
-- L3 真实链路默认不跑，需要显式开启。
 - Telegram forum topic 与飞书话题只作为**输出点路由**，不拆会话、不提供线程面板。
 - 平台额度或频率限制（详细数字见各 backend 的 README）：QQ 被动回复约 C2C 4 条/60 分钟、群 5 条/60 分钟；微信约 10 条 `sendmessage`/每个 `context_token`；Telegram 群约 20 条/分钟；飞书参考约 5 条/秒/chat；Discord 按 429/`Retry-After`；Slack 约 1 条/秒/频道；钉钉 `sessionWebhook` 有时效；企业微信有主动消息时效。多工具回合建议用 `/show-tools` 降低气泡数，或用 `/output-interval` 聚合输出。
 - backend 收发文字与图片 / 文件，不提供审批/问卷按钮卡片，审批/问卷仍用 core 的文本模态。Markdown 是否渲染因平台而异：QQ / 飞书 / 钉钉 / Slack 由核心配置键 `markdown` 开启，企业微信 / Discord 由平台始终渲染，微信 / Telegram / WhatsApp 上该键没有渲染效果；详见各 backend 的 README。
@@ -383,7 +377,6 @@ dsh-imi 处于 **early preview**：核心行为、配置和文档都可能调整
 - [设计](docs/design/README.md)：设计原则 / 边界、backend 合同、FIFO / 流控 / 发送链。
 - [研究](docs/research/README.md)：DSH / dsh-tui 的事件序列、异步、压缩、输入、输出通道、思考、工具、指标。
 - [Backends 公共约定](backends/README.md)：全部 backend 的公共约定、目录布局、构建与测试，以及 `/set-window-here` 的规则。
-- [fake-tui backend](backends/fake-tui/README.md)：本地 fake chat server / TUI，配置与验证。
 - [QQ backend](backends/qq/README.md)：QQ 开放平台 Bot 配置、登录、额度与限制。
 - [WeChat backend](backends/wechat/README.md)：微信个人号 iLink 扫码登录、私聊与限制。
 - [AGENTS.md](AGENTS.md)：仓库协作与编码原则。
@@ -401,7 +394,7 @@ dsh-imi 处于 **early preview**：核心行为、配置和文档都可能调整
 
 - 先读 [docs/README.md](docs/README.md)；需求文档是行为基线，改动用户可见行为时请同步更新。
 - 跑测试：`npm test`。
-- L3 真实链路（opt-in）：`DSH_IMI_REAL_CHAIN=1 DSH_IMI_REAL_CHAIN_READY=1 npm test`，需要本地 DSH 环境。
+- L4 黑盒测试：`npm run test:l4`，在进程内启动真实 DSH，需要本机已安装 `dsh`。
 - 不要提交凭据、token、`~/.dsh-imi` 偏好文件或真实聊天记录。
 - 新增 backend 请附带 `docs/`、测试和配置说明；用户可见格式以 [backend 合同](docs/design/backend-contract.md) 为准。
 - PR 尽量小而聚焦；行为和文档不一致时，先讨论再改。

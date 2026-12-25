@@ -227,6 +227,8 @@ interface SessionEventEnvelope {
   type: string
   data?: unknown
   time?: number
+  /** 宿主 append 的表层操作：正常追加为 `'append'`，模型侧替换副本为 `{ op: 'replace', … }`。 */
+  surfaceOp?: string | { op?: string }
 }
 
 interface TurnEndData {
@@ -401,6 +403,16 @@ function wire(machine: MachineState, ctx: HostContext): () => void {
   return machine.disposer
 }
 
+/**
+ * 模型侧表层替换副本（research dsh-compaction-events §2.6）：宿主的 tool-result pruner 在压力
+ * 压缩达标时用 `surfaceOp: { op: 'replace' }` 追加的 `tool/result`。它的 turn/step/callId 沿用
+ * 被替换的原事件、正文是修剪版，只改变模型看到的内容，不是新的工具结果：静默忽略。
+ * 正常结果也带 `sourceEventSeqs`（指向 `tool/call`），只能按 surfaceOp 判别。
+ */
+function isSurfaceReplacement(event: SessionEventEnvelope): boolean {
+  return typeof event.surfaceOp === 'object' && event.surfaceOp !== null && event.surfaceOp.op === 'replace'
+}
+
 function onSessionEvent(machine: MachineState, sessionEvent: unknown) {
   // 宿主边界收窄：session/event 信封（data 按 kind 在各 handler 内再收窄）。
   const event = sessionEvent as SessionEventEnvelope
@@ -408,7 +420,7 @@ function onSessionEvent(machine: MachineState, sessionEvent: unknown) {
     case 'assistant/message': return onAssistantMessage(machine, event)
     case 'assistant/attempt': return onAssistantAttempt(machine, event)
     case 'tool/call': return onToolCall(machine, event)
-    case 'tool/result': return onToolResult(machine, event)
+    case 'tool/result': return isSurfaceReplacement(event) ? undefined : onToolResult(machine, event)
     case 'step/start': return onStepStart(machine, event)
     case 'step/end': return onStepEnd(machine, event)
     case 'turn/start': return onTurnStart(machine, event)
@@ -1064,16 +1076,13 @@ function currentCtx(machine: MachineState): FooterCtx {
   const read = <T>(fn: () => T): T | undefined => {
     try { return fn() } catch { return undefined }
   }
-  // getProjections 自 0.3.0-rc.1 起取代 snapshot（0.2.2-rc.5 仅有 snapshot）。
-  // 必须以方法调用形式 feature-detect（snapshot 是类方法，裸函数引用丢 this）；
-  // 两者皆缺 → undefined，走 tokenMeter fallback。
+  // getProjections 自 0.3.0-rc.1 起取代 deprecated 的 snapshot（不再回退调用）。
+  // 必须以方法调用形式 feature-detect（类方法，裸函数引用丢 this）；
+  // 缺失 → undefined，走 tokenMeter / lastUsage fallback。
   const view = read(() => {
     const projections = ctx.sessionProjections
     if (typeof projections.getProjections === 'function') {
       return projections.getProjections(mainAgent.session, ['contextPressure'])
-    }
-    if (typeof projections.snapshot === 'function') {
-      return projections.snapshot(mainAgent.session, ['contextPressure'])
     }
     return undefined
   })?.values?.contextPressure

@@ -1,9 +1,9 @@
 # DSH / dsh-tui 窗口与偏好研究
 
-> 研究记录，基于 DSH 0.2.2-rc.5 / dsh-tui 0.20.2。路径缩写见 [README](README.md)。
-> **版本适用**：以下内容对 DSH 0.3.0-rc.2 / dsh-tui 0.21.3 也适用（2026-12-15 复核，三层状态、空会话不物化、
-> `--resume` 读 `resume.txt`、崩溃重试读 `last-run.json`、默认 cwd 取 git worktree root、`session-mounts.json` 均成立）。
-> 文中 TUI 路径是 0.20.2 的 `lib/types/*.js`，0.21.x 已打包为 `lib/bundle/`，对应位置只列在文末「版本差异」。
+> 研究记录，按 dsh-tui v0.21.3（TUI = /tmp/dsh-TUI）与 DSH dsh-v0.4.0-alpha.1（DSH = /tmp/dsh-tag）核验（2026-12-24）；
+> 行号对应各自 tag checkout。路径缩写见 [README](README.md)。
+> 结论概述：三层状态、空会话不物化、`--resume` 读 `resume.txt`、崩溃重试读 `last-run.json`、默认 cwd 取 git
+> worktree root、`session-mounts.json` 防并发挂载均成立（见文末「版本沿革」）。
 > 本文只描述 DSH/dsh-tui 的行为，不是 dsh-imi 的设计；最终设计见 [design](../design/README.md)。
 
 ## 1. 三层状态
@@ -33,12 +33,18 @@ dsh-tui 没有持久化的“窗口设置对象”，实际分三层：
 空会话为什么不会越攒越多：
 
 1. DSH JSONL 持久化是懒物化：`ctx.agents.create` 只在内存登记，第一次 append/flush 才落盘。
-2. dsh-base 的 `session-projection-cache` 会在 `session/created` 时强制 flush；普通插件不拦就会写 header-only JSONL。
+2. DSH 的 `session-projection-cache` 会在 `session/created` 时强制 flush；普通插件不拦就会写 header-only JSONL。
 3. dsh-tui 在 `sessions.enter` 阶段把 `writer.flush` 换成 `guardedFlush`，并过滤初始 policy 事件；空会话不物化。
 4. `/resume` 视图按 `hasPrompt` 过滤；即使磁盘上有 header-only 会话，也不显示。
 5. 新建/换目录操作对旧会话只 dispose，不 delete、不 GC；未物化的会话直接消失。
 
-证据：`DSH/node_modules/@deepseek-ai/dsh-session-persistence-jsonl/src/index.ts:353-380`、`TUI/lib/types/dsh-adapter/fresh-agent.js:169-245`、`TUI/lib/types/sessions/workspaceCounts.js:3-15`。
+证据：`DSH/packages/session/session-persistence-jsonl/src/index.ts:348-352`（懒物化注释）、`:486-524`（create 只登记
+不落盘）、`:660`（`flush()`）、`:1143`（首次 append 物化）；
+`DSH/packages/session/session-projection-cache/src/index.ts:252-253`（`session/created` → `flushSoft`）；
+`TUI/src/dsh-adapter/fresh-agent.ts:205-338`（`deferInitialPolicy`：`guardedFlush` 定义 `:300-305`、挂接 `:321`、
+policy 事件过滤 `:226-228`）、`:345-380`（`createFreshAgent`：`sessions.enter` 捕获 `:375-377`）；
+`TUI/src/sessions/workspaceCounts.ts:18-19`、`TUI/src/sessions/view.ts:122-123`（`hasPrompt` 过滤；
+`hasPrompt` 派生 `TUI/src/dsh-adapter/sessions/digest.ts:155,435`）。
 
 ## 3. `/new`、`/resume`、换目录、默认 cwd
 
@@ -49,7 +55,12 @@ dsh-tui 没有持久化的“窗口设置对象”，实际分三层：
 - **重启回到启动目录。** cwd 不落偏好；只有 `/resume` 某个会话时才从 `session.header.cwd` 恢复。
 - dsh-tui 的进程退出与会话切换是两件事。
 
-证据：`TUI/lib/types/dsh-adapter/channel/session-resume.js:86-95,138`、`TUI/lib/types/utils/workspaceRoot.js:23-41`、`TUI/lib/types/dsh-adapter/channel/workspace-actions.js:50-70`。
+证据：`TUI/src/dsh-adapter/plugin.ts:1373-1375`（resumed 会话保留自己最后 `request/header` 的路由）、
+`TUI/src/dsh-adapter/channel/binding-events.ts:157-180`（bind 时 seed：model `:163-169`、effort 保留会话记录
+`:170-176`、permission 偏好只 seed 没选过的 `:178-180`）、
+`TUI/src/dsh-adapter/channel/session-resume.ts:216,238`（cwd 取 `session.header.cwd`）；
+`TUI/src/utils/workspaceRoot.ts:25-31`（`resolveSessionCwd`：`gitWorktreeRoot(start) ?? start`）、`:34-55`
+（向上找 `.git`）；`TUI/src/dsh-adapter/channel/workspace-actions.ts:62-83`（`switchWorkspace` → `newSession`）。
 
 ## 4. 多窗口、profile、DSH_HOME
 
@@ -59,34 +70,39 @@ dsh-tui 没有持久化的“窗口设置对象”，实际分三层：
 - `session-mounts.json` 防止两个进程同时挂同一个会话。
 - 没有 DSH 内建的“bot 用户名/密码”环境变量约定；provider 凭据走 `apiKeyEnv` + `$DSH_HOME/.credentials.yaml`（credentials 文件优先）。
 
-证据：`TUI/bin/dsh-tui.js:79`、`TUI/lib/types/sessionMounts.js:1-20`、`DSH/docs/subsystems/credentials.md:143`。
+证据：`TUI/bin/dsh-tui.js:83`（`const PROFILE = 'dsh-tui'`）、`TUI/src/sessionMounts.ts:1-12`
+（`session-mounts.json`：外部条目视为 OCCUPIED、拒绝挂载）、`TUI/bin/dsh-tui.js:1157-1187`（崩溃重试：
+读 `~/.dsh-tui/last-run.json` 注入 `DSH_TUI_RESUME_SESSION` `:1180`）；
+`DSH/packages/credentials/credentials-local/src/index.ts:36`（`CREDENTIALS_FILENAME = '.credentials.yaml'`）、
+`:739-746`（resolve：文件值先于环境变量）、`DSH/docs/subsystems/credentials.md:131,224`
+（`ctx.credentials` / `credentialsController` 节）、`DSH/docs/user/guide/providers.md:13`、
+`DSH/docs/config-catalog.md:1167`。
 
----
-
-## 5. 偏好文件的写入方式（2026-12-19 补，`TSRC` = `main@62060fb6`，见 [README](README.md)）
+## 5. 偏好文件的写入方式（2026-12-19 补）
 
 `~/.dsh-tui/*.json` 并非统一写法，三种并存：
 
-| 做法 | 文件（`TSRC/src/…`） | 机制 | 失败语义 |
+| 做法 | 文件（TUI/src/…） | 机制 | 失败语义 |
 |---|---|---|---|
-| 原地直写 | `modelPrefs.ts:64-72`（`model.json`）、`effortPrefs.ts:104-112`（`effort.json`） | `writeFileSync(join(dir, file))`，无 temp、无 rename | best-effort：抛错即 `return false`，调用方忽略；坏文件读作 undefined → 回退默认值 |
-| temp + rename | `tuiSettingsFile.ts:73-83`（`settings.json`）、`sessionMounts.ts:504`、`sessionPins.ts:54`、`sessions/listSnapshot.ts:51` | 同目录 `.tmp`（`wx`）+ `renameSync` | 抛出（设置页显示） |
-| temp + rename + Windows 退避 | `backends/shared/atomic-file.ts:23-34`（ACP/Claude/Codex 后端共用）、`kernelPrefs.ts:86-97`、`acpBackendsStore.ts:294-305`、`updateMeta.ts:108` | 同上；rename 遇 win32 `EPERM`/`EBUSY` 时 `Atomics.wait` 2^attempt ms 重试，≤7 次（≈127ms），其它错误码立即抛 | `kernelPrefs` 只写 debug 日志；其余抛出 |
+| 原地直写 | `modelPrefs.ts:65-72`（`model.json`）、`effortPrefs.ts:105-112`（`effort.json`） | `writeFileSync(join(dir, file))`，无 temp、无 rename | best-effort：抛错即 `return false`，调用方忽略；坏文件读作 undefined → 回退默认值 |
+| temp + rename | `tuiSettingsFile.ts:74-78`（`settings.json`）、`sessionMounts.ts:504-523`、`sessionPins.ts:54-63`、`sessions/listSnapshot.ts:51-55` | 同目录 `.tmp`（`wx`）+ `renameSync` | 抛出（设置页显示） |
+| temp + rename + Windows 退避 | `backends/shared/atomic-file.ts:23-52`（Claude/Codex 后端共用）、`kernelPrefs.ts:86-98`、`updateMeta.ts:93-111` | 同上；rename 遇 win32 `EPERM`/`EBUSY` 时 `Atomics.wait` 2^attempt ms 重试，≤7 次（≈127ms），其它错误码立即抛 | `kernelPrefs` 只写 debug 日志；其余抛出 |
 
-- 第三档同一段代码复制了四份。归因注释：`kernelPrefs.ts:83-85`「Windows can refuse with a transient EPERM/EBUSY while another process reads the file」、`bin/dsh-tui.js:1474`「Windows indexers and AV hold directory handles briefly」——是**跨进程**场景（多终端 = 多进程共享 `~/.dsh-tui`）的垫片；同步 `Atomics.wait` 会阻塞事件循环。
-- 第一档没有 rename，所以 Windows 上不存在该问题：并发 `readFile`/`writeFile` 的打开从不互相拒绝（libuv 一律 `FILE_SHARE_READ|WRITE|DELETE`），只有 `rename` 覆盖带打开句柄的目标会被 `MoveFileEx(REPLACE_EXISTING)` 拒绝。代价是进程在截断后、写完前被杀会在磁盘上留下坏文件，之后持续读作默认值直到下次成功写；`modelPrefs.ts:4-6` 明示接受（"The file is best-effort"）。
-- DSH 宿主自己的 `@deepseek-ai/dsh-atomic-write`（`writeFileAtomic`）是第三档的异步版：`EACCES`/`EBUSY`/`EPERM`，20ms 起倍增封顶 200ms，≤8 次，用全局 `setTimeout`（`node:timers/promises` 只用于 `withFileLock`），不做 fsync（0.3.0-rc.4，`DSH/node_modules/@deepseek-ai/dsh-atomic-write/src/index.ts:20-45`）。
+- 第三档同一段代码在 v0.21.3 复制了三份。归因注释：`kernelPrefs.ts:83-85`「Windows can refuse with a transient
+  EPERM/EBUSY while another process reads the file」、`bin/dsh-tui.js:1469-1470`「Windows indexers and AV hold
+  directory handles briefly」（v0.21.3 里语境是救援 profile 目录清理，同一类 Windows 瞬态占用）——是**跨进程**场景
+  （多终端 = 多进程共享 `~/.dsh-tui`）的垫片；同步 `Atomics.wait` 会阻塞事件循环。
+- 第一档没有 rename，所以 Windows 上不存在该问题：并发 `readFile`/`writeFile` 的打开从不互相拒绝（libuv 一律
+  `FILE_SHARE_READ|WRITE|DELETE`），只有 `rename` 覆盖带打开句柄的目标会被 `MoveFileEx(REPLACE_EXISTING)` 拒绝。
+  代价是进程在截断后、写完前被杀会在磁盘上留下坏文件，之后持续读作默认值直到下次成功写；
+  `modelPrefs.ts:2-3` 明示接受（"The file is best-effort"）。
+- DSH 宿主自己的 `@deepseek-ai/dsh-atomic-write`（`writeFileAtomic`）是第三档的异步版：`EACCES`/`EBUSY`/`EPERM`
+  （win32），20ms 起倍增封顶 200ms，≤8 次，用全局 `setTimeout`（`node:timers/promises` 只用于 `withFileLock`），
+  不做 fsync（`DSH/packages/util/atomic-write/src/index.ts:75`、常量 `:14-17`、退避 `:28-40`、fsync 说明 `:70`）。
 
-## 版本差异（DSH 0.3.0-rc.2 / dsh-tui 0.21.3）
+## 版本沿革
 
-> 结论不变，正文不重写。
-
-| 原引用 | 0.3.0-rc.2 / 0.21.3 | 行为 |
-|---|---|---|
-| `TUI/lib/types/dsh-adapter/fresh-agent.js:169-245`（`guardedFlush`） | `TUI/lib/bundle/chunks/chunk-IGTC5ICZ.js:4596,4648-4674` | 空会话不物化：`writer.flush` 仍被换成 `guardedFlush` |
-| `TUI/lib/types/sessions/workspaceCounts.js:3-15`（`hasPrompt` 过滤） | `chunks/chunk-HQY4OBLN.js:16`（`sessions.filter(s => !s.archived && s.hasPrompt && s.kind.kind !== "subagent" && …)`） | 不变；`hasPrompt` 的派生在 `extensions-5IXX4WWY.js:631-667,814-836` |
-| `TUI/lib/types/utils/workspaceRoot.js:23-41`（默认 cwd） | `TUI/lib/bundle/dsh-adapter/plugin.js:7203-7225`（`resolveSessionCwd` → `gitWorktreeRoot(start) ?? start`，向上找 `.git`） | 不变 |
-| `TUI/bin/dsh-tui.js:79` | `:1105-1141` | 崩溃重试：读 `~/.dsh-tui/last-run.json` 注入 `DSH_TUI_RESUME_SESSION`（`:1141`）；`:1115` 注释仍提到 `resume.txt` |
-| `TUI/lib/types/sessionMounts.js:1-20` | `chunks/chunk-WFZ7UMB3.js:26`（`MOUNTS_FILE = "session-mounts.json"`） | 不变 |
-| `DSH/node_modules/@deepseek-ai/dsh-session-persistence-jsonl/src/index.ts:353-380` | `:341-346`（懒物化注释）、`:452-456,476-481`（create 不落盘）、`:587-589`（`flush()`）、`:1009-1030`（首次 append 物化） | 行号漂移 |
-| `DSH/docs/subsystems/credentials.md:143`（`.credentials.yaml`） | 新版 `credentials.md` 已无 `.credentials.yaml` 字样（只余 `ctx.credentials` / `credentialsController` 段，`:131,224`） | **该行引用失效**；文件名仍为 `.credentials.yaml`（`dsh-credentials-local/src/index.ts:61`），文档见 `DSH/docs/user/guide/providers.md:13`、`DSH/docs/config-catalog.md:1103` |
+- `TUI/bin/dsh-tui.js:1469-1470`：「Windows indexers and AV」注释仍在，语境是救援 profile 目录清理。
+- 原子写第三档在 v0.21.3 tag 为三份（`backends/shared/atomic-file.ts`、`kernelPrefs.ts`、`updateMeta.ts`）；
+  第四份 `src/acpBackendsStore.ts`（自定义 ACP 后端 store）只存在于 v0.21.3 之后 main 分支的提交
+  （b7f8878c「feat(acp): add custom ACP store…」及后续），未随 v0.21.3 发布，本文不引用。

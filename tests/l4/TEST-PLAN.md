@@ -22,7 +22,7 @@
    模型实际收到的 user / tool 消息、请求顺序、是否 abort；这是“大网关模型侧”的断言面。
 
 不要求覆盖 provider HTTP/SSE、平台过滤/@/引用/限流、多窗口路由、进程级并发；
-这些属于 backend 单测、fake-gateway 或 L3。
+这些属于 backend 单测，或 dsh-imi 之外的层。
 
 ## 2. 框架评估结论
 
@@ -286,6 +286,12 @@
 - **P0-3 `/trees abs 0 -1`：根全行 + 分支行（行号从 0 起）、`从 #N 后分叉`、`◀` 当前行**
 - **P0-4 `/tree` a 行：`已回退到该回复之后` 回执、无编辑气泡、历史保留该轮**
 - **P0-5 `/fork`：不切换（下一条仍进原会话）；副本 `/resume` 可恢复且历史只到分叉点**
+- **P0-6 插话回退保留前步（领取锚定切口）**：hold + 插话 + toolCall 应答后 `/rewind 0`（插话
+  消息）→ 新分支请求历史含第一条消息与 step 1 工具结果、不含插话与其后步骤。
+- **P0-7 压缩行**：`/compact` 后 `/trees abs 0 -1` 打印 `c <摘要首行>`（首个非空行）、行号
+  只覆盖 u/a 且连续；窗口裁剪时 c 随其后紧邻的自有行显隐；`/tree` 寻址不受影响。
+- **P0-8 无正文 a 行预览**：step 1 只含工具调用的回复 → `/trees` 该 a 行预览为工具名（如
+  `bash`）。
 - 说明：`不能回退到第一条消息之前` 在真实宿主不可达（内部上下文先于首轮
   turn/start），由 L1/L2 的 0 起最小日志覆盖。
 
@@ -355,7 +361,7 @@ listener warning，拆成 approval / questionnaire 两个文件）：
 - 回合异常结束撤回未领取消息（status-flow §3.3）：L4 环境恢复后补配方。
 - `[插话] 未送入：` 同步拒绝：L4 当前无触发路径。
 - `webhook` / `schedule` / `team-message` 注入、多窗口、`allowedUsers`：归其它层。
-- 自动压缩触发：假 usage 未稳定触发，未写硬断言。
+- 自动压缩触发：压力路径已稳定触发（`output-prune-replace.test.ts`：大 `usage.inputTokens` 挂在带工具调用的响应上，总量 ≥ 窗口的 80%），断言的是工具结果修剪的替换副本不产生提示；修剪之后接摘要压缩（K）的自动触发仍未写硬断言。
 - `subagent-settled` N：未稳定触发，未写硬断言。
 - `turn/start` 激活 flush / 多输入 target A 边界：当前 harness 时序不稳定，未写 flaky 用例。
 - idle 异常开放 B：当前 L4 触发路径不稳定，未写。

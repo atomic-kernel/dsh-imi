@@ -122,6 +122,8 @@ export const FIRST_MESSAGE = '不能回退到第一条消息之前。'
 export const rewindNotFound = (n: string): string => `没有找到该消息：${n}。`
 export const rewindOk = (id: string): string => `已回退到该消息之前。新会话 ${id}；原会话保留，可用 /resume 切回。`
 export const rewindReplyOk = (id: string): string => `已回退到该回复之后。新会话 ${id}；原会话保留，可用 /resume 切回。`
+/** 输入框编辑气泡的引导行：被回退消息的原文全文接在其后（raw 独立气泡；markdown 下空行分隔，原文不进代码块）。 */
+export const REWIND_EDIT_LEAD = '已删除输入框内容（可复制编辑）：'
 export const rewindFailed = (reason: string): string => `回退失败：${reason}。`
 
 export const FORK_RUNNING = '回合运行中，无法分叉会话。'
@@ -141,6 +143,9 @@ export const treeHeader = (count: number): string => `会话树（${count} 个�
 export const TREE_NO_BODY = '（无正文）'
 export const TREE_CURRENT_MARK = '· 当前'
 export const TREE_CURSOR = '◀'
+
+/** 宿主缺少会话分叉接口（DSH < 0.2.3-alpha.4）：/rewind <n>、/tree、/fork 的执行错误。 */
+export const UPGRADE_REQUIRED = '[错误] 请升级 DSH 后使用该命令。'
 
 // ---------------------------------------------------------------- pending（commands-and-config §3）
 

@@ -309,7 +309,7 @@ queuedMeta(attachments: AttachmentService, text: string, content: UserContent): 
 | 审批 / 问卷答案带附件或多个部件 | 按无效答案处理；`discardStaged` | 与今天的无效输入相同 |
 | 命令 / 答案带引用 | 无视 `quote`，照常解析正文；引用的暂存文件删 | 与不带引用相同 |
 | `/pending [add]` 带附件入库失败 | 占位进排队消息，照常排队 | `[附件] N 个附件未入库…` |
-| `/rewind` / `/trees` 遇到纯媒体的用户消息 | 预览回退 `（无正文）`（与 assistant 行口径一致）；输入框编辑气泡只还原文字，不带媒体 | `（无正文）` |
+| `/rewind` / `/trees` 遇到纯媒体的用户消息 | 预览回退 `（无正文）`；输入框编辑气泡只还原文字，不带媒体 | `（无正文）` |
 | 会话标题（`title.ts`）遇到纯媒体的首条用户消息 | 沿用现状：`textOfMessage` 只取 text 块，得空标题后按既有规则回退 | 与今天相同 |
 | 进程崩溃留下 `inbound/<进程 uuid>/` | 正常退出时删除；崩溃残留不清扫 | 无 |
 
