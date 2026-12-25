@@ -3,7 +3,7 @@
 记录 dsh-imi 的用户可见变更；格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循语义化版本。
 
-## [未发布]
+## [0.3.0] - 2026-12-25
 
 ### 新增
 
@@ -265,6 +265,7 @@
 - 首个 npm 版本：核心（窗口/会话、输入、交互、输出流控、agent preset）与
   fake-tui / QQ / 微信 / Telegram / 飞书 backend。
 
+[0.3.0]: https://github.com/atomic-kernel/dsh-imi/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/atomic-kernel/dsh-imi/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/atomic-kernel/dsh-imi/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/atomic-kernel/dsh-imi/compare/v0.1.0...v0.2.0
